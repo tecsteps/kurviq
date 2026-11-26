@@ -2906,7 +2906,9 @@ class ScenesController implements LiveHost {
   /**
    * An agent is about to read or edit this scene: push its unpushed changes
    * now instead of after the idle delay (sync only, the canvas is untouched).
-   * Scenes with auto-sync off stay as they are: the user decides.
+   * Scenes with auto-sync off stay as they are: the user decides. A scene
+   * that was never in Drive goes there even when empty (sync leaves empty new
+   * scenes alone): the agent asking for it is what makes it a scene to keep.
    */
   flush = (name: string) =>
     this.exclusive(async () => {
@@ -2923,7 +2925,7 @@ class ScenesController implements LiveHost {
       }
       const autoSync = this.autoSyncFor(name);
       const status = this.statusOf(name);
-      if (autoSync && (status === "ahead" || (status === "local" && this.isDirty(name)))) {
+      if (autoSync && (status === "ahead" || status === "local")) {
         if (name === this.meta.current) {
           this.pushCurrentNow = true;
         }

@@ -249,9 +249,15 @@ export const createScenesMcp = ({
     return { local: false, file: await loadSceneFile(name, { lean }) };
   };
 
-  const notFound = (name) =>
+  /** the user's app has this scene but it is not in Google Drive (never pushed: auto-sync off, or the push failed) */
+  const unpushedInApp = (flushed) =>
+    (flushed?.results || []).some((r) => r && !r.error && r.status === "local");
+
+  const notFound = (name, flushed) =>
     new Error(
-      `Scene "${name}" not found in Google Drive. list_scenes shows what exists. (Local-only scenes live in the user's browser: they are only reachable while the app is open.)`,
+      unpushedInApp(flushed)
+        ? `Scene "${name}" exists in the user's app but was never pushed to Google Drive (auto-sync is off for it, or the push failed; app_status shows its state). Ask the user to push it (or turn auto-sync on), then try again. Don't re-create it with save_scene.`
+        : `Scene "${name}" not found in Google Drive. list_scenes shows what exists; new scenes are made with create_view + save_scene. (Local-only scenes live in the user's browser: they are only reachable while the app is open.)`,
     );
 
   // -----------------------------------------------------------------------------
@@ -1457,7 +1463,7 @@ export const createScenesMcp = ({
           const { local, flushed } = await sceneHome(name);
           const current = local ? await localVersion(name, since) : await loadSceneWithMd5(name, { lean: true });
           if (!current) {
-            throw notFound(name);
+            throw notFound(name, flushed);
           }
           const elements = (current.file.elements || []).filter((el) => !el.isDeleted);
           const changes = local ? current.changes(elements) : await changesSince(name, elements, since);
@@ -1514,10 +1520,10 @@ ${EDIT_HELP}
           }
 
           // what did the user do since the agent's version?
-          const { local } = await sceneHome(name);
+          const { local, flushed } = await sceneHome(name);
           const before = local ? await localVersion(name, basedOn) : await loadSceneWithMd5(name, { lean: true });
           if (!before) {
-            throw new Error(`Scene "${name}" not found in Google Drive. Create new scenes with create_view + save_scene.`);
+            throw notFound(name, flushed);
           }
           const beforeElements = (before.file.elements || []).filter((el) => !el.isDeleted);
           const changes = local ? before.changes(beforeElements) : await changesSince(name, beforeElements, basedOn);

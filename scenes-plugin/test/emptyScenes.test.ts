@@ -78,3 +78,26 @@ describe("a scene link to the open scene, which is only a name", () => {
     expect(elsewhere).not.toHaveBeenCalled();
   });
 });
+
+describe("an agent asks for an empty new scene (read_scene / edit_scene flush it first)", () => {
+  it("it goes to Drive though nothing is drawn, so the agent can read and edit it", async () => {
+    const { controller, drive } = await controllerHarness();
+    await controller.create("For the agent", { localOnly: false });
+    expect(controller.statusOf("For the agent")).toBe("local");
+    await controller.syncNow({ refresh: true });
+    expect(drive.files.has("For the agent")).toBe(false); // sync alone leaves an empty new scene alone
+    const answer = await controller.flush("For the agent");
+    expect(drive.files.has("For the agent")).toBe(true);
+    expect(answer.status).toBe("synced");
+    expect(JSON.parse(drive.files.get("For the agent")!.json).elements).toEqual([]);
+  });
+
+  it("with auto-sync off it stays in the app (the user decides)", async () => {
+    const { controller, drive } = await controllerHarness();
+    await controller.create("Not yet", { localOnly: false });
+    controller.setSceneAutoSync("Not yet", false);
+    const answer = await controller.flush("Not yet");
+    expect(drive.files.has("Not yet")).toBe(false);
+    expect(answer).toMatchObject({ status: "local", autoSync: false });
+  });
+});
