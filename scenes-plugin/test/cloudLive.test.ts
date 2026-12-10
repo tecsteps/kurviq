@@ -290,6 +290,31 @@ describe("LiveDoc", () => {
     expect(doc.tooLarge.size).toBe(0);
   });
 
+  it("a held new element the scene already has (its save landed): nothing of it is put again (a deletion since stays)", () => {
+    const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
+    const held = { writer: "x", at: 1, elements: [{ el: r("n", { x: 5, version: 3 }), fields: null }], doc: {} };
+    const deleted = r("n", { x: 5, isDeleted: true, version: 6 });
+    expect(applyHeld(() => deleted, held).elements).toEqual([]);
+    expect(sceneWithHeld(JSON.stringify({ elements: [deleted], appState: {} }), held).changed).toBe(false);
+    // not there yet: made
+    expect(applyHeld(() => undefined, held).elements.map((el) => el.id)).toEqual(["n"]);
+  });
+
+  it("held edits of bindings: what the holding tab bound and unbound goes onto the bindings the element has now (others' stay)", () => {
+    const r = (id: string, boundElements: unknown): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, boundElements });
+    const loaded = new Map([["R", r("R", [{ id: "old", type: "arrow" }, { id: "gone", type: "arrow" }])]]);
+    // the holding tab binds a1 and unbinds "gone"
+    const canvas = [{ ...r("R", [{ id: "old", type: "arrow" }, { id: "a1", type: "arrow" }]), version: 2 }];
+    const edits = heldEdits(canvas, loaded, { now: {}, loaded: {} });
+    // meanwhile someone else bound a2 (the room's version)
+    const room = { ...r("R", [{ id: "old", type: "arrow" }, { id: "gone", type: "arrow" }, { id: "a2", type: "arrow" }]), version: 3 };
+    const put = applyHeld(() => room, { writer: "x", at: 1, ...edits });
+    expect((put.elements[0].boundElements as Array<{ id: string }>).map((b) => b.id).sort()).toEqual(["a1", "a2", "old"]);
+    // saved without the scene open: the same
+    const saved = JSON.parse(sceneWithHeld(JSON.stringify({ elements: [room], appState: {} }), { writer: "x", at: 1, ...edits }).json);
+    expect(saved.elements[0].boundElements.map((b: { id: string }) => b.id).sort()).toEqual(["a1", "a2", "old"]);
+  });
+
   it("heldEdits / applyHeld: what a holding tab changed is kept apart and put back on top of another canvas", () => {
     const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
     const loaded = new Map([["a", r("a", { x: 10 })], ["b", r("b")], ["c", r("c")]]);

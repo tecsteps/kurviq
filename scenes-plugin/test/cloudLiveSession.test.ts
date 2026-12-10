@@ -744,6 +744,7 @@ describe("the live session", () => {
       },
     });
     z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
     expect(await z.controller.liveHooks.settle("s")).toBeNull();
     expect(saves).toHaveLength(0);
     // y goes to another scene and is closed, x too: y's edit goes on the room's latest version (x's work there stays), once
@@ -763,9 +764,9 @@ describe("the live session", () => {
     expect(sent.appState.viewBackgroundColor).toBe("#000000");
     expect(idb.has("kurviq-live-held::s:y")).toBe(false);
     expect(otherLocks.has("kurviq-live-adopt:held:y")).toBe(false);
-    // the stash is x's own copy again (x's latest: synced as a closed tab's)
-    expect(JSON.parse(local.get("kurviq-live-stash::s")!)).toEqual({ tab: "x", seq: 3, at });
-    expect(z.controller.liveHooks.holds("s")).toBe(false);
+    // the stash stays for a session only (x's later work may have gone through: a controller merge could put older values back)
+    expect(JSON.parse(local.get("kurviq-live-stash::s")!)).toMatchObject({ tab: "x", seq: 3, at, heldBy: "y" });
+    expect(z.controller.liveHooks.holds("s")).toBe(true);
     expect(await z.controller.liveHooks.settle("s")).toBeNull();
     expect(saves).toHaveLength(1);
     // x's work went on in the browser's copy after that stash: the stash is an old state of it, dropped
@@ -773,6 +774,31 @@ describe("the live session", () => {
     local.set("kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 4, at: at + 1 }));
     expect(await z.controller.liveHooks.settle("s")).toBe("drop");
     expect(local.has("kurviq-live-stash::s")).toBe(false);
+  });
+
+  it("kept edits whose save was sent before (the answer lost): the open scene's session doesn't put them on its canvas again, they go under the same change id", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now(), elements: [{ el: { ...rect("a"), x: 5, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {}, batch: "held-1" });
+    const batches: string[] = [];
+    // the room has it (stored before), someone moved a since: the room answers the same change id with its seq, nothing changes
+    const latest = JSON.stringify({ elements: [{ ...rect("a"), x: 9, version: 4 }], appState: {} });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      elements: [{ ...rect("a"), x: 9, version: 4 }],
+      load: () => Promise.resolve({ json: latest, version: "4" }),
+      save: (_name, _json, _base, batch) => {
+        batches.push(batch!);
+        return Promise.resolve({ version: "4", changed: false });
+      },
+    });
+    z.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(batches).toEqual(["held-1"]);
+    expect(z.canvas().find((el) => el.id === "a")!.x).toBe(9);
+    expect(z.socket().updates().flatMap((batch: any) => batch.elements)).toEqual([]);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(false);
   });
 
   it("a closed tab whose copy another tab took over, opened again (session restore): a new id, what it left stays with the tab that took it", async () => {

@@ -868,7 +868,13 @@ export const foreignCopyFix = (
  * memory): per element the properties changed here (fields null: an element
  * made here), and the doc fields changed here.
  */
-export type HeldEdits = { writer: string; at: number; elements: Array<{ el: LiveEl; fields: string[] | null }>; doc: LiveDocFields };
+export type HeldEdits = {
+  writer: string;
+  at: number;
+  /** before: the bindings the element had when loaded (changed ones: added and removed against those, others' stay) */
+  elements: Array<{ el: LiveEl; fields: string[] | null; before?: { boundElements: unknown } }>;
+  doc: LiveDocFields;
+};
 
 export const heldEdits = (
   canvas: readonly LiveEl[],
@@ -880,7 +886,8 @@ export const heldEdits = (
     const was = loaded.get(el.id);
     const fields = was ? fieldsBetween(was, el) : null;
     if (!was || fields!.length) {
-      elements.push({ el: { ...el }, fields });
+      const bound = was && fields?.includes("boundElements") ? { before: { boundElements: was.boundElements ?? null } } : {};
+      elements.push({ el: { ...el }, fields, ...bound });
     }
   }
   const doc: LiveDocFields = {};
@@ -905,7 +912,7 @@ export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unkn
     return { elements: [], doc: {} };
   }
   const elements: LiveEl[] = [];
-  for (const { el, fields } of held.elements) {
+  for (const { el, fields, before } of held.elements) {
     const current = canvas(el.id);
     if (!current) {
       if (fields === null) {
@@ -913,9 +920,14 @@ export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unkn
       }
       continue;
     }
-    const mine = fields ?? fieldsBetween(current, el);
+    if (fields === null) {
+      continue; // made there and already here (its save landed): which of its properties changed since is unknown, the scene's stay
+    }
+    const mine = fields;
     if (mine.length) {
-      elements.push({ ...overlay(current, el, mine), version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce });
+      // bindings: what this tab added and removed, onto the ones the element has now
+      const loaded = before ? ({ ...el, boundElements: before.boundElements } as LiveEl) : undefined;
+      elements.push({ ...overlay(current, el, mine, loaded), version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce });
     }
   }
   return { elements, doc: { ...held.doc } };

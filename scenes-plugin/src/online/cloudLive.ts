@@ -651,7 +651,11 @@ class CloudLive implements HomeLive {
         const owners = (await keys()).filter((key): key is string => typeof key === "string" && key.startsWith(prefix)).map((key) => key.slice(prefix.length));
         const alive = await aliveCheck();
         for (const owner of owners.filter((owner) => owner !== tab)) {
-          await withHeld(prefix + owner, owner, alive, async (still) => { // NOSONAR S9382: one at a time on purpose
+          await withHeld(prefix + owner, owner, alive, async (still: { batch?: string }) => { // NOSONAR S9382: one at a time on purpose
+            if (still.batch) {
+              // a save of it was sent before (its answer may be lost): under the same change id, stored once
+              return this.saveHeldWhole(name, prefix + owner, still);
+            }
             this.putHeld(name, still);
             return heldLeft(this.canvasLookup(), still);
           });
@@ -670,8 +674,8 @@ class CloudLive implements HomeLive {
    * against that version; the open scene's session takes them onto its
    * canvas instead), and a stash a closed holding tab left is sorted out
    * once its writer is closed too: "drop" if the writer's work went on in
-   * the browser's copy (the stash is an old state of it), else it is the
-   * writer's own copy again (synced as a closed tab's).
+   * the browser's copy (the stash is an old state of it), else it stays for
+   * a session only (never merged by the controller).
    */
   private async settle(name: string): Promise<"drop" | null> {
     if (!this.isLive(name)) {
@@ -698,7 +702,8 @@ class CloudLive implements HomeLive {
         localStorage.removeItem(STASH_KEY(name));
         return "drop";
       }
-      writeRecord(STASH_KEY(name), { tab: record.tab, seq: record.seq, at: record.at });
+      // else it stays for a session only (holds): whether the writer's later work went through can't be told here,
+      // and the controller's merge against its newest base would put the stash's older values back over it
     } catch {
       // the next sync tries again
     }
@@ -711,22 +716,29 @@ class CloudLive implements HomeLive {
     const owners = (await storedKeys()).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
     let done = true;
     for (const owner of owners) {
-      const taken = await withHeld(prefix + owner, owner, alive, async (still: { batch?: string }) => { // NOSONAR S9382: one at a time on purpose
-        // one change id for good (kept with the edits): sent again after a lost answer, the room stores it once
-        if (!still.batch) {
-          still.batch = `held-${crypto.randomUUID()}`;
-          await set(prefix + owner, still);
-        }
-        const latest = await cloudHome.load(name);
-        const put = sceneWithHeld(latest.json, still);
-        if (put.changed) {
-          await cloudHome.saveOnce(name, put.json, latest.version, still.batch);
-        }
-        return put.left;
-      });
+      const taken = await withHeld(prefix + owner, owner, alive, (still: { batch?: string }) => this.saveHeldWhole(name, prefix + owner, still)); // NOSONAR S9382: one at a time on purpose
       done &&= taken;
     }
     return done;
+  }
+
+  /**
+   * Kept edits on the room's latest version, saved whole against it under one
+   * change id for good (kept with the edits): sent again after a lost answer,
+   * or when the tab closed before deleting them, the room stores it once.
+   * What can't be put yet (another tab's unsent element).
+   */
+  private async saveHeldWhole(name: string, key: string, still: { batch?: string }) {
+    if (!still.batch) {
+      still.batch = `held-${crypto.randomUUID()}`;
+      await set(key, still);
+    }
+    const latest = await cloudHome.load(name);
+    const put = sceneWithHeld(latest.json, still);
+    if (put.changed) {
+      await cloudHome.saveOnce(name, put.json, latest.version, still.batch);
+    }
+    return put.left;
   }
 
   /** kept edits onto the canvas of the open scene `name` */

@@ -346,7 +346,8 @@ const simulate = async (seed: number) => {
   const takeClosedHeld = (tab: Tab) => {
     const put = new Set<string>();
     for (const [owner, edits] of [...tab.browser.heldEdits]) {
-      if (owner !== tab.key && !tab.browser.open.has(owner)) {
+      // (one whose save was sent before, its answer lost, goes whole again under the same change id: saveSent)
+      if (owner !== tab.key && !tab.browser.open.has(owner) && !(edits as { batch?: string }).batch) {
         carried.set(tab.name, new Set([...(carried.get(tab.name) ?? []), owner]));
         putHeld(tab, edits);
         keepLeft(tab.browser, owner, heldLeft(look(tab), edits), edits, tab.canvas.values(), tab.background);
@@ -376,26 +377,38 @@ const simulate = async (seed: number) => {
    */
   const settleInBrowser = async (browser: Browser) => {
     for (const [owner, edits] of [...browser.heldEdits]) {
-      if (browser.open.has(owner)) {
-        continue;
+      if (!browser.open.has(owner)) {
+        await saveWholeHeld(browser, owner, edits);
       }
-      const kept = edits as { batch?: string };
-      kept.batch ??= `held-${seed}-${ids++}`;
-      const latest = { elements: [...stored.elements.values()], appState: structuredClone(stored.doc.appState ?? {}) };
-      const put = sceneWithHeld(JSON.stringify(latest), edits);
-      if (put.changed) {
-        const fail = random();
-        storeDown = fail < 0.05 ? "before" : fail < 0.08 ? "after" : null; // NOSONAR S3358: test odds
-        try {
-          await room.submitWhole(JSON.parse(put.json), kept.batch, String(stored.seq), { by: null, role: "write", email: null });
-        } catch {
-          continue; // kept for the next sync
-        } finally {
-          storeDown = null;
-        }
-      }
-      keepLeft(browser, owner, put.left, edits, stored.elements.values(), stored.doc.appState?.viewBackgroundColor);
     }
+  };
+  /** closed tabs' kept edits whose save was sent before (the answer lost): whole again under the same change id, never put on a canvas */
+  const saveSent = async (browser: Browser) => {
+    for (const [owner, edits] of [...browser.heldEdits]) {
+      if (!browser.open.has(owner) && (edits as { batch?: string }).batch) {
+        await saveWholeHeld(browser, owner, edits);
+      }
+    }
+  };
+  /** one closed tab's kept edits saved whole (cloudLive saveHeldWhole); a lost answer (stored or not): kept for the next sync */
+  const saveWholeHeld = async (browser: Browser, owner: string, edits: unknown) => {
+    const kept = edits as { batch?: string };
+    kept.batch ??= `held-${seed}-${ids++}`;
+    const state = await room.current(); // the scene read through its room (GET /api/scenes/<id>)
+    const latest = { elements: [...state.elements.values()], appState: structuredClone(state.doc.appState ?? {}) };
+    const put = sceneWithHeld(JSON.stringify(latest), edits);
+    if (put.changed) {
+      const fail = random();
+      storeDown = fail < 0.1 ? "before" : fail < 0.3 ? "after" : null; // NOSONAR S3358: test odds
+      try {
+        await room.submitWhole(JSON.parse(put.json), kept.batch, String(stored.seq), { by: null, role: "write", email: null });
+      } catch {
+        return; // kept for the next sync
+      } finally {
+        storeDown = null;
+      }
+    }
+    keepLeft(browser, owner, put.left, edits, stored.elements.values(), stored.doc.appState?.viewBackgroundColor);
   };
 
   /** what holding tabs of the browser keep apart (heldEdits) is not lost: it goes to the room later */
@@ -997,6 +1010,7 @@ const simulate = async (seed: number) => {
     } else if (roll < 0.99) {
       // a sync of the scene: a session takes closed tabs' kept edits, else another tab of the browser saves them
       if (tab.started && tab.joined) {
+        await saveSent(tab.browser);
         takeClosedHeld(tab);
         collect(tab);
       } else if (!tab.started && !tab.offline) {
@@ -1061,7 +1075,9 @@ const simulate = async (seed: number) => {
   await converge();
   // the browsers sync again (cloudLive settle): what waited for another tab's element now goes; an element nobody has: lost
   for (const browser of browsers) {
-    await settleInBrowser(browser);
+    for (let tries = 0; tries < 20; tries++) {
+      await settleInBrowser(browser); // a lost answer: again (under the same change id)
+    }
     for (const [owner, edits] of [...browser.heldEdits]) {
       if (!browser.open.has(owner)) {
         // only what can't be put is left: changes to elements the room never got

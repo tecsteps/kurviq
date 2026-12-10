@@ -288,6 +288,32 @@ describe("Room", () => {
     expect(one.sent.at(-1)).toMatchObject({ t: "applied", seq: 1, by: null, batch: "lost", elements: [{ id: "a", x: 7 }] });
   });
 
+  it("a commit stored though its answer was lost, sent again under its id: the tabs get its applied right away", async () => {
+    const state: SceneState = { seq: 0, elements: new Map([["a", rect("a")]]), doc: {} };
+    const batches = new Map<string, number>();
+    const store: RoomStore = {
+      load: async () => ({ seq: state.seq, elements: new Map(state.elements), doc: state.doc }),
+      commit: async ({ accepted, batchId }) => {
+        state.seq += 1;
+        for (const el of accepted.elements) {
+          state.elements.set(el.id, el);
+        }
+        batches.set(batchId!, state.seq);
+        throw new Error("answer lost");
+      },
+      seqOfBatch: async (id) => batches.get(id) ?? null,
+      changedSince: async () => ["a"],
+    };
+    const room = new Room("s1", store);
+    const one = conn("one");
+    await room.join(one.c, null);
+    const batch = { id: "lost", elements: [{ el: rect("a", 7, 2), base: 1 }] };
+    const who = { by: null, role: "write" as const, email: null };
+    await expect(room.submit(batch, who)).rejects.toThrow();
+    expect((await room.submit(batch, who)).seq).toBe(1);
+    expect(one.sent.at(-1)).toMatchObject({ t: "applied", seq: 1, batch: "lost", elements: [{ id: "a", x: 7 }] });
+  });
+
   it("reads the scene again after a failed commit", async () => {
     const memory = memoryStore([rect("a")]);
     const room = new Room("s1", memory.store);

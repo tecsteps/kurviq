@@ -190,6 +190,9 @@ export class Room {
       throw new BatchRefused("A change needs an id");
     }
     const seq = await this.store.seqOfBatch(batchId);
+    if (seq !== null && this.unsure) {
+      await this.current(); // a resend of a change whose answer was lost: the tabs get it now (announceLost)
+    }
     return seq === null ? null : { seq, accepted: null, duplicate: true };
   }
 
