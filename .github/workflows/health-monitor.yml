@@ -21,8 +21,10 @@ jobs:
         run: |
           for attempt in 1 2; do
             body="$(curl -sS --max-time 20 https://kurviq.com/api/health || true)"
-            case "$body" in *'"ok":true'*) echo "ok"; exit 0 ;; esac
-            echo "attempt $attempt: $body"
+            case "$body" in
+              *'"ok":true'*) echo "ok"; exit 0 ;;
+              *) echo "attempt $attempt: $body" ;;
+            esac
             sleep 30
           done
           echo "::error::Kurviq's server is not healthy (see docs/server/RUNBOOK.md)"

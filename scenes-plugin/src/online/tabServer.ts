@@ -1,13 +1,14 @@
 // Kurviq: the scenes server's HTTP API (/api/scenes…), answered by a tab.
 // The MCP server (online/worker, or the local one) asks "the scenes server";
 // its requests arrive here (through the pairing WebSocket, or relayed by the
-// local scenes server) and are served with the Google Drive API (./drive.ts):
-// the agent's edits are saved with this browser's Google sign-in.
+// local scenes server) and are served with the Google Drive API (./drive.ts),
+// or Kurviq cloud for a cloud space (./cloudScenes.ts): the agent's edits are
+// saved with this browser's sign-in.
 
 import { leanScene } from "../leanFiles";
 import { scenesController } from "../controller";
 
-import { connection, driveScenes } from "./drive";
+import { inCloud, remoteActive, remoteScenes } from "./cloudScenes";
 import { penRefusal } from "./pen";
 
 export type TabRequest = {
@@ -25,9 +26,7 @@ const json = (status: number, body: unknown): TabResponse => ({
   body: JSON.stringify(body),
 });
 
-const NOT_CONNECTED =
-  "Google Drive is not connected in this Kurviq browser: scenes are kept only in the browser (local-only). " +
-  "Work with local-only scenes, or ask the user to sign in with Google (Scenes sidebar → Sign in with Google).";
+const NOT_CONNECTED = `${inCloud ? "Kurviq cloud" : "Google Drive"} is not connected in this Kurviq browser: scenes are kept only in the browser (local-only). Work with local-only scenes, or ask the user to sign in with Google (Scenes sidebar → Sign in with Google).`;
 
 /**
  * Names of a scene version on the wire: md5 (the content's MD5, Drive's
@@ -51,6 +50,9 @@ const afterAgentWrite = (source?: string) => {
 
 /** someone else holds the scene's pen (online/pen.ts): agents edit only through the holder's tab */
 const refuseWithoutPen = async (name: string) => {
+  if (inCloud) {
+    return; // Kurviq cloud has no pen: every write goes through the scene's room
+  }
   const refusal = await penRefusal(name);
   if (refusal) {
     throw Object.assign(new Error(refusal), { status: 409, editing: true });
@@ -92,7 +94,7 @@ const renameScene = async (renameMatch: RegExpExecArray, body: string, source: (
   const from = sceneNameOf(renameMatch);
   const to = renameTarget(body);
   await refuseWithoutPen(from);
-  const result = await driveScenes.rename(from, to);
+  const result = await remoteScenes.rename(from, to);
   afterAgentWrite(source());
   return json(200, withOldNames({ from, to, ...result }));
 };
@@ -106,23 +108,23 @@ const routeScene = async (match: RegExpExecArray, method: string, body: string, 
     await refuseWithoutPen(name);
   }
   if (method === "GET") {
-    const scene = await driveScenes.load(name, versionParam(url) || undefined);
+    const scene = await remoteScenes.load(name, versionParam(url) || undefined);
     // ?lean: without image bytes (the agent's server reads it; this tab keeps the images)
     const body = url.searchParams.has("lean") ? JSON.stringify(leanScene(JSON.parse(scene.json))) : scene.json;
     return { status: 200, headers: versionHeaders(scene.md5), body };
   }
   const given = baseHeader();
   const baseMd5 = given === undefined ? undefined : String(given).trim();
-  if (baseMd5 !== undefined && !/^([0-9a-f]{32}|none)$/.test(baseMd5)) {
-    return json(400, { error: 'X-Base-Md5 must be a version (32 hex characters) or "none"' });
+  if (baseMd5 !== undefined && !/^([0-9a-f]{32}|\d{1,15}|none)$/.test(baseMd5)) {
+    return json(400, { error: 'X-Base-Md5 must be a version (as read_scene returned it) or "none"' });
   }
   if (method === "DELETE") {
-    const result = await driveScenes.remove(name, baseMd5);
+    const result = await remoteScenes.remove(name, baseMd5);
     afterAgentWrite(header("X-Scenes-Source"));
     return json(200, withOldNames({ name, ...result }));
   }
   if (method === "PUT") {
-    const result = await driveScenes.save(name, body, baseMd5, header("X-Scenes-Source"));
+    const result = await remoteScenes.save(name, body, baseMd5, header("X-Scenes-Source"));
     afterAgentWrite(header("X-Scenes-Source"));
     return json(200, withOldNames({ name, ...result }));
   }
@@ -136,12 +138,12 @@ const route = async ({ method, path, headers = {}, body = "" }: TabRequest): Pro
   const baseHeader = () => header("X-Base-Md5") ?? header("X-Base-Sha");
 
   if (url.pathname === "/api/scenes" && method === "GET") {
-    if (!connection.isActive()) {
+    if (!remoteActive()) {
       return json(200, { scenes: [], remote: { online: false, lastFetchAt: null, lastError: NOT_CONNECTED } });
     }
-    return json(200, await driveScenes.list(url.searchParams.has("refresh")));
+    return json(200, await remoteScenes.list(url.searchParams.has("refresh")));
   }
-  if (!connection.isActive()) {
+  if (!remoteActive()) {
     return json(503, { error: NOT_CONNECTED, offline: true });
   }
   if (method !== "GET" && !["app", "mcp"].includes(String(header("X-Scenes-Client") || ""))) {
@@ -154,7 +156,7 @@ const route = async ({ method, path, headers = {}, body = "" }: TabRequest): Pro
   const agentMatch = /^\/api\/scenes\/(.+)\/agent-version$/.exec(url.pathname);
   if (agentMatch && method === "GET") {
     const name = sceneNameOf(agentMatch);
-    const version = await driveScenes.agentVersion(name);
+    const version = await remoteScenes.agentVersion(name);
     return json(200, { name, version: version && withOldNames(version) });
   }
   const match = /^\/api\/scenes\/(.+)$/.exec(url.pathname);

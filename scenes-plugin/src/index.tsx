@@ -2,6 +2,7 @@
 //  - <ScenesTopLeftUI/> via the `renderTopLeftUI` prop of <Excalidraw/>
 //  - <ScenesSidebar/> as a child of <Excalidraw/> (the slides sidebar and overlays)
 
+import { REMOTE } from "./remoteWords";
 import { exportToBlob, getNonDeletedElements, restoreElements, useExcalidrawAPI } from "@excalidraw/excalidraw";
 import {
   DuplicateIcon,
@@ -195,11 +196,11 @@ const ago = (iso: string | number | null, now: number) => {
 
 const STATUS: Record<SyncStatus, { icon: string; label: string; tone: string }> = {
   synced: { icon: "✓", label: "Synced", tone: "ok" },
-  ahead: { icon: "↑", label: "Not in Drive yet", tone: "warn" },
-  behind: { icon: "↓", label: "Newer in Drive", tone: "info" },
+  ahead: { icon: "↑", label: `Not in ${REMOTE.short} yet`, tone: "warn" },
+  behind: { icon: "↓", label: `Newer in ${REMOTE.short}`, tone: "info" },
   diverged: { icon: "⇅", label: "Changed on both sides", tone: "warn" },
   conflict: { icon: "!", label: "Conflict", tone: "danger" },
-  local: { icon: "○", label: "Not in Drive yet", tone: "muted" },
+  local: { icon: "○", label: `Not in ${REMOTE.short} yet`, tone: "muted" },
   "local-only": { icon: "⌂", label: "Local only", tone: "muted" },
   untitled: { icon: "○", label: "Not saved", tone: "muted" },
 };
@@ -239,7 +240,9 @@ const toggleDrive = async (name: string, inDrive: boolean, signedIn: boolean) =>
     if (inDrive) {
       if (
         window.confirm(
-          `Keep “${name}” only in this browser?\n\nIt is removed from your Google Drive (moved to its trash, restorable there for 30 days). People you shared it with lose access, and it stops syncing to your other devices.`,
+          REMOTE.cloud
+            ? `Keep “${name}” only in this browser?\n\nIt is moved to the trash of your Kurviq cloud. People you shared it with lose access, and it stops syncing to your other devices.`
+            : `Keep “${name}” only in this browser?\n\nIt is removed from your Google Drive (moved to its trash, restorable there for 30 days). People you shared it with lose access, and it stops syncing to your other devices.`,
         )
       ) {
         await scenesController.keepOnlyHere(name);
@@ -273,7 +276,7 @@ const ScenePlace = ({
       return "Only in this browser, not synced";
     }
     if (signedIn) {
-      return "Saved in this browser, not in Google Drive yet";
+      return `Saved in this browser, not in ${REMOTE.name} yet`;
     }
     return "Only in this browser (not signed in with Google)";
   };
@@ -282,7 +285,7 @@ const ScenePlace = ({
       return `${where.title}. Click to keep it only in this browser`;
     }
     if (signedIn) {
-      return `${where.title}. Click to put it in Google Drive`;
+      return `${where.title}. Click to put it in ${REMOTE.name}`;
     }
     return `${where.title}. Click to sign in with Google and sync it`;
   };
@@ -300,15 +303,15 @@ const ScenePlace = ({
       return { title: `${who.title}. Click to share it`, onClick: () => openShareDialog(item.name!) };
     }
     if (own) {
-      return { title: `${who.title}. To share it, put it in Google Drive first` };
+      return { title: `${who.title}. To share it, put it in ${REMOTE.name} first` };
     }
     return {};
   };
 
-  const signedIn = useSyncExternalStore(connection.subscribe, connection.isActive);
+  const signedIn = useSyncExternalStore(connection.subscribe, connection.remoteActive);
   const inDrive = item.name !== null && !item.localOnly && item.inDrive;
   const driveLocationTitle = () => {
-    const driveOwner = owner ? `In ${owner}'s Google Drive` : "In your Google Drive";
+    const driveOwner = owner ? `In ${owner}'s ${REMOTE.name}` : `In ${REMOTE.your}`;
     const driveStatus = item.status === "synced" ? "" : ` (${STATUS[item.status].label.toLowerCase()})`;
     return `${driveOwner}${driveStatus}`;
   };
@@ -948,12 +951,12 @@ const SyncBar = ({ state, now }: { state: ScenesState; now: number }) => {
     text = `Read only: ${sync.readOnly}`;
   } else if (sync.driveOnline === false) {
     tone = "danger";
-    text = "Drive not reachable: working locally";
+    text = `${REMOTE.name} not reachable: working locally`;
   } else if (sync.driveOnline === null) {
     tone = "muted";
-    text = "Connecting to Google Drive…";
+    text = `Connecting to ${REMOTE.name}…`;
   } else {
-    text = `Drive · checked ${ago(sync.lastCheckedAt, now)}`;
+    text = `${REMOTE.name} · checked ${ago(sync.lastCheckedAt, now)}`;
   }
 
   return (
@@ -1010,7 +1013,7 @@ const SyncBar = ({ state, now }: { state: ScenesState; now: number }) => {
           <span className="scenes-switch__hint">
             {scenesController.newScenesLocalOnly()
               ? "stay in this browser until you publish them"
-              : "go to Drive with auto-sync"}
+              : `go to ${REMOTE.short} with auto-sync`}
           </span>
         </span>
       </label>
@@ -1025,7 +1028,7 @@ const SyncBar = ({ state, now }: { state: ScenesState; now: number }) => {
           {"Auto-sync"}
           <span className="scenes-switch__hint">
             {autoSync
-              ? `saved to Drive ${IDLE_PUSH_MS / 1000}s after you stop drawing, changes from others merged in`
+              ? `saved to ${REMOTE.short} ${IDLE_PUSH_MS / 1000}s after you stop drawing, changes from others merged in`
               : "only when you click Save / Sync now"}
           </span>
         </span>
@@ -1040,40 +1043,40 @@ const currentStatusText = (
 ) => {
   const aheadStatusText = () => {
     if (offline) {
-      return "Changes not in Drive yet. Saved there when Drive is reachable";
+      return `Changes not in ${REMOTE.short} yet. Saved there when ${REMOTE.short} is reachable`;
     }
     if (autoSync) {
-      return `Changes not in Drive yet. Saved there ${IDLE_PUSH_MS / 1000}s after you stop drawing`;
+      return `Changes not in ${REMOTE.short} yet. Saved there ${IDLE_PUSH_MS / 1000}s after you stop drawing`;
     }
-    return "Changes not in Drive yet (auto-sync is off for this scene: Save puts them there)";
+    return `Changes not in ${REMOTE.short} yet (auto-sync is off for this scene: Save puts them there)`;
   };
   const localStatusText = () => {
     if (empty) {
       return "New, empty scene, only in this browser";
     }
     if (autoSync) {
-      return "Only in this browser. Saved to Drive after a short pause";
+      return `Only in this browser. Saved to ${REMOTE.short} after a short pause`;
     }
-    return "Only in this browser. Save to put it in Drive";
+    return `Only in this browser. Save to put it in ${REMOTE.short}`;
   };
 
   switch (status) {
     case "synced":
-      return "Same as in Drive";
+      return `Same as in ${REMOTE.short}`;
     case "ahead":
       return aheadStatusText();
     case "behind":
-      return autoSync ? "Newer version in Drive, updating…" : "A newer version is in Drive";
+      return autoSync ? `Newer version in ${REMOTE.short}, updating…` : `A newer version is in ${REMOTE.short}`;
     case "diverged":
       return autoSync
-        ? "Changed here and in Drive, merging…"
-        : "Changed here and in Drive. Save merges both";
+        ? `Changed here and in ${REMOTE.short}, merging…`
+        : `Changed here and in ${REMOTE.short}. Save merges both`;
     case "conflict":
-      return "You and Drive changed the same elements";
+      return `You and ${REMOTE.short} changed the same elements`;
     case "local":
       return localStatusText();
     case "local-only":
-      return "Local only: stays in this browser, never synced to Drive. Publish puts it in Drive.";
+      return `Local only: stays in this browser, never synced to ${REMOTE.short}. Publish puts it in ${REMOTE.short}.`;
     case "untitled":
       return empty ? "Empty: draw something, then save it" : "Not saved yet: give it a name";
   }
@@ -1144,7 +1147,7 @@ const NameForm = ({
       {offersLocalOnly && (
         <label className="scenes-form__check">
           <input type="checkbox" checked={localOnly} onChange={(event) => setLocalOnly(event.target.checked)} />
-          {"Local only (not synced to Drive)"}
+          {`Local only (not synced to ${REMOTE.short})`}
         </label>
       )}
       <div className="scenes-row">
@@ -1543,7 +1546,7 @@ const SceneFlyover = ({ onClose }: { onClose: () => void }) => {
   const empty = !scenesController.getApi()?.getSceneElements().length;
   // not signed in: everything stays in this browser, nothing to publish
   useSyncExternalStore(connection.subscribe, connection.getState);
-  const withDrive = connection.isActive();
+  const withDrive = connection.remoteActive();
 
   const submitName = async (name: string, { localOnly = false }: { localOnly?: boolean } = {}) => {
     if (!prompt) {

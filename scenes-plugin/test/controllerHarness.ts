@@ -10,7 +10,7 @@ import * as elementContent from "../../scenes-mcp/elementContent.mjs";
 import { randomNonce } from "../src/editDiff";
 import { browserHomeOf } from "../src/homes/browser";
 import { OpQueue } from "../src/opQueue";
-import { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, parseCanvasOwner, UNTITLED } from "../src/spaces";
+import { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, parseCanvasOwner, spaceAccountOf, UNTITLED } from "../src/spaces";
 
 import { runModule } from "./runModule";
 
@@ -299,7 +299,7 @@ export const controllerHarness = async ({ online = false, setup, attached }: {
     "./homes/cloud": { cloudHome: drive.home },
     "./merge": mergeModule,
     "./opQueue": { OpQueue },
-    "./spaces": { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, UNTITLED },
+    "./spaces": { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, spaceAccountOf, UNTITLED },
     "./storage": storage.module,
   }, { window, document, sessionStorage: { getItem: () => null, removeItem: () => {} } });
 

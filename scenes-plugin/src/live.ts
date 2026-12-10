@@ -33,10 +33,10 @@ import {
   setLinkAccess,
   sharedFileId,
   sharedFolderId,
-  driveScenes,
   sharedFolders,
   shareLink,
 } from "./online/drive";
+import { inCloud, remoteActive, remoteScenes } from "./online/cloudScenes";
 import { linkAccessOf } from "./online/shareAccess";
 import {
   editLocalScene,
@@ -576,7 +576,7 @@ const driveStatus = (sync: ReturnType<typeof scenesController.getState>["sync"])
   if (sync.driveOnline === false) return "offline";
   if (sync.driveOnline) return "online";
   if (sync.lastCheckedAt) return "unknown";
-  return "checking (the first check with Drive hasn't finished yet)";
+  return `checking (the first check with ${inCloud ? "Kurviq cloud" : "Drive"} hasn't finished yet)`;
 };
 
 /** a scene's row in the status: its sync status, local-only as its own field, notes for agents */
@@ -606,6 +606,8 @@ const status = () => {
     // fonts the user added (besides Excalidraw's own): usable by name as fontFamily
     customFonts: customFonts.list().map((font) => font.family),
     drive: driveStatus(sync),
+    // where the user's scenes are kept: "Kurviq cloud" (Kurviq's server) or "Google Drive"; the field "drive" is its status
+    home: inCloud ? "Kurviq cloud" : "Google Drive",
     // whose scenes this tab shows: each Google account has its own in the browser (null: scenes made signed out)
     account: spaceAccount ?? connection.getState().user?.email ?? null,
     space: spaceOf(),
@@ -636,7 +638,7 @@ const spaceOf = () => {
 
 /** the folders others shared with the user (each a group in their scene list) */
 const sharedFolderStatus = async () => {
-  if (!connection.isActive()) {
+  if (inCloud || !connection.isActive()) {
     return {};
   }
   try {
@@ -926,7 +928,7 @@ const runCommand = async (command: Command) => {
       const run = onceForRequest(
         command.requestId,
         () => queueEdit(() => editSceneOnDrive(command, convertMcpElements)),
-        async () => JSON.parse((await driveScenes.load(command.name)).json).elements || [],
+        async () => JSON.parse((await remoteScenes.load(command.name)).json).elements || [],
       );
       // saved to Drive from this tab: no server announces it, sync right away
       run.then(() => scenesController.syncNow({ refresh: true })).catch(() => {});
@@ -1041,7 +1043,7 @@ const tabState = () => {
     dirty,
     visible: document.visibilityState === "visible",
     focusedAt,
-    drive: connection.isActive(),
+    drive: remoteActive(),
   };
 };
 

@@ -15,7 +15,8 @@ import { useDialogFocus } from "../dialogFocus";
 import { createStore } from "../externalStore";
 import { QuickTip } from "../quickTip";
 import { useCopy } from "../useCopy";
-import { LEGACY_ACCOUNT_KEY, OWN_SPACE_KEY, ownSpaceTarget, spaceMoves } from "../spaces";
+import { isCloudSpace, LEGACY_ACCOUNT_KEY, OWN_SPACE_KEY, ownSpaceTarget, spaceMoves } from "../spaces";
+import { checkCloud, cloudKnownFor, rememberCloud } from "./cloud";
 import { currentSpace, moveSpaceData } from "../storage";
 
 import {
@@ -238,6 +239,13 @@ const leaveSharedScene = async () => {
   enterSpace(null);
 };
 
+/**
+ * Accounts with Kurviq cloud move into their cloud space. On kurviq.com only
+ * from phase 3 on (the import of the Drive folder: until then an owner would
+ * land in an empty space); in dev and the e2e builds (fake Google) now.
+ */
+const CLOUD_SWITCH = import.meta.env.DEV || !!import.meta.env.VITE_APP_GOOGLE_API_BASE;
+
 export const startDrive = () => {
   if (started) {
     return;
@@ -284,12 +292,24 @@ export const startDrive = () => {
     }
   });
   let last = "";
+  const cloudChecked = new Set<string>();
   connection.subscribe(() => {
     const { user, drive } = connection.getState();
     if (user === undefined) {
       return;
     }
-    const target = ownSpaceTarget(currentSpace, user?.email ?? null, legacyAccount());
+    if (user && CLOUD_SWITCH && !cloudChecked.has(user.email)) {
+      // is Kurviq cloud on for this account (now)? when the answer changed, the tab moves (./cloud.ts)
+      cloudChecked.add(user.email);
+      checkCloud()
+        .then((answer) => {
+          if (answer && rememberCloud(answer.email, answer.enabled)) {
+            connection.notify();
+          }
+        })
+        .catch(() => {});
+    }
+    const target = ownSpaceTarget(currentSpace, user?.email ?? null, legacyAccount(), cloudKnownFor(user?.email));
     if (target !== null) {
       // these scenes are not this account's: the tab moves to the account's own (nothing syncs before)
       scenesController.setSignedIn(false);
@@ -298,13 +318,13 @@ export const startDrive = () => {
     }
     settledInSpace = true;
     // a shared folder takes new scenes like the user's own (when they may edit it); a shared scene doesn't
-    scenesController.setSignedIn(!!user && drive && !sharedFileId);
+    scenesController.setSignedIn(!!user && (drive || isCloudSpace(currentSpace)) && !sharedFileId);
     if (afterSignIn) {
       const what = afterSignIn;
       afterSignIn = null;
-      if (user && !drive) {
+      if (user && !drive && !isCloudSpace(currentSpace)) {
         setSetup({ step: "nodrive" });
-      } else if (user && what === "connected" && !sharedFileId && !sharedFolderId && !window.location.pathname.startsWith("/s/")) {
+      } else if (user && what === "connected" && !isCloudSpace(currentSpace) && !sharedFileId && !sharedFolderId && !window.location.pathname.startsWith("/s/")) {
         activateSync().then((candidates) => setSetup({ step: "done", candidates })).catch((error) => console.error("[drive]", error));
       }
     }
@@ -384,6 +404,16 @@ export const KurviqLogo = () => (
 );
 
 /** on the welcome screen (injected by ../../vite.config.mts), instead of upstream's storage warning */
+/** where the welcome says drawings are kept */
+const welcomeStorage = (signedIn: boolean, drive: boolean) => {
+  if (signedIn && isCloudSpace(currentSpace)) {
+    return "Your drawings are saved in this browser and in your Kurviq cloud.";
+  }
+  return signedIn && drive
+    ? "Your drawings are saved in this browser and in your Google Drive."
+    : "Your drawings are saved in this browser. Sign in with Google to keep them safe in your Google Drive.";
+};
+
 export const WelcomeHeading = () => {
   const { user, drive } = useConnection();
   return (
@@ -407,9 +437,7 @@ export const WelcomeHeading = () => {
         .
       </p>
       <p className="kq-welcome__storage">
-        {user && drive
-          ? "Your drawings are saved in this browser and in your Google Drive."
-          : "Your drawings are saved in this browser. Sign in with Google to keep them safe in your Google Drive."}
+        {welcomeStorage(!!user, drive)}
       </p>
       <a
         className="kq-welcome__signature"

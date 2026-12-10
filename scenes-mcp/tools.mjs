@@ -1574,7 +1574,7 @@ ${EDIT_HELP}
               revision: local ? edited.revision : edited.md5 ?? edited.sha,
               ...(local
                 ? { note: `${LOCAL_NOTE} Your edit is in their app now; nothing else to do.` }
-                : { driveRevision: edited.driveRevision ?? edited.commit, note: "Saved to Google Drive and merged into the user's app; nothing else to do." }),
+                : { driveRevision: edited.driveRevision ?? edited.commit, note: `Saved to ${edited.home ?? "Google Drive"} and merged into the user's app; nothing else to do.` }),
             },
           });
           await appendDetachedEditImages(view, result, after, edited, userChanges, before);

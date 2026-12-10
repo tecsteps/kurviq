@@ -67,7 +67,10 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
 };
 
 /** headers that never travel to the server (the session cookie, the user's own claims) */
-const DROPPED = ["cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret"];
+/** the account of the tab's space (scenes-plugin/src/homes/cloud.ts) */
+export const ACCOUNT_HEADER = "x-kurviq-account";
+
+const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret"];
 
 /** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md) */
 const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
@@ -75,6 +78,12 @@ const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
   const body = (await health.json().catch(() => ({}))) as { ok?: boolean };
   const ok = health.status === 200 && body.ok === true;
   return answer(ok ? 200 : 503, { ok });
+};
+
+/** the account the tab's space belongs to (header from the app) is not the one signed in now (another tab switched accounts) */
+export const wrongAccount = (request: Request, user: EdgeUser | null) => {
+  const account = request.headers.get(ACCOUNT_HEADER);
+  return !!account && account.trim().toLowerCase() !== (user?.email ?? "").trim().toLowerCase();
 };
 
 /** a socket or a change: only from Kurviq's own pages (browsers always send Origin for those) */
@@ -101,6 +110,9 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   }
   if (!enabled) {
     return answer(404, { error: "Kurviq cloud scenes are not switched on" });
+  }
+  if (wrongAccount(request, user)) {
+    return answer(409, { error: "This tab belongs to another Google account than the one signed in now. Reload the page.", notConnected: true, wrongAccount: true });
   }
   return forward(request, env, url, user, webSocket);
 };

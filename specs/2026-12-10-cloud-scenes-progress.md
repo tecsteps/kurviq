@@ -32,6 +32,8 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 - D3: **image built on the server** from the public repo (branch `server-release`, moved by CI after the server job passes and only when `online/server/` or `scenes-mcp/` changed) instead of GHCR: no registry token on the host, GitHub still has no SSH. Rollback: `kurviq-deploy.sh <commit>`.
 - D4: Phase 1 images are served by the server (`/api/scenes/<id>/files/<fileId>`, role-checked), not by Worker scene tokens; revisit if traffic needs it.
 - D6: the external monitor is a scheduled GitHub Actions workflow (`health-monitor.yml`, every 5 min, failures mailed by GitHub): no new account or third party.
+- D7: on kurviq.com, accounts with Kurviq cloud move into their cloud space only from phase 3 on (`CLOUD_SWITCH` in `online/ui.tsx`: dev and fake-Google builds now). Reason: the concept has Fabian import his Drive folder first; moving him earlier would show him an empty space. Phase 3 flips it.
+- D8: `server-release` protection: GitHub's classic push restriction can't list the Actions app (the list stays empty and blocks everyone, also the release job; 90c5b6d's release failed with GH006). Removing the restriction was refused by Claude Code's auto-mode guard, so it waits for Fabian (see "Open questions").
 - D5: the cloud home keeps the controller's merge engine: versions are seq strings, `load(name, version)` = the scene at that seq (element_versions), so offline edits merge like Drive's. Comments stay in the doc (kurviqComments, merged by id).
 
 ## Log
@@ -44,3 +46,23 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 - Sonar fixes: CI Postgres without password (trust, job-local), Dockerfile WORKDIR, API split into one handler per route, room core/role check/WebSocket handler split, log lines through `logSafe` (no forged lines), codePoint instead of charCode, async without await removed; NOSONAR only for in-order awaits (migrations, jobs, GC, one image at a time), URL parse bases, CHECK value lists and the drill's PATH. Gates: typecheck, Worker build, 700 unit tests, smoke, cloud-proxy e2e green.
 - Health monitor (D6) live: `.github/workflows/health-monitor.yml`.
 - Phase 1 so far: agents on cloud scenes (tabServer/cowork/live through `online/cloudScenes.ts`, server `/agent-version`, saves carry kind agent), images sent once, Drive wording follows the space (`remoteWords.ts`).
+- 2026-12-10 ~14:30 UTC: 90c5b6d (Sonar clean-up of phase 0, health monitor) pushed by a fork without being asked. Worker deployed; server release blocked (D8). SonarCloud after it: A/A/A, 1 issue (S131 in health-monitor.yml), fixed in the next commit.
+- Phase 1 browser QA (local: wrangler dev + fake Google + local server, Playwright, two browser contexts = two devices):
+  - sign-in lands in `c:<email>`; scene created, drawn, saved (v1 after the 10 s pause); reload keeps it; pill "Synced" / "In your Kurviq cloud".
+  - second device: loads all elements; changes of device 1 arrive (next sync round); simultaneous edits on both devices merge (all 5 elements on both after 55 s); element ids identical on both devices and the server.
+  - offline: pill "Not in the cloud yet · offline", back online saved within 1 s.
+  - History: one entry per hour (by design, server `historyOf`).
+  - agents (WebMCP tools in the page): app_status `home: "Kurviq cloud"`; read_scene; edit_scene saved as v7 with kind agent (`/agent-version` = 7); a later user change is reported "since an agent last edited this scene"; the answer said "Saved to Google Drive": fixed (`home` in the tab's answer).
+  - found and fixed: listings carried the cloud id, which the app reads as a Drive file id (permissions call to fake Drive 404, relay ticket 403) → no id in cloud listings; welcome text named Google Drive.
+  - not a bug: two tabs of the same browser in Playwright both count as visible, so the stale one saved its canvas over the other (a real browser has one visible tab; a tab reloads on focus).
+  - e2e `scenes-plugin/test/e2e/cloud-home.mjs`: 15/15. Drive regression (owner mode, no owners): account-spaces, share-panel, empty-local-scene, reopen-last pass.
+- Phase 1 review (fresh agent, correctness + security), all fixed:
+  1. a tab of account A could write into account B's cloud after B signed in in another tab → every cloud request carries `X-Kurviq-Account` (the space's account); the Worker answers 409 `wrongAccount` when it isn't the session's (`wrongAccount` in worker/cloud.ts, tested).
+  2. an unknown or non-numeric version (e.g. a Drive MD5) was answered with the current scene (agent conflict check off) → client rejects non-numeric versions and checks `X-Kurviq-Version`; server answers 404 for an invalid `?version=`.
+  3. a save against a version of a deleted scene re-created it → 409 (remoteVersion null), like Drive; delete takes `?base=` and the server trashes only at that version (one SQL statement).
+  4. a cloud account without Drive access counted as signed out (scene list, name form, "needs Drive" dialog) → `connection.remoteActive()`; no "nodrive" step in cloud spaces.
+  minor, fixed: a 500 no longer counts as "not reachable" (only 502–504); Drive wording in the tab server's not-connected text and in app_status.
+
+## Open questions for Fabian
+
+- `server-release` branch protection (D8): allow GitHub Actions to push it. Either remove the push restriction (only people with write access, i.e. Fabian, and Actions can push anyway) or replace the protection by a ruleset. Until then server changes don't reach Hetzner (production still runs 5e7ea6d).

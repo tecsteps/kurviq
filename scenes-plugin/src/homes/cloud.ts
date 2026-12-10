@@ -57,7 +57,16 @@ export const withoutKnownFiles = (json: string, known: Set<string> | undefined) 
   }
 };
 
-export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
+/** a version the server can name (a sequence number) */
+const VERSION_RE = /^\d{1,15}$/;
+
+/**
+ * account: the Google account the tab's space belongs to. Sent with every
+ * request: the Worker refuses it when another account is signed in now
+ * (another tab switched accounts), so this tab never writes into that
+ * account's cloud.
+ */
+export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), account: () => string | null = () => null) => {
   const ids = new Map<string, string>();
   /** per scene id: the images the server is known to have */
   const knownFiles = new Map<string, Set<string>>();
@@ -75,7 +84,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
   const call = async (path: string, init: RequestInit = {}): Promise<Response> => {
     let res: Response;
     try {
-      res = await fetchImpl(path, { credentials: "same-origin", ...init, headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers } });
+      const owner = account();
+      res = await fetchImpl(path, {
+        credentials: "same-origin",
+        ...init,
+        headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...(owner ? { "X-Kurviq-Account": owner } : {}), ...init.headers },
+      });
     } catch {
       status.online = false;
       status.lastError = "Kurviq's server can't be reached";
@@ -88,7 +102,8 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
     }
     const body = (await res.json().catch(() => ({}))) as { error?: string; remoteVersion?: string; exists?: boolean; notConnected?: boolean; readOnly?: boolean; offline?: boolean };
     const message = body.error ?? `Kurviq's server answered ${res.status}`;
-    const offline = body.offline === true || res.status >= 500;
+    // not reachable (the Worker's 502 / a gateway): try again later; a 500 is a real error
+    const offline = body.offline === true || [502, 503, 504].includes(res.status);
     status.online = !offline;
     status.lastError = message;
     throw homeError(message, res.status, {
@@ -135,12 +150,20 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
   };
 
   const load = async (name: string, version?: string): Promise<HomeContent> => {
+    if (version !== undefined && !VERSION_RE.test(version)) {
+      // e.g. a Drive revision: never answered with the current scene (an agent would miss the user's changes)
+      throw homeError(`Version ${version} of "${name}" not found`, 404);
+    }
     const id = await needId(name);
-    const query = version ? `?version=${encodeURIComponent(version)}` : "";
+    const query = version ? `?version=${version}` : "";
     const res = await call(`${API}/${id}${query}`);
     const text = await res.text();
+    const got = res.headers.get("X-Kurviq-Version") ?? "0";
+    if (version && got !== version) {
+      throw homeError(`Version ${version} of "${name}" not found`, 404);
+    }
     noteFiles(id, text);
-    return { json: text, version: res.headers.get("X-Kurviq-Version") ?? "0" };
+    return { json: text, version: got };
   };
 
   const create = async (name: string, content: string, source?: string) => {
@@ -195,6 +218,10 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
     save: async (name, content, base, source) => {
       const id = await idOf(name);
       if (!id) {
+        if (base !== undefined && base !== "none") {
+          // saved against a version, but the scene is gone (deleted elsewhere): not made again silently
+          throw homeError(`"${name}" was deleted in the meantime`, 409, { remoteVersion: null });
+        }
         return create(name, content, source);
       }
       if (base === "none") {
@@ -222,14 +249,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
       if (!id) {
         return; // already gone
       }
-      if (base) {
-        await refresh();
-        const now = scenes.get(name)?.version;
-        if (now && now !== base) {
-          throw homeError("The scene changed in the meantime", 409, { remoteVersion: now });
-        }
+      // the server trashes it only while it is still at `base` (one statement: no change slips in between)
+      const query = base && VERSION_RE.test(base) ? `?base=${base}` : "";
+      if (base && !query) {
+        throw homeError("The scene changed in the meantime", 409, { remoteVersion: scenes.get(name)?.version ?? null });
       }
-      await call(`${API}/${id}`, { method: "DELETE" });
+      await call(`${API}/${id}${query}`, { method: "DELETE" });
       ids.delete(name);
       scenes.delete(name);
     },
@@ -271,4 +296,15 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
   return home;
 };
 
-export const cloudHome = cloudHomeOf();
+/** the app's cloud home; the controller names the space's account (forAccount) */
+let spaceAccount: string | null = null;
+export const cloudHome = Object.assign(
+  cloudHomeOf(undefined, () => spaceAccount),
+  {
+    /** the account of this tab's space (set once, when the controller picks its home) */
+    forAccount(email: string | null) {
+      spaceAccount = email;
+      return cloudHome;
+    },
+  },
+);

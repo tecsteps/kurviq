@@ -6,7 +6,7 @@
 //   GET    /api/scenes/<id>                 the scene file (X-Kurviq-Version: its seq); ?version=<seq>: as it was then
 //   PUT    /api/scenes/<id>                 save a whole scene {json, base, batch} (409 + remoteVersion if base is old)
 //   PATCH  /api/scenes/<id>                 {name} rename, {linkAccess}, {trashed: false} restore
-//   DELETE /api/scenes/<id>                 to the trash; ?forever=1 deletes it (owner)
+//   DELETE /api/scenes/<id>                 to the trash (?base=<seq>: only at that version); ?forever=1 deletes it (owner)
 //   GET    /api/scenes/<id>/history         versions (one per hour with changes)
 //   GET    /api/scenes/<id>/changes?since=  what changed after a seq, by whom (agents)
 //   GET    /api/scenes/<id>/agent-version   the version an agent saved last (agents: "what did the user change since")
@@ -250,7 +250,11 @@ const kindOf = (value: unknown): "user" | "agent" => (value === "agent" ? "agent
 /** GET /api/scenes/<id> (?version=<seq>) */
 const readScene = async (call: Call) => {
   const { ctx, res, url, sceneId } = call;
-  const at = parseVersion(url.searchParams.get("version"));
+  const asked = url.searchParams.get("version");
+  const at = parseVersion(asked);
+  if (asked !== null && at === null) {
+    throw new HttpError(404, "No such version");
+  }
   // older versions (content removed since) only for those who may change the scene
   const { scene } = await sceneFor(ctx, sceneId, await viewerOf(call), at === null ? "read" : "write");
   const state = at === null ? await ctx.rooms.get(scene.id).current() : await stateAt(ctx.sql, scene.id, at);
@@ -330,15 +334,22 @@ const changeScene = async ({ ctx, id, req, res, sceneId }: Call) => {
   json(res, 200, { id: sceneId, name: after?.name, version: versionOf(after?.seq ?? 0), linkAccess: after?.link_access });
 };
 
-/** DELETE /api/scenes/<id> (?forever=1) */
+/** DELETE /api/scenes/<id> (?forever=1, ?base=<seq>: only if the scene is still at that version) */
 const removeScene = async ({ ctx, id, res, url, sceneId }: Call) => {
   const me = await requireUser(ctx, id);
   const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  const askedBase = url.searchParams.get("base");
+  const base = parseVersion(askedBase);
+  if (askedBase !== null && base === null) {
+    throw new HttpError(400, "base must be a version");
+  }
   if (url.searchParams.get("forever") === "1") {
     ctx.rooms.drop(scene.id, "This scene was deleted");
     await deleteScene(ctx.sql, scene.id); // its images: collected a day later (./filesGc.ts)
   } else {
-    await trashScene(ctx.sql, scene.id);
+    if (!(await trashScene(ctx.sql, scene.id, base))) {
+      throw new HttpError(409, "The scene changed in the meantime", { remoteVersion: versionOf(scene.seq) });
+    }
     ctx.rooms.drop(scene.id, "This scene was moved to the trash");
   }
   json(res, 200, { ok: true });

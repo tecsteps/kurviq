@@ -9,7 +9,7 @@ import { TokenBucket, personOf } from "../../online/server/src/live";
 import { Room, StaleBase } from "../../online/server/src/room/room";
 import { imageOfDataUrl, parseSceneJson, sceneJsonOf, sniffMatches } from "../../online/server/src/scenesJson";
 import { backupKey } from "../../online/server/src/backup";
-import { cloudFor } from "../../online/worker/cloud";
+import { cloudFor, wrongAccount } from "../../online/worker/cloud";
 import { backupKeyIsNow } from "../../online/worker/blobs";
 
 import type { Conn, RoomStore } from "../../online/server/src/room/room";
@@ -356,5 +356,19 @@ describe("cloudFor", () => {
     expect(cloudFor({ CLOUD_SCENES: "owner", CLOUD_OWNERS: "b@example.com" }, "a@example.com")).toBe(false);
     expect(cloudFor({ CLOUD_SCENES: "on" }, "x@example.com")).toBe(true);
     expect(cloudFor({ CLOUD_SCENES: "on" }, null)).toBe(false);
+  });
+});
+
+describe("the Worker's account check", () => {
+  const user = { sub: "1", email: "Me@Example.com", name: "Me", avatar: null } as never;
+  const request = (account?: string) => new Request("https://kurviq.test/api/scenes", { headers: account ? { "X-Kurviq-Account": account } : {} });
+  it("lets requests of the signed-in account through (any case), and requests without the header", () => {
+    expect(wrongAccount(request("me@example.com"), user)).toBe(false);
+    expect(wrongAccount(request(), user)).toBe(false);
+    expect(wrongAccount(request(), null)).toBe(false);
+  });
+  it("refuses a tab of another account, and a tab of an account when nobody is signed in", () => {
+    expect(wrongAccount(request("alice@example.com"), user)).toBe(true);
+    expect(wrongAccount(request("me@example.com"), null)).toBe(true);
   });
 });

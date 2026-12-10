@@ -23,7 +23,7 @@ import { createStore, del, get, keys, set } from "idb-keyval";
 
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 import { createStore as createValueStore } from "../externalStore";
-import { accountKey, spaceAccountOf } from "../spaces";
+import { accountKey, spaceAccountOf, isCloudSpace } from "../spaces";
 import { currentSpace, ownSceneList, SPACE_KEY } from "../storage";
 import { FOLDER_COUNT_PROPERTY, folderCountOf, groupSharedFolders } from "./folderAccess";
 import type { FolderGroup } from "./folderAccess";
@@ -140,6 +140,8 @@ export const connection = {
   getState: connectionStore.get,
   /** signed in with Drive access: scenes sync */
   isActive: () => !!state.user && state.drive && !state.lost && !state.needsAccess && !otherAccount(),
+  /** this tab's remote home can be used: Drive connected, or (a Kurviq cloud space) signed in, even without Drive access */
+  remoteActive: () => !!state.user && (state.drive || isCloudSpace(currentSpace)) && !state.lost && !state.needsAccess && !otherAccount(),
   /** tell the subscribers again (something they read besides the state changed, e.g. Kurviq cloud for the account) */
   notify: () => connectionStore.set({ ...state }),
 };
@@ -982,6 +984,12 @@ const uploadScene = async (file: DriveFile | null | undefined, name: string, jso
     json,
   );
   return drive(`${UPLOAD}/files?uploadType=multipart&fields=${FILE_FIELDS}`, { method: "POST", body: upload.body, contentType: upload.contentType });
+};
+
+/** a scene as it is saved by any home: checked, an agent's with the fonts it uses (Kurviq cloud: ./cloudScenes.ts) */
+export const prepareSceneSave = async (name: string, given: string, source?: string) => {
+  checkName(name);
+  return withAgentFonts(given, validateSceneContent(name, given), source);
 };
 
 export const driveScenes = {

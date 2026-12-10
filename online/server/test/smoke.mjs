@@ -60,6 +60,8 @@ assert.equal(again.body.changed, false);
 const old = await api("GET", `/api/scenes/${id}?version=1`, userA);
 assert.equal(old.body.elements.length, 1);
 assert.equal(old.body.elements[0].x, 0);
+// a version that isn't one (e.g. a Drive MD5) is not answered with the current scene
+assert.equal((await api("GET", `/api/scenes/${id}?version=d41d8cd98f00b204e9800998ecf8427e`, userA)).status, 404);
 
 // others can't see it
 assert.equal((await api("GET", `/api/scenes/${id}`, userB)).status, 404);
@@ -119,7 +121,11 @@ assert.equal((await t1.wait("applied")).seq, 4);
 
 // B can't join; trash ends the room
 await assert.rejects(() => open(userB));
-const trashed = await api("DELETE", `/api/scenes/${id}`, userA);
+// to the trash only at the version the caller expects
+const staleTrash = await api("DELETE", `/api/scenes/${id}?base=1`, userA);
+assert.equal(staleTrash.status, 409);
+assert.equal(staleTrash.body.remoteVersion, "4");
+const trashed = await api("DELETE", `/api/scenes/${id}?base=4`, userA);
 assert.equal(trashed.status, 200);
 await new Promise((r) => setTimeout(r, 200));
 assert.equal(t1.ws.readyState, WebSocket.CLOSED);

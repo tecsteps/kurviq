@@ -27,8 +27,13 @@ vi.mock("../src/controller", () => ({
 vi.mock("../src/online/pen", () => ({
   penRefusal: async () => mode.editing,
 }));
+// a Drive space: the remote scenes are Drive's (mocked below); cloudScenes' own imports (the browser storage) stay out
+vi.mock("../src/online/cloudScenes", async () => {
+  const drive = await import("../src/online/drive");
+  return { inCloud: false, remoteScenes: drive.driveScenes, remoteActive: () => drive.connection.remoteActive() };
+});
 vi.mock("../src/online/drive", () => ({
-  connection: { isActive: () => mode.active },
+  connection: { remoteActive: () => mode.active, isActive: () => mode.active },
   driveScenes: {
     load: async (...args: unknown[]) => {
       calls.load.push(args);

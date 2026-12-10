@@ -6,13 +6,14 @@ import { cloudHomeOf, withoutKnownFiles } from "../src/homes/cloud";
 
 import type { HomeError } from "../src/homes/types";
 
-type Call = { method: string; path: string; body: any };
+type Call = { method: string; path: string; body: any; account: string | null };
 
 /** a server with scenes by id; each scene's json and version */
 const fakeServer = () => {
   const scenes = new Map<string, { id: string; name: string; seq: number; json: string; history: Map<number, string> }>();
   const calls: Call[] = [];
   let down = false;
+  let forced: number | null = null;
   let n = 0;
   const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -20,10 +21,13 @@ const fakeServer = () => {
     if (down) {
       throw new TypeError("Failed to fetch");
     }
+    if (forced !== null) {
+      return reply(forced, { error: `status ${forced}` });
+    }
     const url = new URL(String(input), "https://kurviq.test");
     const method = init.method ?? "GET";
     const body = init.body ? JSON.parse(String(init.body)) : null;
-    calls.push({ method, path: url.pathname + url.search, body });
+    calls.push({ method, path: url.pathname + url.search, body, account: new Headers(init.headers).get("X-Kurviq-Account") });
     const id = url.pathname.split("/")[3];
     if (url.pathname === "/api/scenes") {
       if (method === "GET") {
@@ -65,12 +69,16 @@ const fakeServer = () => {
       return reply(200, { id, name: body.name, version: String(scene.seq) });
     }
     if (method === "DELETE") {
+      const base = url.searchParams.get("base");
+      if (base !== null && base !== String(scene.seq)) {
+        return reply(409, { error: "changed", remoteVersion: String(scene.seq) });
+      }
       scenes.delete(id);
       return reply(200, { ok: true });
     }
     return reply(405, { error: "no" });
   }) as typeof fetch;
-  return { fetchImpl, calls, scenes, setDown: (value: boolean) => (down = value) };
+  return { fetchImpl, calls, scenes, setDown: (value: boolean) => (down = value), setStatus: (status: number | null) => (forced = status) };
 };
 
 const failure = async (promise: Promise<unknown>) => {
@@ -162,5 +170,55 @@ describe("cloud home images", () => {
   it("keeps the file as it is when it isn't JSON or has no files", () => {
     expect(withoutKnownFiles("not json", new Set(["a"]))).toBe("not json");
     expect(withoutKnownFiles('{"elements":[]}', new Set(["a"]))).toBe('{"elements":[]}');
+  });
+
+  it("sends the space's account with every request", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl, () => "me@example.com");
+    await home.save("A", '{"elements":[]}');
+    await home.list();
+    expect(server.calls.length).toBeGreaterThan(1);
+    expect(server.calls.every((call) => call.account === "me@example.com")).toBe(true);
+  });
+
+  it("never answers an unknown version with the current scene", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("A", '{"elements":[]}');
+    expect((await failure(home.load("A", "d41d8cd98f00b204e9800998ecf8427e"))).status).toBe(404);
+    expect((await failure(home.load("A", "7"))).status).toBe(404);
+    expect((await home.load("A", "1")).version).toBe("1");
+  });
+
+  it("a save against a version of a scene that is gone is a conflict, not a new scene", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    const error = await failure(home.save("Gone", '{"elements":[]}', "12"));
+    expect(error.status).toBe(409);
+    expect(error.remoteVersion).toBeNull();
+    expect(server.scenes.size).toBe(0);
+    expect((await home.save("New", '{"elements":[]}', "none")).version).toBe("1");
+  });
+
+  it("deletes only at the expected version (the server checks)", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("A", '{"elements":[]}');
+    await home.save("A", '{"elements":[1]}', "1");
+    const error = await failure(home.remove("A", "1"));
+    expect(error.status).toBe(409);
+    expect(error.remoteVersion).toBe("2");
+    await home.remove("A", "2");
+    expect(server.calls.at(-1)?.path).toMatch(/\?base=2$/);
+    expect(server.scenes.size).toBe(0);
+  });
+
+  it("only a gateway answer counts as not reachable, a 500 is a failure", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    server.setStatus(502);
+    expect((await failure(home.list())).offline).toBe(true);
+    server.setStatus(500);
+    expect((await failure(home.list())).offline).toBeUndefined();
   });
 });

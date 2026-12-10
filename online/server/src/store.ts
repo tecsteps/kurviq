@@ -198,13 +198,14 @@ export const opsSince = (sql: Sql, sceneId: string, since: number, limit = 5_000
 export const renameScene = (sql: Sql, sceneId: string, name: string) =>
   sql`update scenes set name = ${name}, name_key = ${nameKey(name)}, updated_at = now() where id = ${sceneId}`;
 
-export const trashScene = (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = now() where id = ${sceneId}`;
+/** to the trash (base: only while the scene is at that version); false: it had moved on */
+export const trashScene = async (sql: Sql, sceneId: string, base: number | null = null) =>
+  (await sql`update scenes set trashed_at = now() where id = ${sceneId} and (${base}::bigint is null or seq = ${base}) returning id`).length > 0;
 
 export const restoreScene = (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = null where id = ${sceneId}`;
 
 export const setLinkAccess = (sql: Sql, sceneId: string, link: LinkAccess) => sql`update scenes set link_access = ${link} where id = ${sceneId}`;
 
-/** delete for good (rows cascade); the R2 objects only this scene used (their keys) are returned for deletion */
 /** delete a scene for good (its rows go with it; its images are collected a day later by the job "files-gc", ./filesGc.ts) */
 export const deleteScene = async (sql: Sql, sceneId: string) => {
   await sql`delete from scenes where id = ${sceneId}`;
