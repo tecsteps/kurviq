@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { authorKey } from "../../scenes-mcp/sceneComments.mjs";
 import { encodeUser, signBlob, signEdge, verifyBlob, verifyEdge } from "../../online/server/src/edge";
-import { TokenBucket, personOf } from "../../online/server/src/live";
+import { TokenBucket, pendingOf, personOf } from "../../online/server/src/live";
+import { BatchRefused, applyBatch, rebased } from "../../online/server/src/room/core";
 import { Room, StaleBase } from "../../online/server/src/room/room";
 import { imageOfDataUrl, parseSceneJson, sceneJsonOf, sniffMatches } from "../../online/server/src/scenesJson";
 import { backupKey } from "../../online/server/src/backup";
@@ -191,6 +192,23 @@ describe("Room", () => {
     }
   });
 
+  it("passes viewports on (for those who follow), from readers too", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = memoryStore();
+      const room = new Room("s1", store);
+      const reader = conn("reader", "read");
+      const other = conn("other");
+      await room.join(reader.c, null);
+      await room.join(other.c, null);
+      room.presence("reader", "viewport", { x: 1, y: 2, width: 300, height: 200, zoom: 1 });
+      vi.advanceTimersByTime(60);
+      expect(other.sent.find((m) => m.t === "presence").updates).toEqual([{ from: "reader", viewport: { x: 1, y: 2, width: 300, height: 200, zoom: 1 } }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops previews from readers", async () => {
     vi.useFakeTimers();
     try {
@@ -216,6 +234,58 @@ describe("Room", () => {
     room.setRole("u-one", null);
     expect(one.closed[0][0]).toBe(4403);
     expect(room.idle).toBe(true);
+  });
+
+  it("tells a joining tab which of its unanswered batches it has (landed)", async () => {
+    const memory = memoryStore([rect("a")]);
+    const room = new Room("s1", memory.store);
+    await room.submit({ id: "mine", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null });
+    const one = conn("one");
+    await room.join(one.c, null, ["mine", "never"]);
+    expect(one.sent[0]).toMatchObject({ t: "init", landed: ["mine"] });
+  });
+
+  it("refuses a late copy of a batch its tab named as unanswered on reconnecting (it goes again under a new id)", async () => {
+    const memory = memoryStore([rect("a")]);
+    let now = 1_000;
+    const room = new Room("s1", memory.store, () => now);
+    const one = conn("one");
+    await room.join(one.c, null, ["late"]);
+    expect(one.sent[0]).toMatchObject({ t: "init", landed: [] });
+    const who = { by: null, role: "write" as const, email: null };
+    await expect(room.submit({ id: "late", elements: [{ el: rect("a", 7, 2), base: null, fields: ["x"] }] }, who)).rejects.toThrow(BatchRefused);
+    expect((await room.current()).elements.get("a")?.x).toBe(0);
+    expect((await room.submit({ id: "again", elements: [{ el: rect("a", 9, 2), base: 1, fields: ["x"] }] }, who)).seq).toBe(1);
+    now += 11 * 60_000; // forgotten after a while (at the next join)
+    await room.join(conn("two").c, null);
+    expect((await room.submit({ id: "late", elements: [{ el: rect("a", 7, 3), base: 2, fields: ["x"] }] }, who)).seq).toBe(2);
+  });
+
+  it("a commit stored though its answer was lost: the tabs get its applied when the scene is read again", async () => {
+    const state: SceneState = { seq: 0, elements: new Map([["a", rect("a")]]), doc: {} };
+    let lose = true;
+    const store: RoomStore = {
+      load: async () => ({ seq: state.seq, elements: new Map(state.elements), doc: state.doc }),
+      commit: async ({ accepted }) => {
+        state.seq += 1;
+        for (const el of accepted.elements) {
+          state.elements.set(el.id, el);
+        }
+        if (lose) {
+          lose = false;
+          throw new Error("answer lost");
+        }
+        return state.seq;
+      },
+      seqOfBatch: async () => null,
+      changedSince: async () => ["a"],
+    };
+    const room = new Room("s1", store);
+    const one = conn("one");
+    await room.join(one.c, null);
+    await expect(room.submit({ id: "lost", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null })).rejects.toThrow();
+    await room.current();
+    expect(one.sent.at(-1)).toMatchObject({ t: "applied", seq: 1, by: null, batch: "lost", elements: [{ id: "a", x: 7 }] });
   });
 
   it("reads the scene again after a failed commit", async () => {
@@ -370,5 +440,33 @@ describe("the Worker's account check", () => {
   it("refuses a tab of another account, and a tab of an account when nobody is signed in", () => {
     expect(wrongAccount(request("alice@example.com"), user)).toBe(true);
     expect(wrongAccount(request("me@example.com"), null)).toBe(true);
+  });
+});
+
+describe("room core", () => {
+  const draw = { now: 1, stamp: () => 5 };
+  const state = (elements: El[]): SceneState => ({ seq: 0, elements: new Map(elements.map((e) => [e.id, e])), doc: {} });
+
+  it("a change without a base but with named properties sets only those (a re-sent batch can't undo someone's newer edit)", () => {
+    const stored = { ...rect("a", 30, 9), strokeColor: "#f00" };
+    const merged = rebased(stored, { el: { ...rect("a", 0, 2), strokeColor: "#00f" }, base: null, fields: ["strokeColor"] });
+    expect(merged).toMatchObject({ x: 30, strokeColor: "#00f" });
+  });
+
+  it("refuses bound element changes that aren't {id, type} items", () => {
+    const s = state([{ ...rect("a"), boundElements: [] }, rect("t")]);
+    const change = (bound: unknown) => applyBatch(s, { id: "b", elements: [{ el: rect("a", 0, 2), base: 0, fields: ["boundElements"], bound: bound as never }] }, draw);
+    expect(() => change({ add: [{ id: 3, type: "arrow" }] })).toThrow(BatchRefused);
+    expect(() => change({ add: ["x"] })).toThrow(BatchRefused);
+    expect(() => change({ add: [{ id: "t", type: "text" }], remove: [7] })).toThrow(BatchRefused);
+    expect(change({ add: [{ id: "t", type: "text" }], remove: [] }).elements.find((el) => el.id === "a")?.boundElements).toEqual([{ id: "t", type: "text" }]);
+  });
+});
+
+describe("pendingOf", () => {
+  it("keeps valid batch ids, at most 200", () => {
+    expect(pendingOf(["a", 3, "", "b", null])).toEqual(["a", "b"]);
+    expect(pendingOf("a")).toEqual([]);
+    expect(pendingOf(Array.from({ length: 300 }, (_, i) => `b${i}`))).toHaveLength(200);
   });
 });

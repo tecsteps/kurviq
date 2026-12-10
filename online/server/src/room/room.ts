@@ -20,6 +20,9 @@ export const PROTOCOL = 1;
 /** the oldest protocol a tab may still speak (an old PWA bundle older than this is asked to reload) */
 export const OLDEST_PROTOCOL = 1;
 
+/** what a tab tells the others without storing it */
+export type PresenceKind = "pointer" | "selection" | "state" | "preview" | "viewport";
+
 export type Person = { id: string; userId: string | null; name: string; avatar: string | null; color: string; role: Role };
 
 export interface Conn {
@@ -68,11 +71,22 @@ export const MAX_MEMBER_SOCKETS = 50;
 export const TICK_MS = 50;
 
 const nonce = () => randomInt(1, 2 ** 31 - 1);
+/** how long a batch id a tab gave up on (named in a hello, not landed) is refused */
+export const ABANDONED_MS = 10 * 60_000;
 
 export class Room {
   private state: SceneState | null = null;
   private loading: Promise<SceneState> | null = null;
+  /** a commit whose answer was lost (stored or not): the seq before it and the batch */
+  private unsure: { seq: number; batchId: string } | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /**
+   * Batch ids a joining tab named as unanswered that the room didn't have:
+   * the tab sends their changes again under new ids, so a late copy (an old
+   * socket's frame, buffered on the way) is refused instead of undoing newer
+   * changes. Ids are random per batch: no tab can name another's.
+   */
+  private readonly abandoned = new Map<string, number>();
   readonly conns = new Map<string, Conn>();
   /** cursors, selections and previews waiting for the next tick, by sender */
   private readonly pending = new Map<string, Record<string, unknown>>();
@@ -90,7 +104,8 @@ export class Room {
     if (this.state) {
       return this.state;
     }
-    this.loading ??= this.store.load().then((state) => {
+    this.loading ??= this.store.load().then(async (state) => {
+      await this.announceLost(state);
       this.state = state;
       return state;
     });
@@ -99,6 +114,22 @@ export class Room {
     } finally {
       this.loading = null;
     }
+  }
+
+  /**
+   * After a commit whose answer was lost: if it was stored after all, the
+   * tabs never got its "applied". They get it now (its elements and the doc),
+   * before anything newer, so nobody misses it.
+   */
+  private async announceLost(state: SceneState) {
+    const lost = this.unsure;
+    this.unsure = null;
+    if (!lost || state.seq <= lost.seq) {
+      return;
+    }
+    const ids = await this.store.changedSince(lost.seq);
+    const elements = ids ? ids.map((id) => state.elements.get(id)).filter((el): el is El => !!el) : orderedElements(state.elements.values());
+    this.broadcast({ t: "applied", seq: state.seq, by: null, batch: lost.batchId, elements, doc: state.doc });
   }
 
   /** run writes one at a time */
@@ -116,7 +147,13 @@ export class Room {
   submit(batch: Batch, who: Submitter): Promise<SubmitResult> {
     return this.serial(async () => {
       const known = await this.known(batch?.id);
-      return known ?? this.apply(batch, await this.current(), who);
+      if (known) {
+        return known;
+      }
+      if (this.abandoned.has(batch.id)) {
+        throw new BatchRefused("This change was sent again under a new id");
+      }
+      return this.apply(batch, await this.current(), who);
     });
   }
 
@@ -170,6 +207,7 @@ export class Room {
     } catch (error) {
       // stored or not (an answer lost after COMMIT): read the scene again before the next change
       this.state = null;
+      this.unsure = { seq: state.seq, batchId: batch.id };
       throw error;
     }
     draft.seq = seq;
@@ -180,8 +218,12 @@ export class Room {
     return { seq, accepted };
   }
 
-  /** a tab joined: everything it needs to start (only what changed since `since`, if that is known) */
-  async join(conn: Conn, since: number | null) {
+  /**
+   * A tab joined: everything it needs to start (only what changed since
+   * `since`, if that is known), and which of its unanswered batches
+   * (`pending`) the room has (`landed`).
+   */
+  async join(conn: Conn, since: number | null, pending: readonly string[] = []) {
     const memberSockets = [...this.conns.values()].filter((other) => other.person.userId).length;
     if (conn.person.userId && memberSockets >= MAX_MEMBER_SOCKETS) {
       conn.close(4429, "This scene has the most people it can take right now");
@@ -200,10 +242,24 @@ export class Room {
           full = false;
         }
       }
+      const landed: string[] = [];
+      const now = this.now();
+      for (const [id, at] of this.abandoned) {
+        if (now - at > ABANDONED_MS) {
+          this.abandoned.delete(id);
+        }
+      }
+      for (const id of pending) {
+        if ((await this.store.seqOfBatch(id)) !== null) { // NOSONAR S9382: one id at a time, at most 200
+          landed.push(id);
+        } else {
+          this.abandoned.set(id, now); // the tab sends it again under a new id
+        }
+      }
       if (!conn.isOpen()) {
         return; // closed while the scene loaded
       }
-      conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
+      conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
       this.conns.set(conn.id, conn);
       this.broadcast({ t: "join", person: conn.person }, conn.id);
     });
@@ -217,8 +273,8 @@ export class Room {
     }
   }
 
-  /** cursor, selection, idle state and previews: not stored, sent to the others in the next tick */
-  presence(connId: string, kind: "pointer" | "selection" | "state" | "preview", value: unknown) {
+  /** cursor, selection, idle state, viewport and previews: not stored, sent to the others in the next tick */
+  presence(connId: string, kind: PresenceKind, value: unknown) {
     const conn = this.conns.get(connId);
     if (!conn) {
       return;

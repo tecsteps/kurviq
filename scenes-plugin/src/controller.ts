@@ -151,6 +151,8 @@ export type ScenesState = {
 
 /** push the active scene after this long without changes */
 export const IDLE_PUSH_MS = 10_000;
+/** a new scene of a live home (the cloud) goes there this soon after a change: other devices can join it live */
+export const NEW_LIVE_PUSH_MS = 1_000;
 /** check Drive for changes this often */
 const POLL_MS = 60_000;
 
@@ -305,6 +307,8 @@ class ScenesController implements LiveHost {
   private lastChangeAt = 0;
   private pushCurrentNow = false;
   private timers: number[] = [];
+  /** the push of a new live scene, due NEW_LIVE_PUSH_MS after its last change */
+  private newLivePush: number | null = null;
 
   /** the home every synced scene lives in today (Drive); a database home joins here */
   /** the remote home of this tab's space: Kurviq cloud ("c:" spaces) or Google Drive */
@@ -354,6 +358,10 @@ class ScenesController implements LiveHost {
   private driveStatusOf(name: string, meta: SceneMeta | undefined): SyncStatus {
     const dirty = this.isDirty(name);
     const base = meta?.baseMd5 ?? null;
+    if (base && this.liveOwns(name)) {
+      // the room keeps it in step: a listing read before its last change doesn't make it "behind"
+      return dirty ? "ahead" : "synced";
+    }
     const remote = this.remoteMd5Of(name);
     if (remote === undefined) {
       // Drive state unknown (offline since start)
@@ -576,6 +584,7 @@ class ScenesController implements LiveHost {
       }, current);
       api.updateScene({ appState: presentation as any, captureUpdate: CaptureUpdateAction.NEVER });
       this.recordCanvasOwner(current);
+      this.liveHooks?.loaded?.(current, "browser");
       await editorYield();
       this.recomputeDirty();
       return;
@@ -785,8 +794,9 @@ class ScenesController implements LiveHost {
     }
     this.lastVersionKey = versionKey;
     this.lastChangeAt = Date.now();
+    this.scheduleNewLivePush();
 
-    const hash = sceneHash(elements, appState, commentStore.editorList());
+    const hash = sceneHash(this.ownElements(elements), appState, commentStore.editorList());
     if (this.meta.baseline === null) {
       if (this.meta.current === null || !this.meta.scenes[this.meta.current]?.baseMd5) {
         // untitled / never pushed: dirty as soon as there's something on the canvas
@@ -1167,6 +1177,86 @@ class ScenesController implements LiveHost {
   // writes it (docs/relay/CONCEPT.md).
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // live collaboration on cloud scenes (online/cloudLive.ts): while the open
+  // scene's room session owns it, its changes travel as batches through the
+  // room and this controller neither pushes, pulls nor merges that scene.
+  // Its base is the room's last confirmed seq; the canvas counts as saved
+  // only when nothing waits for the room. When the session lets go (another
+  // scene opened, the scene gone, no access, the connection given up), the
+  // whole-scene path resumes from that base: anything the room has not
+  // confirmed is still "dirty" here and merges like an offline edit.
+  // ---------------------------------------------------------------------------
+
+  /** the live session of the open cloud scene (set by online/cloudLive.ts) */
+  liveHooks: {
+    /** it owns the open scene `name` now */
+    owns(name: string): boolean;
+    /** send what is waiting and wait for the room's confirmation: the seq (null: not connected) */
+    flush(name: string): Promise<string | null>;
+    /** the canvas' elements as this tab's own content (someone's preview replaced by the room's version) */
+    own?<T extends { id: string }>(elements: readonly T[]): readonly T[];
+    /** the open scene was loaded: from the browser's saved canvas, the scene's stored copy, or (null) the cloud */
+    loaded?(name: string | null, from: "browser" | "stash" | null): void;
+    /** the open scene was stored (stash) */
+    stashed?(name: string): void;
+    /** another open tab's unsent work of this scene is here (the canvas, or its stash): nothing is synced from here until a session sorted it out */
+    holds?(name: string): boolean;
+    /** what the stash of the open scene holds instead of the canvas (another tab's copy it holds), null: the canvas */
+    stashing?(name: string): { elements: readonly unknown[]; doc: Record<string, unknown> } | null;
+  } | null = null;
+
+  private liveOwns(name: string | null) {
+    return name !== null && name === this.meta.current && !!this.liveHooks?.owns(name);
+  }
+
+  /** the room keeps the scene in step, or will once a session started (see liveHooks.holds) */
+  private liveKeeps(name: string | null) {
+    return this.liveOwns(name) || (name !== null && !!this.liveHooks?.holds?.(name));
+  }
+
+  /** the canvas' elements without others' live previews: what is stored, hashed and saved as this tab's scene */
+  private ownElements<T extends { id: string }>(elements: readonly T[]): readonly T[] {
+    return this.liveHooks?.own ? this.liveHooks.own(elements) : elements;
+  }
+
+  /**
+   * The live session takes the open scene over (`take` runs inside the
+   * queue, so no push or pull of the scene is running or starts after it):
+   * the version the canvas is based on and whether it differs from it.
+   * Null: `name` is not the open scene of the cloud (any more).
+   */
+  liveTakeOver = (name: string, take: () => void) =>
+    this.exclusive(async () => {
+      await this.ready;
+      if (name !== this.meta.current || this.isLocalOnly(name) || !this.api || this.state.busy === "loading") {
+        return null;
+      }
+      take();
+      return { base: this.meta.scenes[name]?.baseMd5 ?? null, dirty: this.state.dirty };
+    });
+
+  /** the room confirmed the open scene at `version`; settled: the canvas is exactly that version (nothing waits) */
+  liveAdopt(name: string, version: string, settled: boolean) {
+    const api = this.api;
+    if (name !== this.meta.current || !api || this.isLocalOnly(name)) {
+      return;
+    }
+    const meta = this.sceneMeta(name);
+    const moved = meta.baseMd5 !== version;
+    meta.baseMd5 = version;
+    meta.remoteMd5 = version;
+    delete meta.conflict;
+    this.updateRemoteMd5(name, version);
+    if (settled) {
+      this.meta.baseline = sceneHash(this.ownElements(api.getSceneElements()), api.getAppState(), commentStore.editorList());
+    }
+    if (moved || settled) {
+      this.persistMeta();
+      this.recomputeDirty();
+    }
+  }
+
   /** the Drive file of a scene (its shared space's file, or the listing's) */
   fileIdOf(name: string | null) {
     if (name === null) {
@@ -1316,10 +1406,10 @@ class ScenesController implements LiveHost {
     return this.api;
   }
 
-  private serializeCurrent() {
+  private serializeCurrent(instead?: { elements: readonly unknown[]; doc: Record<string, unknown> } | null) {
     const api = this.requireApi();
-    const elements = api.getSceneElements();
-    const appState = api.getAppState();
+    const elements = instead ? (instead.elements as ReturnType<typeof api.getSceneElements>).filter((el) => !el.isDeleted) : this.ownElements(api.getSceneElements());
+    const appState = instead ? { ...api.getAppState(), ...instead.doc } : api.getAppState();
     return {
       json: withComments(withFonts(serializeAsJSON(elements, appState, api.getFiles(), "local"), elements), commentStore.editorList()),
       hash: sceneHash(elements, appState, commentStore.editorList()),
@@ -1359,8 +1449,8 @@ class ScenesController implements LiveHost {
 
   /** stash the active scene into IndexedDB before switching away from it */
   private async stashCurrent() {
-    const { json, isEmpty } = this.serializeCurrent();
     const name = this.meta.current;
+    const { json, isEmpty } = this.serializeCurrent(name === null ? null : this.liveHooks?.stashing?.(name));
     if (name === null) {
       if (isEmpty) {
         await deleteSnapshot(null);
@@ -1372,6 +1462,7 @@ class ScenesController implements LiveHost {
     } else {
       const dirty = this.state.dirty;
       await setSnapshot(name, { json, baseline: this.meta.baseline, dirty });
+      this.liveHooks?.stashed?.(name);
       this.sceneMeta(name).dirty = dirty;
     }
     this.persistMeta();
@@ -1448,7 +1539,7 @@ class ScenesController implements LiveHost {
       return; // switched meanwhile: the canvas shows another scene
     }
     const api = this.requireApi();
-    this.meta.baseline = this.presentationMigrationBaseline ?? sceneHash(api.getSceneElements(), api.getAppState(), commentStore.editorList());
+    this.meta.baseline = this.presentationMigrationBaseline ?? sceneHash(this.ownElements(api.getSceneElements()), api.getAppState(), commentStore.editorList());
     this.presentationMigrationBaseline = null;
     this.persistMeta();
     this.recomputeDirty();
@@ -1700,6 +1791,7 @@ class ScenesController implements LiveHost {
       this.applyScene(json, name);
       this.meta.current = name;
       this.meta.baseline = baseline;
+      this.liveHooks?.loaded?.(name, loadedMd5 || json === null ? null : "stash");
       if (name !== null && loadedMd5) {
         const sceneMeta = this.sceneMeta(name);
         sceneMeta.baseMd5 = loadedMd5;
@@ -2103,8 +2195,8 @@ class ScenesController implements LiveHost {
 
   private async syncListedScene(item: SceneListItem) {
     const name = item.name;
-    if (name === null || !this.autoSyncFor(name)) {
-      return;
+    if (name === null || !this.autoSyncFor(name) || this.liveKeeps(name)) {
+      return; // the room keeps a live scene in step
     }
     const status = this.statusOf(name);
     if (this.penBlocks(name)) {
@@ -2206,12 +2298,34 @@ class ScenesController implements LiveHost {
   }
 
   private pushDue() {
-    return this.pushCurrentNow || Date.now() - this.lastChangeAt >= IDLE_PUSH_MS;
+    return this.pushCurrentNow || Date.now() - this.lastChangeAt >= this.idleBeforePush(this.meta.current);
+  }
+
+  /** a scene not in its home yet whose home is live (the cloud): pushed right after a change, not after the idle wait */
+  private newLiveScene(name: string | null) {
+    return name !== null && this.homeOf(name).capabilities.presence === "live" && this.statusOf(name) === "local";
+  }
+
+  private idleBeforePush(name: string | null) {
+    return this.newLiveScene(name) ? NEW_LIVE_PUSH_MS : IDLE_PUSH_MS;
+  }
+
+  private scheduleNewLivePush() {
+    if (!this.timers.length || !this.newLiveScene(this.meta.current)) {
+      return; // not syncing here (the hidden renderer tab), or not a new live scene
+    }
+    if (this.newLivePush !== null) {
+      window.clearTimeout(this.newLivePush);
+    }
+    this.newLivePush = window.setTimeout(() => {
+      this.newLivePush = null;
+      this.maybePushCurrent();
+    }, NEW_LIVE_PUSH_MS + 50);
   }
 
   private maybePushCurrent() {
     const name = this.meta.current;
-    if (name !== null && this.state.dirty && this.autoSyncFor(name) && !this.penBlocks(name) && this.pushDue()) {
+    if (name !== null && this.state.dirty && this.autoSyncFor(name) && !this.penBlocks(name) && !this.liveKeeps(name) && this.pushDue()) {
       void this.syncNow();
     }
   }
@@ -2358,6 +2472,9 @@ class ScenesController implements LiveHost {
   /** push local content; on "Drive changed meanwhile" merge instead */
   private async pushScene(name: string, { manual = false } = {}) {
     if (!this.canPushToDrive(name, manual)) return null;
+    if (this.liveOwns(name)) {
+      return this.pushLive(name, manual);
+    }
     if (this.meta.scenes[name]?.renamedFrom) {
       // the rename has to reach Drive before the content can
       await this.pushPendingRename(name);
@@ -2387,6 +2504,18 @@ class ScenesController implements LiveHost {
       return this.handlePushError(name, manual, error as HomeError);
     }
     return this.recordPushedScene(name, json, result, canvas);
+  }
+
+  /** the open scene is live: its changes go through the room; the confirmed seq */
+  private async pushLive(name: string, manual: boolean) {
+    const version = await this.liveHooks!.flush(name);
+    if (version === null) {
+      if (manual) {
+        throw new Error("Saved in this browser. The live connection is down: your changes go to the cloud when it is back");
+      }
+      return null;
+    }
+    return { version, changed: true };
   }
 
   /** Drive has a newer version and there are no local changes */
@@ -2924,6 +3053,11 @@ class ScenesController implements LiveHost {
       if (this.penBlocks(name)) {
         // someone else holds the pen: their tab saves it
         return { status: this.statusOf(name), autoSync: true, editing: this.penHolder };
+      }
+      if (this.liveOwns(name)) {
+        // live: what waits goes to the room now
+        await this.liveHooks!.flush(name);
+        return { status: this.statusOf(name), autoSync: true };
       }
       const autoSync = this.autoSyncFor(name);
       const status = this.statusOf(name);

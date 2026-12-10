@@ -43,6 +43,10 @@ import { CommentsButton, CommentsLayer, SceneCommentCount } from "./comments/ui"
 import { useOpenThreadCounts } from "./comments/sceneCounts";
 import { attachLiveSessions } from "./homes/live";
 import { PenBar, PenEditingChip } from "./online/penUI";
+import { CloudLiveChip } from "./online/cloudLiveUI";
+
+// for the app's follow state (Excalidraw's userToFollow), see ../vite.config.mts
+export { kurviqCopyWrite, kurviqOwnElements, kurviqUnfollow, useKurviqFollow } from "./online/cloudLiveUI";
 import { otherFolderScenes } from "./online/driveNew";
 import type { OtherScene } from "./online/driveNewState";
 import { DriveNewHost } from "./online/driveNewUI";
@@ -437,6 +441,8 @@ export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => {
       </div>
       {/* "Editing · 1 watching · Stop" while others watch this tab's pen (wide windows) */}
       <PenEditingChip />
+      {/* "Live · 2 here", "Reconnecting…" on Kurviq cloud scenes */}
+      <CloudLiveChip />
       {panel === "switch" && (
         <SceneSwitcher onClose={() => setPanel(null)} onManageScene={() => setPanel("scene")} onDrive={() => setPanel("drive")} />
       )}

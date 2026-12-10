@@ -21,10 +21,12 @@ export type HomeCapabilities = {
   /** older versions can be listed and loaded (history, loadVersion) */
   history: boolean;
   /**
-   * Others on the same scene: "none", or "pen" (one editor at a time, the
-   * others follow live: Drive's relay)
+   * Others on the same scene: "none", "pen" (one editor at a time, the
+   * others follow live: Drive's relay) or "live" (everyone edits at once
+   * through the scene's room, with cursors: Kurviq cloud; the room keeps the
+   * open scene in step instead of the controller's push and pull)
    */
-  presence: "none" | "pen";
+  presence: "none" | "pen" | "live";
   /** who can be given access: nobody, or Drive's permissions */
   sharing: "none" | "drive";
   /** a scene can be opened by anyone with its link */

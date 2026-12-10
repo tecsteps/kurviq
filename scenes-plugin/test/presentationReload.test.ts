@@ -5,7 +5,7 @@ import { restorePresentation, presentationSave, presentationOf } from "../../sce
 
 // Execute the real controller lifecycle methods without the browser-only editor.
 const source = ts.createSourceFile("controller.ts", readFileSync(new URL("../src/controller.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const names = new Set(["liveWriteSettings", "cacheCanvasPresentation", "rememberPresentation", "adoptInitialCanvas", "untitledWasStashed", "onSceneChange", "persistMeta", "sceneMeta"]);
+const names = new Set(["liveWriteSettings", "cacheCanvasPresentation", "rememberPresentation", "adoptInitialCanvas", "untitledWasStashed", "onSceneChange", "ownElements", "persistMeta", "sceneMeta"]);
 const controller = source.statements.find((statement) => ts.isClassDeclaration(statement) && statement.name?.text === "ScenesController") as ts.ClassDeclaration;
 const methods = controller.members.filter((member) => member.name && names.has(member.name.getText(source))).map((member) => member.getText(source)).join("\n");
 const compiled = ts.transpileModule(`class Controller { ${methods} }; exports.Controller = Controller;`, {
@@ -35,7 +35,7 @@ const fixture = (current: string | null = "local", remembered?: any) => {
   const instance = new loaded.exports.Controller();
   Object.assign(instance, {
     meta, api, state: { busy: null, dirty: false }, claimsCurrent: true, persistedCurrent: current,
-    requireApi: () => api, recomputeDirty: vi.fn(), setState: vi.fn(), recordCanvasOwner: vi.fn(),
+    requireApi: () => api, recomputeDirty: vi.fn(), setState: vi.fn(), recordCanvasOwner: vi.fn(), scheduleNewLivePush: vi.fn(),
   });
   return { instance, api, key, setElements: (next: any[]) => { elements = next; } };
 };

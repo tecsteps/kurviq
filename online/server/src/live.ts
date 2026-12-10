@@ -2,10 +2,13 @@
 // one token bucket per connection, and the role checked on connect and by the
 // room for every change.
 //
-// tab → room   hello {v, seq?}   update {batch}   preview {elements}
-//              pointer {…}   selection {ids}   state {s}   ping
-// room → tab   init   applied   refused {batch, reason}   presence {updates}
+// tab → room   hello {v, seq?, pending?}   update {batch}   preview {elements}
+//              pointer {…}   selection {ids}   state {s}   viewport {…}   ping
+// room → tab   init {…, landed}   applied   refused {batch, reason}   presence {updates}
 //              join {person}   leave {id}   access {role}   pong   reload
+//
+// `pending`: the tab's batches it has no answer to (a lost connection, a
+// reload); `landed`: those the room has (the rest never arrived).
 
 import { randomUUID } from "node:crypto";
 
@@ -16,7 +19,7 @@ import { BatchRefused } from "./room/core";
 import type { WebSocket } from "ws";
 
 import type { Ctx } from "./api";
-import type { Conn, Person, Room } from "./room/room";
+import type { Conn, Person, PresenceKind, Room } from "./room/room";
 import type { Role, UserRow } from "./store";
 
 /** messages a connection may send: 60 a second, bursts of 200 */
@@ -84,7 +87,7 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
       return;
     }
     joined = true;
-    await room.join(conn, sinceOf(message.seq)).catch(() => ws.close(1011, "Could not open the scene"));
+    await room.join(conn, sinceOf(message.seq), pendingOf(message.pending)).catch(() => ws.close(1011, "Could not open the scene"));
   };
 
   const update = async (message: any) => {
@@ -136,6 +139,15 @@ const cleanPointer = (message: any) => ({
   ...(message.gone === true ? { gone: true } : {}),
 });
 
+/** the visible part of a tab's canvas (scene coordinates and zoom), for those who follow it */
+const cleanViewport = (message: any) => ({
+  x: num(message.x),
+  y: num(message.y),
+  width: Math.max(0, num(message.width)),
+  height: Math.max(0, num(message.height)),
+  zoom: Math.min(30, Math.max(0.1, num(message.zoom) || 1)),
+});
+
 const parseMessage = (text: string): any => {
   try {
     return JSON.parse(text);
@@ -147,8 +159,15 @@ const parseMessage = (text: string): any => {
 /** the seq a tab says it has (null: none, or not a valid one) */
 const sinceOf = (seq: unknown) => (typeof seq === "number" && Number.isInteger(seq) && seq >= 0 ? seq : null);
 
+/** the most unanswered batch ids a hello may name */
+const MAX_PENDING = 200;
+
+/** the batch ids a hello names as unanswered (valid ids only, at most MAX_PENDING) */
+export const pendingOf = (pending: unknown): string[] =>
+  Array.isArray(pending) ? pending.filter((id): id is string => typeof id === "string" && /^[\w.:-]{1,80}$/.test(id)).slice(0, MAX_PENDING) : [];
+
 /** a presence message (cursor, selection, idle state, preview), cleaned; null: not one */
-const presenceOf = (message: any): { kind: "pointer" | "selection" | "state" | "preview"; value: unknown } | null => {
+const presenceOf = (message: any): { kind: PresenceKind; value: unknown } | null => {
   switch (message?.t) {
     case "preview":
       return { kind: "preview", value: message.elements };
@@ -156,6 +175,8 @@ const presenceOf = (message: any): { kind: "pointer" | "selection" | "state" | "
       return { kind: "pointer", value: cleanPointer(message) };
     case "selection":
       return { kind: "selection", value: Array.isArray(message.ids) ? message.ids.filter((id: unknown) => typeof id === "string").slice(0, 500) : [] };
+    case "viewport":
+      return { kind: "viewport", value: cleanViewport(message) };
     case "state":
       return { kind: "state", value: ["active", "idle", "away"].includes(message.s) ? message.s : "active" };
     default:

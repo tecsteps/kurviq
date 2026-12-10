@@ -37,6 +37,32 @@ type PatchStep = [string | RegExp, string, number?];
  * the code silently unpatched. `head` goes before the patched code (imports).
  */
 /** a pattern that finds every match (matchAll needs the g flag) */
+/**
+ * The upstream files Kurviq patches: each check names its file (hits), and
+ * a build fails if one of them was never patched (moved or renamed
+ * upstream: the patch would silently not run).
+ */
+const expectedPatches = new Set<string>();
+const donePatches = new Set<string>();
+const hits = (file: string, suffix: string) => {
+  expectedPatches.add(suffix);
+  const hit = file.split("?")[0].endsWith(suffix);
+  if (hit) {
+    donePatches.add(suffix);
+  }
+  return hit;
+};
+const checkPatches = () => ({
+  name: "excalidraw-scenes-check-patches",
+  apply: "build" as const,
+  buildEnd(error?: Error) {
+    const missing = [...expectedPatches].filter((suffix) => !donePatches.has(suffix));
+    if (!error && missing.length) {
+      throw new Error(`[excalidraw-scenes] upstream files to patch were not found (moved upstream?): ${missing.join(", ")}. Update scenes-plugin/vite.config.mts.`);
+    }
+  },
+});
+
 const globalPattern = (pattern: RegExp) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
 
 const patchSource = (code: string, label: string, steps: PatchStep[], head = "") => {
@@ -66,7 +92,7 @@ const injectScenesPlugin = () => ({
   name: "excalidraw-scenes-inject",
   enforce: "pre" as const,
   transform(code: string, id: string) {
-    if (!id.replaceAll("\\", "/").endsWith("/excalidraw-app/App.tsx")) {
+    if (!hits(id.replaceAll("\\", "/"), "/excalidraw-app/App.tsx")) {
       return null;
     }
     const fail = (what: string) => {
@@ -99,9 +125,23 @@ const injectScenesPlugin = () => ({
     if (!code.includes(tabSync)) {
       fail("anchor for the cross-tab canvas sync not found");
     }
+    // following someone in a Kurviq cloud scene (clicking an avatar): the
+    // app's userToFollow is Kurviq's while it follows someone, and the
+    // "Following …" frame's close button stops that too
+    const follow = "const userToFollow = useAtomValue(userToFollowAtom);";
+    const unfollow = "onClose: () => collabAPI?.setUserToFollow(null),";
+    if (!code.includes(follow) || !code.includes(unfollow)) {
+      fail("anchors for the follow state (userToFollow) not found");
+    }
+    // the canvas the browser keeps for a reload: someone's live preview in a
+    // cloud scene is not this tab's content (the room's version is kept)
+    const localSave = "LocalData.save(elements, appState, files, () => {";
+    if (!code.includes(localSave)) {
+      fail("anchor for the browser's saved canvas (LocalData.save) not found");
+    }
     return {
       code:
-        `import { ScenesTopLeftUI, ScenesSidebar, scenesTopRight } from ${JSON.stringify(
+        `import { ScenesTopLeftUI, ScenesSidebar, scenesTopRight, useKurviqFollow, kurviqUnfollow, kurviqOwnElements } from ${JSON.stringify(
           PLUGIN_ENTRY,
         )};\n` +
         code
@@ -111,7 +151,10 @@ const injectScenesPlugin = () => ({
           )
           .replace(topRightEnd, "})}$1onLinkOpen={")
           .replace(sidebar, (match) => `${match}\n<ScenesSidebar />`)
-          .replace(tabSync, "if (false /* excalidraw-scenes: tabs keep their own scene */) {"),
+          .replace(tabSync, "if (false /* excalidraw-scenes: tabs keep their own scene */) {")
+          .replace(follow, "const userToFollow = useKurviqFollow(useAtomValue(userToFollowAtom));")
+          .replace(unfollow, "onClose: () => { collabAPI?.setUserToFollow(null); kurviqUnfollow(); },")
+          .replace(localSave, "LocalData.save(kurviqOwnElements(elements), appState, files, () => {"),
       map: null,
     };
   },
@@ -127,13 +170,13 @@ const customFonts = () => ({
   enforce: "pre" as const,
   transform(code: string, id: string) {
     const file = id.replaceAll("\\", "/").split("?")[0];
-    if (file.endsWith("/packages/excalidraw/components/Actions.tsx")) {
+    if (hits(file, "/packages/excalidraw/components/Actions.tsx")) {
       // no font size in the shape panel: the text editor's toolbar sets it per character (src/richText/toolbar.ts)
       const fontSize = 'renderAction("changeFontSize")';
       if (code.split(fontSize).length !== 3) throw new Error("[excalidraw-scenes] font size: Actions.tsx changed upstream. Update scenes-plugin/vite.config.mts.");
       return { code: code.replaceAll(fontSize, "null"), map: null };
     }
-    if (!file.endsWith("/packages/excalidraw/components/FontPicker/FontPickerList.tsx")) {
+    if (!hits(file, "/packages/excalidraw/components/FontPicker/FontPickerList.tsx")) {
       return null;
     }
     const anchor = "        </ScrollableList>\n";
@@ -155,7 +198,7 @@ const moveScenesMenu = () => ({
   name: "excalidraw-scenes-move-menu",
   enforce: "pre" as const,
   transform(code: string, id: string) {
-    if (!id.replaceAll("\\", "/").split("?")[0].endsWith("/excalidraw-app/components/AppMainMenu.tsx")) {
+    if (!hits(id.replaceAll("\\", "/").split("?")[0], "/excalidraw-app/components/AppMainMenu.tsx")) {
       return null;
     }
     const anchor = "<MainMenu.DefaultItems.Help />";
@@ -180,7 +223,7 @@ const textPadding = () => ({
     const file = id.replaceAll("\\", "/").split("?")[0];
     const patch = (name: string, steps: PatchStep[]) => patchSource(code, `text padding: ${name}`, steps);
     const resize = /computeContainerDimensionForBoundText\(\s*([\w.]+),\s*container\.type,\s*\)/;
-    if (file.endsWith("/packages/element/src/textElement.ts")) {
+    if (hits(file, "/packages/element/src/textElement.ts")) {
       return patch("textElement.ts", [
         // the shape's padding (a function declaration: hoisted, so it may come before the imports)
         [
@@ -200,10 +243,10 @@ const textPadding = () => ({
         ["      : BOUND_TEXT_PADDING) *\n", "      : __textPadding(container)) *\n"],
       ]);
     }
-    if (file.endsWith("/packages/excalidraw/wysiwyg/textWysiwyg.tsx")) {
+    if (hits(file, "/packages/excalidraw/wysiwyg/textWysiwyg.tsx")) {
       return patch("textWysiwyg.tsx", [[resize, "computeContainerDimensionForBoundText($1, container.type, container)", 2]]);
     }
-    if (file.endsWith("/packages/excalidraw/components/Actions.tsx")) {
+    if (hits(file, "/packages/excalidraw/components/Actions.tsx")) {
       const control = (indent: string) =>
         `${indent}<TextPaddingControl appState={appState} elementsMap={elementsMap as any} />`;
       return patch("Actions.tsx", [
@@ -246,7 +289,7 @@ const richText = () => ({
       );
     const MEASURE = ["richMeasure as __richMeasure", "richWrap as __richWrap"];
 
-    if (file.endsWith("/packages/element/src/renderElement.ts")) {
+    if (hits(file, "/packages/element/src/renderElement.ts")) {
       return patch("renderElement.ts", RICH_LAYOUT_ENTRY, ["drawRich as __richDraw"], [
         [
           "      if (isTextElement(element)) {\n        const rtl = isRTL(element.text);",
@@ -254,7 +297,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/excalidraw/renderer/staticSvgScene.ts")) {
+    if (hits(file, "/packages/excalidraw/renderer/staticSvgScene.ts")) {
       return patch("staticSvgScene.ts", RICH_LAYOUT_ENTRY, ["svgRich as __richSvg"], [
         [
           '        for (let i = 0; i < lines.length; i++) {\n          const text = svgRoot.ownerDocument.createElementNS(SVG_NS, "text");',
@@ -262,7 +305,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/element/src/newElement.ts")) {
+    if (hits(file, "/packages/element/src/newElement.ts")) {
       return patch("newElement.ts", RICH_LAYOUT_ENTRY, MEASURE, [
         [
           "    if (measureText(text, font, textElement.lineHeight).width > maxWidth) {\n      const wrappedText = wrapText(text, font, maxWidth);",
@@ -283,7 +326,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/element/src/textElement.ts")) {
+    if (hits(file, "/packages/element/src/textElement.ts")) {
       return patch("textElement.ts", RICH_LAYOUT_ENTRY, MEASURE, [
         [
           "    boundTextUpdates.text = wrapText(\n      textElement.originalText,",
@@ -303,7 +346,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/element/src/resizeElements.ts")) {
+    if (hits(file, "/packages/element/src/resizeElements.ts")) {
       return patch("resizeElements.ts", RICH_LAYOUT_ENTRY, MEASURE, [
         [
           "    const text = wrapText(\n      element.originalText,\n      getFontString(element),\n      Math.abs(newWidth),\n    );\n    const metrics = measureText(\n      text,",
@@ -311,7 +354,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/excalidraw/actions/actionTextAutoResize.ts")) {
+    if (hits(file, "/packages/excalidraw/actions/actionTextAutoResize.ts")) {
       return patch("actionTextAutoResize.ts", RICH_LAYOUT_ENTRY, MEASURE, [
         [
           "    const metrics = measureText(\n      target.originalText,",
@@ -319,7 +362,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/element/src/stickyNote.ts")) {
+    if (hits(file, "/packages/element/src/stickyNote.ts")) {
       return patch("stickyNote.ts", RICH_LAYOUT_ENTRY, ["richFit as __richFit"], [
         [
           "    const text = wrapText(originalText, font, maxWidth);\n    return { text, fontSize, ...measureText(text, font, lineHeight) };",
@@ -329,7 +372,7 @@ const richText = () => ({
     }
     // duplicating `1. foo` gives `2. foo`: not for formatted text, whose
     // numbers come from its list (the copy is copied as it is)
-    if (file.endsWith("/packages/element/src/listMarker.ts")) {
+    if (hits(file, "/packages/element/src/listMarker.ts")) {
       return patch("listMarker.ts", RICH_LAYOUT_ENTRY, [], [
         [
           "    const marker = text && getListItemMarker(text.originalText);",
@@ -337,7 +380,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/excalidraw/wysiwyg/textWysiwyg.tsx")) {
+    if (hits(file, "/packages/excalidraw/wysiwyg/textWysiwyg.tsx")) {
       return patch("textWysiwyg.tsx", RICH_EDITOR_ENTRY, ["createRichEditable as __createRichEditable"], [
         [
           '  const editable = ownerDocument.createElement("textarea");',
@@ -354,7 +397,7 @@ const richText = () => ({
         ],
       ]);
     }
-    if (file.endsWith("/packages/excalidraw/components/App.wheel.ts")) {
+    if (hits(file, "/packages/excalidraw/components/App.wheel.ts")) {
       return patch("App.wheel.ts", RICH_EDITOR_ENTRY, [], [
         [
           "      event.target instanceof ownerWindow.HTMLTextAreaElement ||",
@@ -565,7 +608,7 @@ const kurviqOnline = () => ({
   transform(code: string, id: string) {
     const file = id.replaceAll("\\", "/").split("?")[0];
     const patch = (name: string, steps: PatchStep[]) => patchSource(code, `kurviq: ${name}`, steps);
-    if (file.endsWith("/excalidraw-app/App.tsx")) {
+    if (hits(file, "/excalidraw-app/App.tsx")) {
       return patch("App.tsx", [
         // live collaboration and shareable links run on excalidraw.com's servers
         ["const isCollabDisabled = isRunningInIframe();", "const isCollabDisabled = true; // Kurviq: no live collaboration"],
@@ -584,7 +627,7 @@ const kurviqOnline = () => ({
         ["const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);", "const externalUrlMatch = null as RegExpMatchArray | null;"],
       ]);
     }
-    if (file.endsWith("/excalidraw-app/components/AppWelcomeScreen.tsx")) {
+    if (hits(file, "/excalidraw-app/components/AppWelcomeScreen.tsx")) {
       return patch("AppWelcomeScreen.tsx", [
         ["<WelcomeScreen.Center.Logo />", '<WelcomeScreen.Center.Logo><KurviqLogo /></WelcomeScreen.Center.Logo>'],
         ["{!isExcalidrawPlusSignedUser && (", "{false && ("],
@@ -596,13 +639,13 @@ const kurviqOnline = () => ({
     }
     // bottom right: Kurviq's legal links instead of the shield, whose tooltip
     // is about excalidraw.com's end-to-end encrypted collaboration
-    if (file.endsWith("/excalidraw-app/components/AppFooter.tsx")) {
+    if (hits(file, "/excalidraw-app/components/AppFooter.tsx")) {
       return patch("AppFooter.tsx", [
         ["{!isExcalidrawPlusSignedUser && <EncryptedIcon />}", "<KurviqLegalLinks />"],
         [/^/, `import { KurviqLegalLinks } from ${JSON.stringify(path.resolve(HERE, "src/online/ui.tsx"))};\n`],
       ]);
     }
-    if (file.endsWith("/excalidraw-app/components/AppMainMenu.tsx")) {
+    if (hits(file, "/excalidraw-app/components/AppMainMenu.tsx")) {
       return patch("AppMainMenu.tsx", [
         [/<MainMenu\.ItemLink\s+icon=\{ExcalLogo\}[\s\S]*?<\/MainMenu\.ItemLink>/, ""],
         [/<MainMenu\.ItemLink\s+icon=\{loginIcon\}[\s\S]*?<\/MainMenu\.ItemLink>/, ""],
@@ -767,6 +810,24 @@ const webMcpTrial = (token: string) => ({
   },
 });
 
+/**
+ * The canvas the browser keeps for a reload (LocalData) is written only as
+ * this tab's own content, together with which tab wrote it (a tab that opened
+ * with another open tab's unsent work doesn't write it before its live
+ * session sorted that out: src/online/cloudLive.ts copyWrite).
+ */
+const liveCopy = () => ({
+  name: "excalidraw-scenes-live-copy",
+  enforce: "pre" as const,
+  transform(code: string, id: string) {
+    if (!hits(id.replaceAll("\\", "/").split("?")[0], "/excalidraw-app/data/LocalData.ts")) {
+      return null;
+    }
+    const head = `import { kurviqCopyWrite as __kurviqCopyWrite } from ${JSON.stringify(PLUGIN_ENTRY)};\n`;
+    return patchSource(code, "browser copy: LocalData.ts", [["saveDataStateToLocalStorage(elements, appState);", "if (__kurviqCopyWrite(appState)) saveDataStateToLocalStorage(elements, appState);"]], head);
+  },
+});
+
 const COMMENTS_UI_ENTRY = path.resolve(HERE, "src/comments/ui.tsx");
 
 /** "Add comment" in Excalidraw's toolbar, after the sticky note (src/comments/ui.tsx CommentToolButton) */
@@ -774,7 +835,7 @@ const commentTool = () => ({
   name: "excalidraw-scenes-comment-tool",
   enforce: "pre" as const,
   transform(code: string, id: string) {
-    if (!id.replaceAll("\\", "/").split("?")[0].endsWith("/packages/excalidraw/components/Toolbar.tsx")) {
+    if (!hits(id.replaceAll("\\", "/").split("?")[0], "/packages/excalidraw/components/Toolbar.tsx")) {
       return null;
     }
     const head = `import { CommentToolButton as __KurviqCommentTool } from ${JSON.stringify(COMMENTS_UI_ENTRY)};\n`;
@@ -946,12 +1007,14 @@ export default async function kurviqConfig(configEnv: { mode: string; command: s
   return {
     ...config,
     plugins: [
+      checkPatches(),
       injectScenesPlugin(),
       textPadding(),
       richText(),
       customFonts(),
       moveScenesMenu(),
       commentTool(),
+      liveCopy(),
       scenesMcpInPage(),
       sceneUrls(),
       ...(online ? [kurviqOnline(), kurviqPwa()] : []),

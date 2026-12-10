@@ -1,0 +1,42 @@
+// Live collaboration's status by the scene name (cloudLiveUI.tsx)
+.excalidraw .kq-live-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  box-sizing: border-box;
+  height: var(--lg-button-size, 2.25rem);
+  padding: 0 0.75rem;
+  border-radius: var(--border-radius-lg);
+  background: var(--island-bg-color);
+  box-shadow: var(--shadow-island);
+  color: var(--text-primary-color);
+  font-size: 0.8rem;
+  white-space: nowrap;
+
+  .kq-live__dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: #2f9e44;
+  }
+
+  &.is-waiting .kq-live__dot {
+    background: #f08c00;
+  }
+
+  .kq-live__muted {
+    color: var(--color-gray-60, #6b6b75);
+  }
+
+  .scenes-btn {
+    height: 1.75rem;
+  }
+}
+
+// (narrower windows: the shape toolbar would be pushed out of the top row; problems still show)
+@media (max-width: 1279px) {
+  .excalidraw .kq-live-chip:not(.is-waiting) {
+    display: none;
+  }
+}

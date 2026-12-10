@@ -200,6 +200,9 @@ const meOf = (s: Session | null, readOnly: boolean): PenState["me"] => {
 const keepsSession = (s: Session, target: { fileId: string }) =>
   s.fileId === target.fileId && (!s.dormantUntil || Date.now() < s.dormantUntil);
 
+/** the pen is Drive's: scenes of a home without it (Kurviq cloud: live editing) never have one */
+const penHome = (name: string) => scenesController.homeOf(name).capabilities.presence === "pen";
+
 class Pen {
   private api: ExcalidrawImperativeAPI | null = null;
   session: Session | null = null;
@@ -255,7 +258,7 @@ class Pen {
   /** the open scene's Drive file, while signed in (null: no relay for it) */
   private target() {
     const { current } = scenesController.getState();
-    if (!this.api || current === null || scenesController.isLocalOnly(current) || !connection.isActive()) {
+    if (!this.api || current === null || scenesController.isLocalOnly(current) || !connection.isActive() || !penHome(current)) {
       return null;
     }
     const fileId = scenesController.fileIdOf(current);
@@ -1132,6 +1135,9 @@ class Pen {
 
   /** an agent's edit of `name` through this tab: null if allowed, else who is editing */
   async refusal(name: string): Promise<string | null> {
+    if (!penHome(name)) {
+      return null; // Kurviq cloud: everyone edits at once (online/cloudLive.ts), no pen
+    }
     const s = this.session;
     if (s?.scene === name) {
       return this.openSceneRefusal(s);

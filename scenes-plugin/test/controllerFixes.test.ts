@@ -246,3 +246,54 @@ describe("a scene link while Drive can't be asked", () => {
     expect(controller.getState().current).not.toBe("Somewhere in Drive");
   });
 });
+
+describe("a new scene of a live home (the cloud)", () => {
+  const firstChange = async (presence: string) => {
+    const harness = await controllerHarness({ setup: ({ drive }) => void (drive.home.capabilities.presence = presence) });
+    harness.controller.startSync();
+    await harness.controller.syncNow({ refresh: true });
+    await harness.controller.create("Fresh", { localOnly: false });
+    harness.editor.draw(el("first"));
+    await new Promise((resolve) => setTimeout(resolve, 1_400)); // NOSONAR S2925: the real debounce
+    await flush();
+    return harness;
+  };
+
+  it("goes to the cloud about a second after its first change (other devices can join it live)", async () => {
+    const { drive } = await firstChange("live");
+    expect(drive.files.has("Fresh")).toBe(true);
+  });
+
+  it("a Drive scene keeps the idle wait before its first push", async () => {
+    const { drive } = await firstChange("pen");
+    expect(drive.files.has("Fresh")).toBe(false);
+  });
+});
+
+describe("a scene holding another open tab's unsent work (cloud live, liveHooks.holds)", () => {
+  it("switched away from: its stash is the copy the live session names, and it isn't synced from here", async () => {
+    const { controller, drive, editor, storage } = await controllerHarness({
+      setup: (parts) => {
+        syncedScene(parts, "A", [el("a1")]);
+        syncedScene(parts, "B", [el("b1")]);
+      },
+    });
+    await controller.open("A");
+    await controller.syncNow({ refresh: true });
+    const held = new Set(["A"]);
+    controller.liveHooks = {
+      owns: () => false,
+      flush: async () => null,
+      holds: (name: string) => held.has(name),
+      stashing: (name: string) => (name === "A" ? { elements: [el("a1"), el("theirs")], doc: {} } : null),
+    };
+    editor.draw(el("mine"));
+    await controller.open("B");
+    const stash = JSON.parse(storage.snapshots.get("A")!.json);
+    expect(stash.elements.map((item: any) => item.id)).toEqual(["a1", "theirs"]);
+    drive.calls.length = 0;
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(JSON.parse(drive.files.get("A")!.json).elements.map((item: any) => item.id)).toEqual(["a1"]);
+  });
+});

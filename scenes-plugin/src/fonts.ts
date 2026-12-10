@@ -238,12 +238,19 @@ const usedIds = (elements: readonly any[]) => {
  * custom fonts its elements use. Scenes without custom fonts stay as they are.
  */
 export const withFonts = (json: string, elements: readonly any[]) => {
-  const fonts = [...usedIds(elements)].map((id) => registered.get(id)).filter((font): font is CustomFont => !!font);
+  const fonts = fontsOf(elements);
   if (!fonts.length) {
     return json;
   }
-  return withTopLevelField(json, "kurviqFonts", fonts.map(({ family, id, faces, source }) => ({ family, id, faces, source })));
+  return withTopLevelField(json, "kurviqFonts", fonts);
 };
+
+/** the custom fonts elements use, as a scene file lists them (kurviqFonts) */
+export const fontsOf = (elements: readonly any[]) =>
+  [...usedIds(elements)]
+    .map((id) => registered.get(id))
+    .filter((font): font is CustomFont => !!font)
+    .map(({ family, id, faces, source }) => ({ family, id, faces, source }));
 
 /** two versions of a scene: the fonts of both (by number) */
 export const mergeFontLists = (...lists: unknown[]) => {

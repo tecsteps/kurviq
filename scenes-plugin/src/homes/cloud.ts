@@ -194,7 +194,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     capabilities: {
       sync: "merge",
       history: true,
-      presence: "none",
+      presence: "live",
       sharing: "none",
       publicLinks: false,
       moveMarker: false,

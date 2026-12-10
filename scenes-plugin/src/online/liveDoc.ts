@@ -1,0 +1,974 @@
+// The tab's side of a cloud scene's room (online/server/src/room), without
+// sockets, timers or the editor: which local changes go to the room, and what
+// the room's answers do to the canvas. ./cloudLive.ts runs it against the
+// WebSocket and Excalidraw; the convergence fuzz test
+// (../../test/cloudConvergence.test.ts) runs many of it against the room core.
+//
+// Three views of every element:
+// - confirmed: the room's version, as last heard (init, applied);
+// - known: the version this tab last synced (sent, or taken from the room).
+//   A canvas element with another version stamp than its known one was
+//   changed here since: it goes into the next batch;
+// - touched: per element waiting for the room, the properties this tab
+//   changed (sent or not). A change carries them with the version it was
+//   based on, so the room applies only those on top of anything newer
+//   (per-property rebase, room/core.ts).
+//
+// Tabs keep their unconfirmed changes on top of the confirmed state: a change
+// from the room to an element this tab is still waiting for is taken for the
+// properties this tab didn't touch, and the canvas keeps its own for the
+// rest, until the room's answer to this tab's batch arrives.
+//
+// - Busy elements (being drawn, dragged, typed in: `busy`) keep what the
+//   canvas has; a room change to them waits (`stale`) and is merged in when
+//   the gesture ends (catchUp), never sent back as this tab's own.
+// - Batches not confirmed when the connection ends (or the server couldn't
+//   store one, or the tab reloads: they are kept with the scene) are named in
+//   the next hello; the room says which of them it has (init `landed`).
+//   Those count as confirmed: what they set is the room's now, and anything
+//   newer from others wins. The rest never reached the room: collected again
+//   from the canvas (requeue), so the new batch carries the latest values and
+//   a batch that arrives late can never undo a later edit.
+
+import { applyBound, boundDelta } from "../../../scenes-mcp/boundElements.mjs";
+import { changedFields } from "../../../scenes-mcp/elementContent.mjs";
+
+export type LiveEl = {
+  id: string;
+  version: number;
+  versionNonce: number;
+  index?: string | null;
+  isDeleted?: boolean;
+  [key: string]: unknown;
+};
+
+/** one element of a batch, as the room reads it (room/core.ts ElementChange) */
+export type LiveChange = {
+  el: LiveEl;
+  base: number | null;
+  fields: string[] | null;
+  bound?: { add: unknown[]; remove: string[] };
+  /** this tab only (not sent): the properties edited here since its previous batch of the element */
+  edited?: string[];
+};
+
+/** what this change edited here (older batches: its fields; a whole element: all) */
+const editedOf = ({ el, fields, edited }: LiveChange) => (edited ?? fields ?? contentKeys(el)).filter((field) => field !== "id");
+
+/** the scene's other content, flat: the kept appState keys, kurviqComments, kurviqFonts */
+export type LiveDocFields = Record<string, unknown>;
+
+export type LiveBatch = { id: string; elements: LiveChange[]; doc?: LiveDocFields };
+
+/** the room's document fields (room/core.ts Doc) as flat fields and back */
+export const DOC_LISTS = ["kurviqComments", "kurviqFonts"] as const;
+
+export const flatDoc = (doc: { appState?: Record<string, unknown> } & Record<string, unknown> | undefined): LiveDocFields => {
+  const out: LiveDocFields = { ...(doc?.appState ?? {}) };
+  for (const key of DOC_LISTS) {
+    if (doc && key in doc) {
+      out[key] = doc[key];
+    }
+  }
+  return out;
+};
+
+export const roomDoc = (fields: LiveDocFields) => {
+  const doc: { appState?: Record<string, unknown>; kurviqComments?: unknown; kurviqFonts?: unknown } = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if ((DOC_LISTS as readonly string[]).includes(key)) {
+      (doc as Record<string, unknown>)[key] = value;
+    } else {
+      doc.appState = { ...doc.appState, [key]: value };
+    }
+  }
+  return doc;
+};
+
+/** the most elements one batch carries (the room takes 5,000) */
+export const BATCH_ELEMENTS = 2_000;
+/** the most bytes one batch carries (the server takes messages up to 4 MB) */
+export const BATCH_BYTES = 1_000_000;
+/** an element larger than this is refused by the room (room/core.ts LIMITS.elementBytes): never sent */
+export const ELEMENT_BYTES = 1_000_000;
+
+const sameStamp = (a: LiveEl, b: LiveEl) => a.version === b.version && a.versionNonce === b.versionNonce;
+
+/** the properties that differ (content, and the z-order) */
+export const fieldsBetween = (a: LiveEl, b: LiveEl): string[] => {
+  const fields = changedFields({ ...a, version: -1 }, { ...b, version: -2 }).filter((field: string) => field !== "updated");
+  if ((a.index ?? null) !== (b.index ?? null)) {
+    fields.push("index");
+  }
+  return fields;
+};
+
+/** one property's value the same in both (as JSON) */
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** an element's properties, without its version stamp */
+const contentKeys = (el: LiveEl) => Object.keys(el).filter((key) => key !== "version" && key !== "versionNonce" && key !== "updated");
+
+/**
+ * The room's element with this tab's properties on top. `before`: the
+ * version this tab's change started from; with it, `boundElements` is merged
+ * (what this tab added and removed, on top of the room's list).
+ */
+export const overlay = (room: LiveEl, mine: LiveEl, fields: Iterable<string>, before?: LiveEl): LiveEl => {
+  const next: LiveEl = { ...room };
+  for (const field of fields) {
+    if (field === "boundElements" && before) {
+      next.boundElements = applyBound(room.boundElements, boundDelta(before.boundElements, mine.boundElements));
+    } else if (field in mine) {
+      next[field] = mine[field];
+    } else {
+      delete next[field];
+    }
+  }
+  return next;
+};
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const fontKey = (font: unknown) => (font && typeof font === "object" ? String((font as { id?: unknown }).id ?? "") : "");
+
+const isList = (key: string) => (DOC_LISTS as readonly string[]).includes(key);
+const emptyList = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.length === 0);
+
+/**
+ * Two values of a doc field count as the same. A list the scene doesn't have
+ * is an empty one (no comments). The room keeps every custom font a scene
+ * ever used (merged by id), the tab lists those its elements use now: the
+ * tab's fonts are the room's when the room has each of them.
+ */
+export const sameDocField = (key: string, mine: unknown, theirs: unknown) => {
+  if (isList(key) && emptyList(mine) && emptyList(theirs)) {
+    return true;
+  }
+  if (key !== "kurviqFonts" || !Array.isArray(mine)) {
+    return same(mine, theirs);
+  }
+  const known = new Map((Array.isArray(theirs) ? theirs : []).map((font) => [fontKey(font), JSON.stringify(font)]));
+  return mine.every((font) => known.get(fontKey(font)) === JSON.stringify(font));
+};
+
+type Touched = Set<string> | "all";
+
+/**
+ * Elements kept here are copies: the editor changes its elements in place
+ * (Excalidraw's mutateElement), which must neither change what this tab
+ * remembers nor what it sent.
+ */
+class Copies extends Map<string, LiveEl> {
+  override set(id: string, el: LiveEl) {
+    return super.set(id, { ...el });
+  }
+}
+
+export type LiveDocOptions = {
+  /** a fresh batch id */
+  batchId: () => string;
+  /** a fresh versionNonce (random in the app, counted in tests) */
+  nonce: () => number;
+};
+
+type Lookup = (id: string) => LiveEl | undefined;
+
+export class LiveDoc {
+  /** the room's seq this tab has everything of (null: nothing yet) */
+  seq: number | null = null;
+  /** elements the user is drawing, dragging or typing in now (set by the caller before each call) */
+  busy: ReadonlySet<string> = new Set();
+  private readonly confirmed = new Copies();
+  private readonly known = new Copies();
+  private readonly touched = new Map<string, Touched>();
+  /** elements to send at the next collect even though their stamp is the known one (rebased here) */
+  private readonly unsent = new Set<string>();
+  /** of those, the properties changed here and in no batch yet (they stay this tab's when its earlier batch is answered) */
+  private readonly unsentFields = new Map<string, Set<string>>();
+  /** busy elements with a room change the canvas doesn't show yet */
+  private readonly stale = new Set<string>();
+  /** elements too large for the room: not sent (the scene stays unsaved, the session says why) */
+  readonly tooLarge = new Set<string>();
+  /** elements of batches restored after a reload: known here is the base, older than what was sent */
+  private readonly restored = new Set<string>();
+  /**
+   * Batches restored from the browser (this tab before a reload, or a closed
+   * tab): the canvas here may be another tab's copy, so what they didn't
+   * get to the room is claimed only where the canvas still holds the values
+   * they sent (requeue).
+   */
+  private readonly restoredBatches = new Set<string>();
+  /** batches sent and not confirmed yet, oldest first */
+  readonly inflight: LiveBatch[] = [];
+  private confirmedDoc: LiveDocFields = {};
+  private knownDoc: LiveDocFields = {};
+  private local: LiveDocFields = {};
+
+  constructor(private readonly options: LiveDocOptions) {}
+
+  /**
+   * Start from a version of the scene: `base` its elements (the room's
+   * versions at `seq`), `doc` its other fields. Elements of the canvas that
+   * differ from it are this tab's changes (made offline, before a reload).
+   */
+  start(seq: number | null, base: readonly LiveEl[], doc: LiveDocFields = {}) {
+    this.seq = seq;
+    this.confirmed.clear();
+    this.known.clear();
+    this.touched.clear();
+    this.unsent.clear();
+    this.unsentFields.clear();
+    this.stale.clear();
+    this.tooLarge.clear();
+    this.restored.clear();
+    this.restoredBatches.clear();
+    this.inflight.length = 0;
+    for (const el of base) {
+      this.confirmed.set(el.id, el);
+      this.known.set(el.id, el);
+    }
+    this.confirmedDoc = { ...doc };
+    this.knownDoc = { ...doc };
+    this.local = { ...doc };
+  }
+
+  confirmedOf(id: string) {
+    const el = this.confirmed.get(id);
+    return el && { ...el };
+  }
+
+  /**
+   * An element as this tab's content: a busy one with a room change waiting
+   * (stale) is the room's version with what the user changed on top (what
+   * catchUp will show), so a copy saved now (the browser's, the controller's)
+   * matches the seq this tab has.
+   */
+  ownView<T extends LiveEl>(el: T): T {
+    const room = this.confirmed.get(el.id);
+    const known = this.known.get(el.id);
+    if (!this.stale.has(el.id) || !room) {
+      return el;
+    }
+    // as take() would merge it: this tab's unconfirmed properties and what changed since on top
+    const touched = this.touched.get(el.id);
+    if (touched === "all" || !known) {
+      return el;
+    }
+    const mine = new Set([...(touched ?? []), ...(this.unsentFields.get(el.id) ?? []), ...fieldsBetween(known, el)]);
+    return { ...overlay(room, el, mine, known), version: el.version, versionNonce: el.versionNonce } as T;
+  }
+
+  /** the room's doc fields, as last heard */
+  confirmedFields() {
+    return { ...this.confirmedDoc };
+  }
+
+  /** an element shown here that is not this tab's change (someone's preview): never sent */
+  shown(el: LiveEl) {
+    this.known.set(el.id, el);
+  }
+
+  /** a shown element that is gone again (a preview that ended without a change) */
+  forget(id: string) {
+    const room = this.confirmed.get(id);
+    if (room) {
+      this.known.set(id, room);
+    } else {
+      this.known.delete(id);
+    }
+  }
+
+  /**
+   * The room has a batch of this tab with the element: this tab's properties
+   * on it are now only those of its later batches and what is not sent yet
+   * (a create's "all" ends here: the room's newer changes show).
+   */
+  private afterOwn(id: string) {
+    const still = new Set(this.unsentFields.get(id) ?? []);
+    let waiting = false;
+    for (const batch of this.inflight) {
+      for (const change of batch.elements) {
+        if (change.el.id === id) {
+          waiting = true;
+          editedOf(change).forEach((field) => still.add(field));
+        }
+      }
+    }
+    if (waiting || still.size) {
+      this.touched.set(id, still);
+    } else {
+      this.touched.delete(id);
+    }
+  }
+
+  private inflightHas(id: string) {
+    return this.inflight.some((batch) => batch.elements.some((change) => change.el.id === id));
+  }
+
+  private dirty(el: LiveEl | undefined) {
+    if (!el) {
+      return false;
+    }
+    const known = this.known.get(el.id);
+    return !known || !sameStamp(known, el) || this.unsent.has(el.id);
+  }
+
+  /** this tab still waits for the room on this element (a batch on its way, a change not sent yet, a gesture) */
+  pendingOn(id: string, canvas: Lookup) {
+    return this.inflightHas(id) || this.dirty(canvas(id)) || this.busy.has(id) || this.stale.has(id);
+  }
+
+  /** canvas elements changed here and not sent yet (previews during a gesture); marks nothing */
+  unsentOf(canvas: readonly LiveEl[]) {
+    return canvas.filter((el) => this.dirty(el));
+  }
+
+  /** nothing of this tab is waiting: the canvas is the room's state */
+  settled(canvas: readonly LiveEl[]) {
+    return !this.inflight.length && !this.stale.size && !canvas.some((el) => this.dirty(el)) && this.docPending().length === 0;
+  }
+
+  /** the properties this tab changed on an element (all: a new one) */
+  private touch(el: LiveEl) {
+    const known = this.known.get(el.id);
+    const before = this.touched.get(el.id);
+    if (!known || before === "all") {
+      this.touched.set(el.id, "all");
+      return "all" as const;
+    }
+    const fields = new Set(before ?? []);
+    for (const field of fieldsBetween(known, el)) {
+      fields.add(field);
+    }
+    this.touched.set(el.id, fields);
+    return fields;
+  }
+
+  /** the scene's other fields as the tab has them now (before receive / acked / settled) */
+  localDoc(doc: LiveDocFields) {
+    this.local = { ...doc };
+  }
+
+  private docSent(key: string) {
+    return this.inflight.some((batch) => batch.doc && key in batch.doc);
+  }
+
+  /** doc fields changed here and not confirmed */
+  private docPending() {
+    return Object.keys(this.local).filter((key) => !sameDocField(key, this.local[key], this.knownDoc[key]) || this.docSent(key));
+  }
+
+  /** one element for the next batch (its fields against the room's version it is based on) */
+  private change(el: LiveEl): LiveChange {
+    const sent = this.known.get(el.id);
+    const sinceSent = sent ? fieldsBetween(sent, el) : [];
+    const edited = sent ? [...new Set([...sinceSent, ...(this.unsentFields.get(el.id) ?? [])])] : contentKeys(el);
+    let touched = this.touch(el);
+    this.known.set(el.id, el);
+    this.unsent.delete(el.id);
+    this.unsentFields.delete(el.id);
+    const confirmed = this.confirmed.get(el.id);
+    if (touched === "all" && confirmed) {
+      // made here and known to the room since (an earlier batch of it landed): what differs from the
+      // room's version, and what changed since the last batch (which may still be on its way)
+      touched = new Set([...fieldsBetween(confirmed, el), ...sinceSent]);
+      this.touched.set(el.id, touched);
+    }
+    // every change names its properties: a new element all of them the first time, then what changed
+    // since its last batch (base null: the room takes only those if it has the element by then)
+    let fields: string[];
+    if (touched !== "all") {
+      fields = [...touched];
+    } else {
+      fields = sent ? sinceSent : contentKeys(el);
+    }
+    // a new stamp without a change goes with the id as its only field: the room
+    // keeps its element, and its answer gives the canvas the room's stamp back
+    const change: LiveChange = { el: { ...el }, base: confirmed?.version ?? null, fields: fields.length === 0 ? ["id"] : fields, edited };
+    if (confirmed && fields.includes("boundElements")) {
+      change.bound = boundDelta(confirmed.boundElements, el.boundElements);
+    }
+    return change;
+  }
+
+  /**
+   * This tab's changes since the last call, as batches to send (empty: none).
+   * `doc`: the scene's other fields as the tab has them now. Busy elements
+   * wait for the end of their gesture; call catchUp first.
+   */
+  collect(canvas: readonly LiveEl[], doc: LiveDocFields = {}): LiveBatch[] {
+    this.local = { ...doc };
+    const changes: LiveChange[] = [];
+    for (const el of canvas) {
+      if (this.dirty(el) && !this.busy.has(el.id) && !this.stale.has(el.id) && this.fits(el)) {
+        changes.push(this.change(el));
+      }
+    }
+    const docChanges: LiveDocFields = {};
+    for (const [key, value] of Object.entries(doc)) {
+      if (!sameDocField(key, value, this.knownDoc[key])) {
+        docChanges[key] = value;
+        this.knownDoc[key] = value;
+      }
+    }
+    const batches = this.split(changes, docChanges);
+    this.inflight.push(...batches);
+    return batches;
+  }
+
+  /** small enough for the room (else kept here, in `tooLarge`) */
+  private fits(el: LiveEl) {
+    if (JSON.stringify(el).length > ELEMENT_BYTES) {
+      this.tooLarge.add(el.id);
+      return false;
+    }
+    this.tooLarge.delete(el.id);
+    return true;
+  }
+
+  /** changes as batches of at most BATCH_ELEMENTS elements and BATCH_BYTES bytes; the doc goes with the first */
+  private split(changes: LiveChange[], doc: LiveDocFields): LiveBatch[] {
+    const hasDoc = Object.keys(doc).length > 0;
+    const batches: LiveBatch[] = [];
+    let bytes = hasDoc ? JSON.stringify(doc).length : 0;
+    let current: LiveBatch | null = null;
+    for (const change of changes) {
+      const size = JSON.stringify(change).length;
+      if (!current || current.elements.length >= BATCH_ELEMENTS || (current.elements.length && bytes + size > BATCH_BYTES)) {
+        current = { id: this.options.batchId(), elements: [] };
+        batches.push(current);
+        bytes = batches.length === 1 && hasDoc ? JSON.stringify(doc).length : 0;
+      }
+      current.elements.push(change);
+      bytes += size;
+    }
+    if (hasDoc) {
+      if (!batches.length) {
+        batches.push({ id: this.options.batchId(), elements: [] });
+      }
+      batches[0].doc = doc;
+    }
+    return batches;
+  }
+
+  /** the ids of the batches not confirmed yet, oldest first (named in the hello) */
+  pendingIds() {
+    return this.inflight.map((batch) => batch.id);
+  }
+
+  /**
+   * Batches not confirmed before a reload (kept with the scene): waiting
+   * again, after start(). Which of them the room has is asked in the hello.
+   */
+  restore(batches: readonly LiveBatch[]) {
+    for (const batch of batches) {
+      this.inflight.push(batch);
+      this.restoredBatches.add(batch.id);
+      for (const change of batch.elements) {
+        this.restored.add(change.el.id);
+        const before = this.touched.get(change.el.id);
+        this.touched.set(change.el.id, before === "all" ? "all" : new Set([...(before ?? []), ...editedOf(change)]));
+      }
+    }
+  }
+
+  /**
+   * The room has these batches (init `landed`): confirmed. What they set is
+   * the room's now (the canvas keeps only what changed since); the ids of
+   * their elements, for receive(). A restored batch's value the canvas
+   * doesn't hold (`canvas`: it shows another version) is no change of this
+   * tab's against it.
+   */
+  landed(ids: readonly string[], canvas: Lookup = () => undefined): Set<string> {
+    const done = new Set(ids);
+    const own = new Set<string>();
+    for (const batch of this.inflight.filter((sent) => done.has(sent.id))) {
+      for (const change of batch.elements) {
+        own.add(change.el.id);
+        if (this.restored.has(change.el.id)) {
+          this.knowSent(change, canvas(change.el.id));
+        }
+      }
+      for (const [key, value] of Object.entries(batch.doc ?? {})) {
+        if (!this.restoredBatches.has(batch.id) || sameDocField(key, this.local[key], value)) {
+          this.knownDoc[key] = value;
+        }
+      }
+    }
+    this.inflight.splice(0, this.inflight.length, ...this.inflight.filter((sent) => !done.has(sent.id)));
+    this.restored.clear();
+    return own;
+  }
+
+  /** a landed change of a restored batch as known: the base with its values (those the canvas holds), under the base's stamp */
+  private knowSent({ el, fields }: LiveChange, mine: LiveEl | undefined) {
+    const known = this.known.get(el.id);
+    if (!known) {
+      this.known.set(el.id, el);
+    } else {
+      const sent = fields && !fields.includes("id") ? fields : fieldsBetween(known, el);
+      const held = mine ? sent.filter((field) => sameValue(mine[field], el[field])) : sent;
+      this.known.set(el.id, { ...overlay(known, el, held), version: known.version, versionNonce: known.versionNonce });
+    }
+  }
+
+  /**
+   * What was sent and not confirmed is this tab's change again, to collect
+   * anew from the canvas (after a reconnect, or a batch the server could not
+   * store): the next batch carries the latest values, against the room's
+   * latest version.
+   */
+  requeue(canvas: Lookup = () => undefined) {
+    // only what these batches edited here is this tab's (what they carried on top of the room's
+    // version was sent before, by batches the room confirmed)
+    const edited = new Map<string, Set<string>>();
+    const restoredIds = new Set<string>();
+    for (const batch of this.inflight) {
+      const restored = this.restoredBatches.has(batch.id);
+      for (const change of batch.elements) {
+        const id = change.el.id;
+        this.unsent.add(id);
+        edited.set(id, new Set([...(edited.get(id) ?? []), ...this.claimed(change, restored, canvas)]));
+        if (restored) {
+          restoredIds.add(id);
+        }
+      }
+      for (const key of Object.keys(batch.doc ?? {})) {
+        if (!restored || sameDocField(key, this.local[key], batch.doc![key])) {
+          delete this.knownDoc[key];
+        }
+      }
+    }
+    for (const [id, fields] of edited) {
+      const pending = new Set([...(this.unsentFields.get(id) ?? []), ...fields]);
+      this.unsentFields.set(id, pending);
+      if (restoredIds.has(id) || this.touched.get(id) !== "all" || this.confirmed.has(id)) {
+        this.touched.set(id, pending);
+      }
+    }
+    this.inflight.length = 0;
+    this.restoredBatches.clear();
+  }
+
+  /**
+   * The properties an unconfirmed change claims for this tab. A batch this
+   * tab sent: all it edited (the canvas has them or newer). A restored one:
+   * only those the canvas still holds as sent (the canvas may be another
+   * tab's copy: its values are not this batch's edits).
+   */
+  private claimed(change: LiveChange, restored: boolean, canvas: Lookup) {
+    const edited = editedOf(change);
+    if (!restored) {
+      return edited;
+    }
+    const mine = canvas(change.el.id);
+    return mine ? edited.filter((field) => sameValue(mine[field], change.el[field])) : [];
+  }
+
+  /** an element the room sent, against what the canvas has: what the canvas shows now (null: leave it) */
+  private take(room: LiveEl, prev: LiveEl | undefined, canvas: Lookup, ownBatch: ReadonlySet<string>): LiveEl | null {
+    const waiting = this.inflightHas(room.id);
+    if (ownBatch.has(room.id)) {
+      // the room has what this tab sent: only the changes made since stay on top
+      this.afterOwn(room.id);
+    }
+    const mine = canvas(room.id);
+    if (this.busy.has(room.id) && mine) {
+      this.stale.add(room.id); // merged in when the gesture ends (catchUp)
+      return null;
+    }
+    // (busy but not on the canvas: taken away under the gesture, e.g. someone's unsent element of a held copy; nothing to merge)
+    const dirty = this.dirty(mine);
+    if (!mine || (!waiting && !dirty)) {
+      return this.takeRoom(room);
+    }
+    const known = this.known.get(room.id);
+    let fields: Touched = this.touched.get(room.id) ?? new Set<string>();
+    if (dirty) {
+      const since = known ? fieldsBetween(known, mine) : Object.keys(mine);
+      const pending = new Set([...(this.unsentFields.get(room.id) ?? []), ...since]);
+      this.unsentFields.set(room.id, pending);
+      if (fields !== "all") {
+        fields = new Set([...fields, ...pending]);
+      }
+    }
+    if (fields !== "all" && prev === undefined && !known) {
+      fields = "all";
+    }
+    if (fields !== "all" && !fields.size && !waiting) {
+      return this.takeRoom(room); // nothing of this tab's on it (a new stamp only)
+    }
+    const merged = fields === "all" ? { ...mine } : overlay(room, mine, fields, prev ?? known);
+    merged.version = Math.max(mine.version, room.version) + 1;
+    merged.versionNonce = this.options.nonce();
+    this.touched.set(room.id, fields);
+    this.known.set(room.id, merged);
+    if (dirty) {
+      this.unsent.add(room.id);
+    }
+    return merged;
+  }
+
+  /** the canvas takes the room's version: nothing of this tab's waits on it */
+  private takeRoom(room: LiveEl) {
+    this.known.set(room.id, room);
+    this.touched.delete(room.id);
+    this.unsent.delete(room.id);
+    this.unsentFields.delete(room.id);
+    return room;
+  }
+
+  /**
+   * Gestures that ended: the room's changes to their elements that waited,
+   * merged with what the user did meanwhile. What the canvas shows now.
+   */
+  catchUp(canvas: Lookup): LiveEl[] {
+    const shown: LiveEl[] = [];
+    for (const id of [...this.stale]) {
+      if (this.busy.has(id)) {
+        continue;
+      }
+      this.stale.delete(id);
+      const room = this.confirmed.get(id);
+      const next = room && this.take({ ...room }, undefined, canvas, new Set());
+      if (next) {
+        shown.push(next);
+      }
+    }
+    return shown;
+  }
+
+  /**
+   * Elements and doc fields from the room (init, applied). `batch`: the id of
+   * this tab's batch the room answers with them. Returns what the canvas
+   * must show now (elements to replace or add, doc fields to set).
+   */
+  receive(
+    seq: number,
+    elements: readonly LiveEl[],
+    doc: LiveDocFields | undefined,
+    canvas: Lookup,
+    batch: string | null = null,
+    landed: Iterable<string> = [],
+  ): { elements: LiveEl[]; doc: LiveDocFields } {
+    const own = new Set<string>(landed);
+    const at = batch ? this.inflight.findIndex((sent) => sent.id === batch) : -1;
+    if (at >= 0) {
+      const [done] = this.inflight.splice(at, 1);
+      done.elements.forEach((change) => own.add(change.el.id));
+    }
+    this.seq = this.seq === null ? seq : Math.max(this.seq, seq);
+    const shown: LiveEl[] = [];
+    for (const el of elements) {
+      const prev = this.confirmed.get(el.id);
+      this.confirmed.set(el.id, el);
+      const next = this.take(el, prev, canvas, own);
+      if (next) {
+        shown.push(next);
+      }
+    }
+    // own elements the room had nothing to change on: back to the room's version
+    shown.push(...this.settleIds([...own].filter((id) => !elements.some((el) => el.id === id)), canvas));
+    return { elements: shown, doc: this.receiveDoc(doc ?? {}) };
+  }
+
+  private receiveDoc(doc: LiveDocFields) {
+    const shown: LiveDocFields = {};
+    const pending = new Set(this.docPending());
+    for (const [key, value] of Object.entries(doc)) {
+      this.confirmedDoc[key] = value;
+      if (!pending.has(key)) {
+        this.knownDoc[key] = value;
+        if (!sameDocField(key, this.local[key], value)) {
+          this.local[key] = value;
+          shown[key] = value;
+        }
+      }
+    }
+    return shown;
+  }
+
+  /** elements no longer waiting for anything: the canvas takes the room's version */
+  private settleIds(ids: string[], canvas: Lookup) {
+    const shown: LiveEl[] = [];
+    for (const id of ids) {
+      const room = this.confirmed.get(id);
+      if (!room) {
+        continue;
+      }
+      if (this.inflightHas(id)) {
+        this.afterOwn(id);
+        continue;
+      }
+      const mine = canvas(id);
+      if (this.busy.has(id)) {
+        // the room has what this tab sent; the gesture's changes are merged when it ends
+        this.touched.delete(id);
+        this.stale.add(id);
+      } else if (mine && this.dirty(mine)) {
+        // changed again since it was sent: only what differs from the room is this tab's now
+        this.touched.set(id, new Set(fieldsBetween(room, mine)));
+      } else {
+        this.touched.delete(id);
+        this.unsent.delete(id);
+        this.unsentFields.delete(id);
+        this.known.set(id, room);
+        if (!mine || !sameStamp(room, mine)) {
+          shown.push({ ...room });
+        }
+      }
+    }
+    return shown;
+  }
+
+  /**
+   * The room confirmed a batch without an "applied" for it (it had it
+   * already, or nothing in it changed anything): what the canvas shows now.
+   */
+  acked(batch: string, canvas: Lookup): { elements: LiveEl[]; doc: LiveDocFields } {
+    const at = this.inflight.findIndex((sent) => sent.id === batch);
+    if (at < 0) {
+      return { elements: [], doc: {} };
+    }
+    const [done] = this.inflight.splice(at, 1);
+    const pending = new Set(this.docPending());
+    const doc: LiveDocFields = {};
+    for (const key of Object.keys(done.doc ?? {})) {
+      if (!pending.has(key)) {
+        // nothing newer from the room: it has what was sent (or the same, as it keeps it)
+        this.confirmedDoc[key] = key in this.confirmedDoc ? this.confirmedDoc[key] : done.doc![key];
+        this.knownDoc[key] = this.confirmedDoc[key];
+        if (!sameDocField(key, this.local[key], this.confirmedDoc[key])) {
+          this.local[key] = this.confirmedDoc[key];
+          doc[key] = this.confirmedDoc[key];
+        }
+      }
+    }
+    return { elements: this.settleIds(done.elements.map((change) => change.el.id), canvas), doc };
+  }
+
+  /**
+   * The room refused a batch for good (role, size): its changes are taken
+   * back, the canvas shows the room's version again (new elements: deleted).
+   */
+  refused(batch: string, canvas: Lookup): { elements: LiveEl[]; doc: LiveDocFields } {
+    const at = this.inflight.findIndex((sent) => sent.id === batch);
+    if (at < 0) {
+      return { elements: [], doc: {} };
+    }
+    const [done] = this.inflight.splice(at, 1);
+    const doc: LiveDocFields = {};
+    for (const key of Object.keys(done.doc ?? {})) {
+      this.knownDoc[key] = this.confirmedDoc[key];
+      this.local[key] = this.confirmedDoc[key];
+      doc[key] = this.confirmedDoc[key];
+    }
+    const shown: LiveEl[] = [];
+    for (const { el } of done.elements) {
+      if (this.inflightHas(el.id)) {
+        continue;
+      }
+      this.touched.delete(el.id);
+      this.unsent.delete(el.id);
+      this.unsentFields.delete(el.id);
+      const room = this.confirmed.get(el.id);
+      const mine = canvas(el.id) ?? el;
+      const back = room ? { ...room } : { ...mine, isDeleted: true, version: mine.version + 1, versionNonce: this.options.nonce() };
+      this.known.set(el.id, back);
+      shown.push(back);
+    }
+    return { elements: shown, doc };
+  }
+}
+
+/**
+ * The browser's copy of a scene (its one saved canvas) holds whatever the tab
+ * that wrote it last had, unsent work included. A tab that opened with
+ * another open tab's copy does not make that work its own (the writer sends
+ * it itself; sent twice, an older value could come back over a newer one):
+ * the canvas takes the room's version (`base`) of everything the copy
+ * differed in, keeping only what was changed here since it was loaded
+ * (`loaded`). Elements the copy had that the base lacks are someone's unsent
+ * new elements: removed here. (This tab's own kept batches claim only what
+ * the canvas then holds, see LiveDoc.requeue.) Returns the elements to put on the
+ * canvas, the ids to remove and the doc fields to set.
+ */
+export const foreignCopyFix = (
+  canvas: readonly LiveEl[],
+  loaded: ReadonlyMap<string, LiveEl>,
+  base: { elements: readonly LiveEl[]; doc: LiveDocFields },
+  docs: { now: LiveDocFields; loaded: LiveDocFields },
+) => {
+  const room = new Map(base.elements.map((el) => [el.id, el]));
+  const next = new Map<string, LiveEl>();
+  const remove: string[] = [];
+  const shown = new Set<string>();
+  for (const el of canvas) {
+    shown.add(el.id);
+    const was = loaded.get(el.id);
+    if (!was) {
+      continue; // made here since the copy was loaded: this tab's
+    }
+    const theirs = room.get(el.id);
+    if (!theirs) {
+      remove.push(el.id);
+      continue;
+    }
+    // changed here since the copy was loaded: this tab's, on top
+    const mine = fieldsBetween(was, el);
+    next.set(el.id, mine.length ? { ...overlay(theirs, el, mine), version: el.version, versionNonce: el.versionNonce } : theirs);
+  }
+  for (const el of room.values()) {
+    if (!shown.has(el.id)) {
+      next.set(el.id, el);
+    }
+  }
+  const doc: LiveDocFields = {};
+  for (const [key, value] of Object.entries(docs.now)) {
+    if (key in base.doc && sameDocField(key, value, docs.loaded[key])) {
+      doc[key] = base.doc[key];
+    }
+  }
+  return { elements: [...next.values()], remove, doc };
+};
+
+/**
+ * What a tab changed since its canvas was loaded from another tab's copy
+ * (kept in the browser while it holds that copy, so nothing exists only in
+ * memory): per element the properties changed here (fields null: an element
+ * made here), and the doc fields changed here.
+ */
+export type HeldEdits = { writer: string; at: number; elements: Array<{ el: LiveEl; fields: string[] | null }>; doc: LiveDocFields };
+
+export const heldEdits = (
+  canvas: readonly LiveEl[],
+  loaded: ReadonlyMap<string, LiveEl>,
+  docs: { now: LiveDocFields; loaded: LiveDocFields },
+): Pick<HeldEdits, "elements" | "doc"> => {
+  const elements: HeldEdits["elements"] = [];
+  for (const el of canvas) {
+    const was = loaded.get(el.id);
+    const fields = was ? fieldsBetween(was, el) : null;
+    if (!was || fields!.length) {
+      elements.push({ el: { ...el }, fields });
+    }
+  }
+  const doc: LiveDocFields = {};
+  for (const [key, value] of Object.entries(docs.now)) {
+    if (!sameDocField(key, value, docs.loaded[key])) {
+      doc[key] = value;
+    }
+  }
+  return { elements, doc };
+};
+
+const isHeldEdits = (value: unknown): value is HeldEdits =>
+  !!value && typeof value === "object" && Array.isArray((value as HeldEdits).elements) && typeof (value as HeldEdits).at === "number";
+
+/**
+ * Kept edits put on a canvas: their properties on top of what it shows. An
+ * element they only changed that the canvas doesn't have (someone's unsent
+ * new element, gone here) stays gone. The elements to put and the doc fields.
+ */
+export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unknown): { elements: LiveEl[]; doc: LiveDocFields } => {
+  if (!isHeldEdits(held)) {
+    return { elements: [], doc: {} };
+  }
+  const elements: LiveEl[] = [];
+  for (const { el, fields } of held.elements) {
+    const current = canvas(el.id);
+    if (!current) {
+      if (fields === null) {
+        elements.push(el);
+      }
+      continue;
+    }
+    const mine = fields ?? fieldsBetween(current, el);
+    if (mine.length) {
+      elements.push({ ...overlay(current, el, mine), version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce });
+    }
+  }
+  return { elements, doc: { ...(held.doc ?? {}) } };
+};
+
+/** what a live session starts from: the controller's base and whether the canvas differs from it */
+export type LiveStart = { base: string | null; dirty: boolean };
+
+/** the unanswered batches a tab keeps for a scene (IndexedDB), with the seq they wait on */
+export type SavedPending = { seq: number | null; at: number; batches: LiveBatch[] };
+
+/** a closed tab's kept list nobody took over is deleted after this long */
+export const SAVED_MAX_AGE_MS = 7 * 24 * 3_600_000;
+
+const isSaved = (value: unknown): value is SavedPending =>
+  !!value && typeof value === "object" && Array.isArray((value as SavedPending).batches) && typeof (value as SavedPending).at === "number";
+
+/**
+ * Which kept lists of unanswered batches a starting session takes over:
+ * this tab's own (a reload) and those of tabs that are gone, each only if it
+ * waits on the version the session starts from (`base`). A list waiting on
+ * another version is stale: the session let go of the scene meanwhile and
+ * the controller's whole-scene merge saved it (asking the room about it
+ * would send old values again). Open tabs' lists stay theirs, a closed
+ * tab's list on another version stays for a tab starting from that one
+ * (until it is a week old). `drop`: the owners whose lists are deleted
+ * (taken over here, this tab's stale one, broken or old ones).
+ */
+export const savedToRestore = (
+  entries: ReadonlyArray<readonly [owner: string, saved: unknown]>,
+  { tab, base, alive, now }: { tab: string; base: string | null; alive: (owner: string, saved: unknown) => boolean; now: number },
+) => {
+  const take: SavedPending[] = [];
+  const drop: string[] = [];
+  for (const [owner, saved] of entries) {
+    const mine = owner === tab;
+    if (!mine && alive(owner, saved)) {
+      continue;
+    }
+    const valid = isSaved(saved);
+    if (valid && base !== null && String(saved.seq) === base) {
+      take.push(saved);
+      drop.push(owner);
+    } else if (mine || !valid || now - saved.at > SAVED_MAX_AGE_MS) {
+      drop.push(owner);
+    }
+  }
+  return { batches: take.sort((a, b) => a.at - b.at).flatMap((saved) => saved.batches), drop };
+};
+
+/**
+ * Start a session's LiveDoc from the controller's base version. Not dirty:
+ * the canvas is that version. Dirty: the base is loaded (tried `tries` times),
+ * and what the canvas changed against it is sent. No base, or the base can't
+ * be read: false, the scene stays with the controller's whole-scene merge
+ * (the canvas is never sent as if it were all new).
+ */
+export const startLive = async (
+  doc: LiveDoc,
+  took: LiveStart,
+  now: { elements: readonly LiveEl[]; doc: LiveDocFields },
+  loadBase: (seq: number) => Promise<{ elements: LiveEl[]; doc: LiveDocFields }>,
+  { tries = 3, wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = {},
+): Promise<boolean> => {
+  const base = took.base && /^\d+$/.test(took.base) ? Number(took.base) : null;
+  if (base === null) {
+    return false;
+  }
+  if (!took.dirty) {
+    doc.start(base, now.elements, now.doc);
+    return true;
+  }
+  for (let attempt = 0; attempt < tries; attempt++) {
+    try {
+      const loaded = await loadBase(base); // NOSONAR S9382: tried again in order on purpose
+      doc.start(base, loaded.elements, loaded.doc);
+      return true;
+    } catch {
+      if (attempt < tries - 1) {
+        await wait(1_000 * 2 ** attempt); // NOSONAR S9382: tried again in order on purpose
+      }
+    }
+  }
+  return false;
+};

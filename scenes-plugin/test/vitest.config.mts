@@ -23,5 +23,8 @@ export default defineConfig({
   test: {
     include: ["*.test.ts"],
     environment: "node",
+    // child processes, ended with the run (a test that loops is killed with it, never left spinning)
+    pool: "forks",
+    testTimeout: 30_000,
   },
 });

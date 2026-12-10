@@ -17,6 +17,7 @@
 
 import { generateKeyBetween } from "fractional-indexing";
 
+import { applyBound } from "../../../../scenes-mcp/boundElements.mjs";
 import { changedFields, normalize } from "../../../../scenes-mcp/elementContent.mjs";
 import { mergeComments } from "../../../../scenes-mcp/sceneComments.mjs";
 
@@ -44,8 +45,12 @@ export type SceneState = {
   doc: Doc;
 };
 
-/** one element of a batch: the element as the tab has it, the version it was based on, the properties it changed */
-export type ElementChange = { el: El; base?: number | null; fields?: string[] | null };
+/**
+ * One element of a batch: the element as the tab has it, the version it was
+ * based on, the properties it changed, and for `boundElements` what it added
+ * and removed (two people binding to the same shape at once keep both).
+ */
+export type ElementChange = { el: El; base?: number | null; fields?: string[] | null; bound?: { add?: unknown[]; remove?: string[] } | null };
 
 export type Batch = {
   /** the tab's id of this batch: a batch sent twice is accepted once */
@@ -114,12 +119,15 @@ export const isEl = (value: unknown): value is El => {
 /** the element after a change based on `base`: whole if nothing happened in between, else only the changed properties */
 export const rebased = (stored: El | undefined, change: ElementChange): El => {
   const { el, base, fields } = change;
-  if (!stored || base === undefined || base === null || base === stored.version || !fields?.length) {
+  // base null with fields: an element the tab made, sent again before the room's answer (only those fields)
+  if (!stored || base === undefined || base === stored.version || !fields?.length) {
     return el;
   }
   const next: El = { ...stored };
   for (const field of fields) {
-    if (field in el) {
+    if (field === "boundElements" && change.bound) {
+      next.boundElements = applyBound(stored.boundElements, change.bound);
+    } else if (field in el) {
       next[field] = el[field];
     } else {
       delete next[field];
@@ -240,6 +248,20 @@ const topIndex = (elements: Map<string, El>) => {
   return top;
 };
 
+/** a change's bindings delta: added {id, type}, removed ids (or none) */
+export const validBound = (bound: unknown) => {
+  if (bound === undefined || bound === null) {
+    return true;
+  }
+  const { add = [], remove = [] } = bound as { add?: unknown; remove?: unknown };
+  return (
+    Array.isArray(add) &&
+    Array.isArray(remove) &&
+    add.every((item) => !!item && typeof item === "object" && typeof (item as any).id === "string" && typeof (item as any).type === "string") &&
+    remove.every((id) => typeof id === "string")
+  );
+};
+
 /** each change rebased on the stored element and stamped; unchanged ones (a version stamp only) left out */
 const reconciled = (state: SceneState, changes: ElementChange[], { now, stamp }: { now: number; stamp: () => number }) => {
   const next = new Map<string, El>();
@@ -247,7 +269,10 @@ const reconciled = (state: SceneState, changes: ElementChange[], { now, stamp }:
     if (!change || !isEl(change.el)) {
       throw new BatchRefused("An element is not valid (id, type, version)");
     }
-    if (JSON.stringify(change.el).length > LIMITS.elementBytes) {
+    if (!validBound(change.bound)) {
+      throw new BatchRefused(`Element ${change.el.id}: its bindings are not valid`);
+    }
+    if (JSON.stringify(change.el).length + JSON.stringify(change.bound ?? null).length > LIMITS.elementBytes) {
       throw new BatchRefused(`Element ${change.el.id} is larger than 1 MB`);
     }
     const stored = next.get(change.el.id) ?? state.elements.get(change.el.id);
