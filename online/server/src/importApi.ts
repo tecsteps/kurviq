@@ -32,6 +32,12 @@ import type { DriveState, ImportRecord } from "./importRules";
 import type { El } from "./room/core";
 import type { SceneRow, UserRow } from "./store";
 
+/** the merge batch's id: the same file version merged twice is seen as one batch */
+const importBatchId = (driveFileId: string, md5: string, seq: number) => {
+  const key = [driveFileId, md5, String(seq)].join(":");
+  return "import:" + sha256Hex(new TextEncoder().encode(key)).slice(0, 40);
+};
+
 const DRIVE_ID_RE = /^[\w-]{10,200}$/;
 const MD5_RE = /^[0-9a-f]{32}$/i;
 
@@ -153,7 +159,7 @@ const mergeIntoScene = async (ctx: Ctx, me: UserRow, body: ImportBody, record: I
   let result: Awaited<ReturnType<typeof room.submit>>;
   try {
     result = await room.submit(
-      { id: `import:${sha256Hex(new TextEncoder().encode(`${body.driveFileId}:${body.md5}:${record.pushed_seq ?? 0}`)).slice(0, 40)}`, elements: changes, doc: mergeDocOf(parsed.doc, known) },
+      { id: importBatchId(body.driveFileId, body.md5, record.pushed_seq ?? 0), elements: changes, doc: mergeDocOf(parsed.doc, known) },
       { by: me.id, role: "owner", email: me.email, kind: "import" },
     );
   } catch (error) {

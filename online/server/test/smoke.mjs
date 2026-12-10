@@ -217,7 +217,7 @@ async function importCases() {
   assert.equal(clash.body.name, "Imported plan (2)");
 
   // changed in the cloud (d1's colour) and in Drive (d1 moved, d2 removed, d3 new): merged per element
-  const cloudEdit = JSON.parse(JSON.stringify(content.body));
+  const cloudEdit = structuredClone(content.body);
   cloudEdit.elements = cloudEdit.elements.map((el) => (el.id === "d1" ? { ...el, strokeColor: "#f00", version: el.version + 1 } : el));
   const edited = await api("PUT", `/api/scenes/${importedId}`, userA, { json: JSON.stringify(cloudEdit), base: content.version, batch: `edit-${Date.now()}` });
   assert.equal(edited.status, 200, JSON.stringify(edited.body));

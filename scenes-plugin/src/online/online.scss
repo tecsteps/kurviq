@@ -814,6 +814,8 @@
 
   .kq-import__progress,
   .kq-import__summary {
+    display: block; // <output> is inline; these were paragraphs
+    margin: 0.75em 0;
     font-weight: 600;
   }
 }

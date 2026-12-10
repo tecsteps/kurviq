@@ -171,7 +171,7 @@ const ImportFiles = ({ me }: { me: string }) => {
           setPicked(preselected(found.files, me, found.imported));
         }
       },
-      (failure: Error) => live && setError(failure.message),
+      (error_: Error) => live && setError(error_.message),
     );
     return () => {
       live = false;
@@ -213,12 +213,12 @@ const ImportFiles = ({ me }: { me: string }) => {
         ))}
       </ul>
       {progress ? (
-        <p className="kq-import__progress" role="status">
+        <output className="kq-import__progress">
           Importing {Math.min(progress.done + 1, progress.total)} of {progress.total}: {progress.name}…
-        </p>
+        </output>
       ) : (
         <div className="scenes-row">
-          <button type="button" className="scenes-btn scenes-btn--primary" disabled={!chosen.length} onClick={() => start().catch((failure: Error) => setError(failure.message))}>
+          <button type="button" className="scenes-btn scenes-btn--primary" disabled={!chosen.length} onClick={() => start().catch((error_: Error) => setError(error_.message))}>
             Import {chosen.length === 1 ? "1 scene" : `${chosen.length} scenes`}
           </button>
           <button type="button" className="scenes-btn" onClick={() => showImport("report")}>
@@ -282,7 +282,7 @@ const ImportReport = () => {
     let live = true;
     api.list().then(
       (found) => live && setRows(found.imports),
-      (failure: Error) => live && setError(failure.message),
+      (error_: Error) => live && setError(error_.message),
     );
     return () => {
       live = false;
@@ -321,9 +321,9 @@ const RunSummary = ({ results }: { results: RunResult[] }) => {
   }
   const parts = (Object.keys(OUTCOME_LABEL) as Outcome[]).filter((outcome) => counts.has(outcome)).map((outcome) => `${OUTCOME_LABEL[outcome]}: ${counts.get(outcome)}`);
   return (
-    <p className="kq-import__summary" role="status">
+    <output className="kq-import__summary">
       Last import: {parts.join(" · ")}
-    </p>
+    </output>
   );
 };
 

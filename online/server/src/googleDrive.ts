@@ -32,9 +32,18 @@ export const googleFileAnswer = (status: number, body: unknown): GoogleFileAnswe
   };
 };
 
+/** the base address without trailing slashes (no regex: linear on any input) */
+const trimSlashes = (value: string) => {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") {
+    end--;
+  }
+  return value.slice(0, end);
+};
+
 /** asks Google about one file with the user's token (10 s at most) */
 export const askGoogle = async (base: string, token: string, fileId: string, fetchImpl: typeof fetch = fetch): Promise<GoogleFileAnswer> => {
-  const url = `${base.replace(/\/+$/, "")}/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("owners(emailAddress),md5Checksum,name")}&supportsAllDrives=true`;
+  const url = `${trimSlashes(base)}/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("owners(emailAddress),md5Checksum,name")}&supportsAllDrives=true`;
   try {
     const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) });
     return googleFileAnswer(res.status, await res.json().catch(() => null));

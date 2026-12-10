@@ -93,7 +93,7 @@ export const driveStateOf = (elements: El[], appState: Record<string, unknown> |
 };
 
 /** changed in Drive since the import (a new stamp, or new) */
-const changedInDrive = (el: El, stamp: [number, number, number] | undefined) => !stamp || stamp[0] !== el.version || stamp[1] !== el.versionNonce;
+const changedInDrive = (el: El, stamp: [number, number, number] | undefined) => stamp?.[0] !== el.version || stamp?.[1] !== el.versionNonce;
 
 /** the ids of the Drive file's elements that changed since the import (whose import version is needed as merge base) */
 export const changedIds = (elements: El[], known: DriveState) => elements.filter((el) => changedInDrive(el, known.elements[el.id])).map((el) => el.id);

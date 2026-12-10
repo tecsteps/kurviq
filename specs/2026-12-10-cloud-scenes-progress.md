@@ -9,7 +9,7 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 |---|---|---|
 | 0 Server groundwork | **done** 2026-12-10 (exit: kurviq.com/api/health from Hetzner, restore drill green) | 5e7ea6d |
 | 1 Cloud home, one person | **done** 2026-12-10 (local QA, crash + offline + toggle; prod use after phase 2) | 09b6e33 |
-| 2 Import from Drive | in progress | |
+| 2 Import from Drive | built, rehearsal 10/10 match; prod import with D12 | ad38e8e |
 | 3 Live collaboration | – | |
 | 4 Sharing and comments | – | |
 | 5 Drive backup | – | |
@@ -35,6 +35,9 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 - D7: on kurviq.com, accounts with Kurviq cloud move into their cloud space only from phase 2 on (`CLOUD_SWITCH` in `online/ui.tsx`: dev and fake-Google builds now). Reason: the concept has Fabian import his Drive folder first; moving him earlier would show him an empty space. Phase 2 (import) flips it.
 - D8: `server-release` protection: GitHub's classic push restriction can't list the Actions app (the list stays empty and blocks everyone, also the release job; 90c5b6d's release failed with GH006). Removing the restriction was refused by Claude Code's auto-mode guard, Fabian approved removing it (2026-12-10): done.
 - D9: the Drive import (phase 2) runs in the browser, not as a server job: the tab already holds the user's Drive token (drive.file), the server gets none before phase 5 (sealed tokens). The tab lists and reads the Drive files and sends each one to `POST /api/scenes/import`; the server makes the scene (op kind `import`) and records `drive_files` (drive file id unique, md5, owner). The concept's rules stay: only the Drive owner imports a file as the scene, others get "make my own copy"; same md5 again = no-op; changed in Drive = per-element merge into the cloud scene after a History point; Drive files are never written.
+- D10: the import does not carry a scene file's top-level `kurviq` field: it is sync metadata of an app version before b3183f5 (Drive merge `op`/`receipts` and a per-element `authors` map) that no current code reads. Comments (`kurviqComments`, authors included), fonts and the presentation flags are carried.
+- D11: the rehearsal ran on this Mac instead of a throwaway CX23 (same server build, a separate database `kurviq_rehearsal`, the real Google with Fabian's short-lived token from his kurviq.com sign-in in the Playwright browser): no cost, no copy of his scenes on another machine; database and report deleted right after.
+- D12: kurviq.com moves owners into their cloud space (`CLOUD_SWITCH`, D7) only after phases 3 (live) and 4 (sharing) are built, and only after asking Fabian: before that, his shared Drive scenes would lose the pen and sharing they have today.
 - D5: the cloud home keeps the controller's merge engine: versions are seq strings, `load(name, version)` = the scene at that seq (element_versions), so offline edits merge like Drive's. Comments stay in the doc (kurviqComments, merged by id).
 
 ## Log
@@ -77,6 +80,9 @@ Resume here after a context reset: read this log top to bottom, then `git log --
   - tests: vitest 737/737; smoke all good (incl. import cases with real fake-Google tokens); e2e cloud-import 31/31, cloud-home 15/15.
   - not built: the Picker ("Pick more…"); the list = Kurviq folder + all .excalidraw files Kurviq can see. Follow-up, not needed for the exit.
   - still to do for the exit: the rehearsal with Fabian's real folder on a throwaway server (needs his sign-in), then production import (flag owner) and flipping `CLOUD_SWITCH`.
+- 2026-12-10 ~15:35 UTC: ad38e8e (phase 2) deployed, server on ad38e8e. SonarCloud: 10 issues in the new import code (regex, nested template, optional chain, structuredClone, catch names, <output> for status, an e2e fetch), fixed in the next commit.
+- Phase 2 rehearsal (D11) with Fabian's real folder: 11 .excalidraw files visible to Kurviq, 10 his (imported), 1 someone else's (skipped). All 10: elements identical (77 to 1,231 per scene, compared without version counters), z-order identical, every image identical (9 to 67 per scene, by content hash), comments, fonts and presentation flags identical; only the legacy top-level `kurviq` field differs (D10). 10/10 match. Importing again: "unchanged" for all 10. No side-by-side render: elements and images are byte-identical, so is the render.
+- Phase 2 exit: rehearsal at 100 % done; the production import waits for D12.
 
 ## Open questions for Fabian
 
