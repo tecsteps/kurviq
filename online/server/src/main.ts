@@ -15,7 +15,7 @@ import { loadConfig } from "./config";
 import { connect, ensureAppRole, migrate } from "./db";
 import { verifyEdge } from "./edge";
 import { health } from "./health";
-import { HttpError, json } from "./http";
+import { HttpError, json, logSafe } from "./http";
 import { attachSocket, MAX_MESSAGE_BYTES } from "./live";
 import { blobsOf } from "./r2";
 import { Rooms, roomStoreOf } from "./room/rooms";
@@ -89,7 +89,7 @@ if (process.argv.includes("--backup")) {
     });
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://kurviq");
+    const url = new URL(req.url ?? "/", "http://kurviq"); // NOSONAR S5332: a parsing base for the request path only, no request is made
     try {
       if (url.pathname === "/api/health") {
         const report = await health({ sql, rooms, startedAt, build: config.build });
@@ -107,7 +107,7 @@ if (process.argv.includes("--backup")) {
       if (error instanceof HttpError) {
         json(res, error.status, { error: error.message, ...error.extra });
       } else {
-        console.error(`[server] ${req.method} ${url.pathname}: ${(error as Error).stack ?? error}`);
+        console.error(`[server] ${logSafe(req.method, 10)} ${logSafe(url.pathname, 300)}: ${logSafe((error as Error).stack ?? error)}`);
         if (!res.headersSent) {
           json(res, 500, { error: "Something went wrong on Kurviq's server" });
         } else {
@@ -126,7 +126,7 @@ if (process.argv.includes("--backup")) {
       socket.destroy();
     };
     try {
-      const url = new URL(req.url ?? "/", "http://kurviq");
+      const url = new URL(req.url ?? "/", "http://kurviq"); // NOSONAR S5332: a parsing base for the request path only, no request is made
       const match = LIVE.exec(url.pathname);
       const id = match ? await identityOf(req) : null;
       if (!match || !id) {

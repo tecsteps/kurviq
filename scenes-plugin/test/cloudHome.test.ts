@@ -2,7 +2,7 @@
 // to ids, versions, 409s for the merge, errors as HomeErrors.
 import { describe, expect, it } from "vitest";
 
-import { cloudHomeOf } from "../src/homes/cloud";
+import { cloudHomeOf, withoutKnownFiles } from "../src/homes/cloud";
 
 import type { HomeError } from "../src/homes/types";
 
@@ -145,5 +145,22 @@ describe("cloud home", () => {
     expect(error.offline).toBe(true);
     server.setDown(false);
     expect((await home.list()).status.online).toBe(true);
+  });
+});
+
+describe("cloud home images", () => {
+  it("sends an image once: later saves leave out the images the server has", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    const scene = (files: string[]) => JSON.stringify({ elements: [], files: Object.fromEntries(files.map((id) => [id, { id, dataURL: "data:image/png;base64,AAAA" }])) });
+    await home.save("Pics", scene(["one"]), "none");
+    await home.save("Pics", scene(["one", "two"]), "1");
+    const put = server.calls.filter((c) => c.method === "PUT").at(-1)!;
+    expect(Object.keys(JSON.parse(put.body.json).files)).toEqual(["two"]);
+  });
+
+  it("keeps the file as it is when it isn't JSON or has no files", () => {
+    expect(withoutKnownFiles("not json", new Set(["a"]))).toBe("not json");
+    expect(withoutKnownFiles('{"elements":[]}', new Set(["a"]))).toBe('{"elements":[]}');
   });
 });

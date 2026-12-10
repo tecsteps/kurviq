@@ -101,7 +101,7 @@ export const atLeast = (role: Role | null, needed: Role) => !!role && RANK[role]
 export type ListedRow = SceneRow & { role: Role; owner_email: string; owner_name: string | null };
 
 /** a user's scenes and the scenes shared with them (not in the trash) */
-export const scenesOf = async (sql: Sql, userId: string): Promise<ListedRow[]> =>
+export const scenesOf = (sql: Sql, userId: string): Promise<ListedRow[]> =>
   sql<ListedRow[]>`
     select s.*, 'owner' as role, u.email as owner_email, u.name as owner_name
       from scenes s join users u on u.id = s.owner_id
@@ -112,7 +112,7 @@ export const scenesOf = async (sql: Sql, userId: string): Promise<ListedRow[]> =
      where m.user_id = ${userId} and s.trashed_at is null and s.owner_id <> ${userId}
      order by name`;
 
-export const trashedScenesOf = async (sql: Sql, userId: string): Promise<SceneRow[]> =>
+export const trashedScenesOf = (sql: Sql, userId: string): Promise<SceneRow[]> =>
   sql<SceneRow[]>`select * from scenes where owner_id = ${userId} and trashed_at is not null order by trashed_at desc`;
 
 export const createScene = async (sql: Sql, ownerId: string, name: string): Promise<SceneRow> => {
@@ -151,7 +151,7 @@ export const stateAt = async (sql: Sql, sceneId: string, seq: number): Promise<S
  * elements (current and as versions), the doc if it changed, the op. Throws
  * when the scene's seq isn't `expected` any more (another writer: a bug).
  */
-export const commitBatch = async (
+export const commitBatch = (
   sql: Sql,
   { sceneId, expected, accepted, doc, by, kind, batchId }: { sceneId: string; expected: number; accepted: Accepted; doc: Doc; by: string | null; kind: "user" | "agent" | "import" | "restore"; batchId: string },
 ): Promise<number> =>
@@ -188,21 +188,21 @@ export const seqOfBatch = async (sql: Sql, sceneId: string, batchId: string): Pr
 export type OpRow = { seq: number; by: string | null; kind: string; changed: { elements: Record<string, string[]>; doc: string[] }; at: Date; by_name: string | null; by_email: string | null };
 
 /** the ops after `since` (what changed, by whom), oldest first */
-export const opsSince = async (sql: Sql, sceneId: string, since: number, limit = 5_000): Promise<OpRow[]> =>
+export const opsSince = (sql: Sql, sceneId: string, since: number, limit = 5_000): Promise<OpRow[]> =>
   sql<OpRow[]>`
     select o.seq, o.by, o.kind, o.changed, o.at, u.name as by_name, u.email as by_email
       from ops o left join users u on u.id = o.by
      where o.scene_id = ${sceneId} and o.seq > ${since}
      order by o.seq limit ${limit}`;
 
-export const renameScene = async (sql: Sql, sceneId: string, name: string) =>
+export const renameScene = (sql: Sql, sceneId: string, name: string) =>
   sql`update scenes set name = ${name}, name_key = ${nameKey(name)}, updated_at = now() where id = ${sceneId}`;
 
-export const trashScene = async (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = now() where id = ${sceneId}`;
+export const trashScene = (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = now() where id = ${sceneId}`;
 
-export const restoreScene = async (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = null where id = ${sceneId}`;
+export const restoreScene = (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = null where id = ${sceneId}`;
 
-export const setLinkAccess = async (sql: Sql, sceneId: string, link: LinkAccess) => sql`update scenes set link_access = ${link} where id = ${sceneId}`;
+export const setLinkAccess = (sql: Sql, sceneId: string, link: LinkAccess) => sql`update scenes set link_access = ${link} where id = ${sceneId}`;
 
 /** delete for good (rows cascade); the R2 objects only this scene used (their keys) are returned for deletion */
 /** delete a scene for good (its rows go with it; its images are collected a day later by the job "files-gc", ./filesGc.ts) */
@@ -227,7 +227,7 @@ export const usageOf = async (sql: Sql, userId: string) => {
 
 export type FileRow = { file_id: string; sha256: string; mime: string; bytes: number };
 
-export const filesOf = async (sql: Sql, sceneId: string): Promise<FileRow[]> =>
+export const filesOf = (sql: Sql, sceneId: string): Promise<FileRow[]> =>
   sql<FileRow[]>`select file_id, sha256, mime, bytes from scene_files where scene_id = ${sceneId}`;
 
 export const fileOf = async (sql: Sql, sceneId: string, fileId: string): Promise<FileRow | null> => {
@@ -244,7 +244,7 @@ export const addFile = async (sql: Sql, sceneId: string, file: FileRow, by: stri
 };
 
 /** the history of a scene: one entry per hour that had changes (newest first), with who changed it */
-export const historyOf = async (sql: Sql, sceneId: string, limit = 200) =>
+export const historyOf = (sql: Sql, sceneId: string, limit = 200) =>
   sql<{ seq: number; at: Date; by_name: string | null; by_email: string | null; kind: string }[]>`
     select distinct on (date_trunc('hour', o.at)) o.seq, o.at, u.name as by_name, u.email as by_email, o.kind
       from ops o left join users u on u.id = o.by

@@ -142,23 +142,30 @@ const mergeFonts = (stored: unknown[] | undefined, incoming: unknown[]) => {
 };
 
 /** the doc fields a batch changes, merged with what the room has (comments and fonts by id, settings by key) */
+/** the scene settings with the incoming ones that differ (only the kept keys); null: none differs */
+const mergedAppState = (stored: Doc["appState"], incoming: Doc["appState"]) => {
+  if (!incoming || typeof incoming !== "object") {
+    return null;
+  }
+  const appState: Record<string, unknown> = { ...stored };
+  let changed = false;
+  for (const [key, value] of Object.entries(incoming)) {
+    if (APP_STATE_KEYS.has(key) && JSON.stringify(appState[key]) !== JSON.stringify(value)) {
+      appState[key] = value;
+      changed = true;
+    }
+  }
+  return changed ? appState : null;
+};
+
 export const mergeDoc = (stored: Doc, incoming: Doc | undefined): Doc => {
   const out: Doc = {};
   if (!incoming) {
     return out;
   }
-  if (incoming.appState && typeof incoming.appState === "object") {
-    const appState: Record<string, unknown> = { ...(stored.appState ?? {}) };
-    let changed = false;
-    for (const [key, value] of Object.entries(incoming.appState)) {
-      if (APP_STATE_KEYS.has(key) && JSON.stringify(appState[key]) !== JSON.stringify(value)) {
-        appState[key] = value;
-        changed = true;
-      }
-    }
-    if (changed) {
-      out.appState = appState;
-    }
+  const appState = mergedAppState(stored.appState, incoming.appState);
+  if (appState) {
+    out.appState = appState;
   }
   if (Array.isArray(incoming.kurviqComments)) {
     const merged = mergeComments(stored.kurviqComments ?? [], incoming.kurviqComments) ?? [];
@@ -232,16 +239,8 @@ const topIndex = (elements: Map<string, El>) => {
   return top;
 };
 
-/**
- * Accept a batch into the scene: the stored elements (stamped) and doc
- * fields. Changes `state` only when accepted; throws BatchRefused otherwise.
- * `stamp` makes a fresh versionNonce (random in production, counted in tests).
- */
-export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { now: number; stamp: () => number }): Accepted => {
-  const changes = batch.elements ?? [];
-  if (changes.length > LIMITS.elementsPerBatch) {
-    throw new BatchRefused(`Too many elements in one change (${changes.length}, at most ${LIMITS.elementsPerBatch})`);
-  }
+/** each change rebased on the stored element and stamped; unchanged ones (a version stamp only) left out */
+const reconciled = (state: SceneState, changes: ElementChange[], { now, stamp }: { now: number; stamp: () => number }) => {
   const next = new Map<string, El>();
   for (const change of changes) {
     if (!change || !isEl(change.el)) {
@@ -252,31 +251,38 @@ export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { no
     }
     const stored = next.get(change.el.id) ?? state.elements.get(change.el.id);
     const result = rebased(stored, change);
-    if (sameAsStored(stored, result)) {
-      continue; // nothing changed (a version stamp only)
+    if (!sameAsStored(stored, result)) {
+      next.set(result.id, { ...result, version: Math.max(stored?.version ?? 0, change.el.version) + 1, versionNonce: stamp(), updated: now });
     }
-    next.set(result.id, { ...result, version: Math.max(stored?.version ?? 0, change.el.version) + 1, versionNonce: stamp(), updated: now });
   }
-  const newCount = [...next.keys()].filter((id) => !state.elements.has(id)).length;
-  if (state.elements.size + newCount > LIMITS.elementsPerScene) {
-    throw new BatchRefused(`A scene can have at most ${LIMITS.elementsPerScene} elements`);
-  }
-  const doc = mergeDoc(state.doc, batch.doc);
+  return next;
+};
 
+/** one element of the batch with its references and z-order repaired against the scene as it will be (null: fine as it is) */
+const repairedElement = (el: El, after: Map<string, El>, taken: Set<string>, top: { index: string | null }) => {
+  if (el.isDeleted) {
+    return null;
+  }
+  let fixed = repairedReferences(el, after);
+  const index = (fixed ?? el).index;
+  if (!validIndex(index) || taken.has(index)) {
+    top.index = generateKeyBetween(top.index, null);
+    fixed = { ...(fixed ?? el), index: top.index };
+  }
+  return fixed;
+};
+
+/** the batch's elements repaired in place: references to missing elements dropped, clashing or missing indices replaced */
+const repairBatch = (state: SceneState, next: Map<string, El>) => {
   // the scene as it will be: references and z-order are checked against it
   const after = new Map(state.elements);
   for (const [id, el] of next) {
     after.set(id, el);
   }
   const taken = takenIndices(after, new Set(next.keys()));
-  let top = topIndex(state.elements);
+  const top = { index: topIndex(state.elements) };
   for (const [id, el] of next) {
-    let fixed = el.isDeleted ? null : repairedReferences(el, after);
-    const index = (fixed ?? el).index;
-    if (!el.isDeleted && (!validIndex(index) || taken.has(index))) {
-      top = generateKeyBetween(top, null);
-      fixed = { ...(fixed ?? el), index: top };
-    }
+    const fixed = repairedElement(el, after, taken, top);
     if (fixed) {
       next.set(id, fixed);
       after.set(id, fixed);
@@ -286,6 +292,26 @@ export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { no
       taken.add(final.index);
     }
   }
+};
+
+/**
+ * Accept a batch into the scene: the stored elements (stamped) and doc
+ * fields. Changes `state` only when accepted; throws BatchRefused otherwise.
+ * `stamp` makes a fresh versionNonce (random in production, counted in tests).
+ */
+export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { now: number; stamp: () => number }): Accepted => {
+  const changes = batch.elements ?? [];
+  if (changes.length > LIMITS.elementsPerBatch) {
+    throw new BatchRefused(`Too many elements in one change (${changes.length}, at most ${LIMITS.elementsPerBatch})`);
+  }
+  const next = reconciled(state, changes, { now, stamp });
+  const newCount = [...next.keys()].filter((id) => !state.elements.has(id)).length;
+  if (state.elements.size + newCount > LIMITS.elementsPerScene) {
+    throw new BatchRefused(`A scene can have at most ${LIMITS.elementsPerScene} elements`);
+  }
+  const doc = mergeDoc(state.doc, batch.doc);
+
+  repairBatch(state, next);
 
   const changed: Record<string, string[]> = {};
   for (const [id, el] of next) {

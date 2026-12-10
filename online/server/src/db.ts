@@ -15,7 +15,7 @@ export const connect = (url: string, max = 10): Sql =>
     idle_timeout: 60,
     connect_timeout: 10,
     // bigint (seq) as a JS number: scenes never get near 2^53 changes
-    types: { bigint: { to: 20, from: [20], serialize: (value: number) => String(value), parse: (value: string) => Number(value) } },
+    types: { bigint: { to: 20, from: [20], serialize: String, parse: Number } },
     transform: { undefined: null },
     onnotice: () => {},
   }) as unknown as Sql;
@@ -34,8 +34,8 @@ export const migrate = async (sql: Sql, dir: string): Promise<string[]> => {
     const done = new Set((await tx<{ name: string }[]>`select name from schema_migrations`).map((row) => row.name));
     for (const file of files) {
       if (!done.has(file)) {
-        await tx.unsafe(readFileSync(path.join(dir, file), "utf8"));
-        await tx`insert into schema_migrations (name) values (${file})`;
+        await tx.unsafe(readFileSync(path.join(dir, file), "utf8")); // NOSONAR S9382: migrations run in order, one after the other
+        await tx`insert into schema_migrations (name) values (${file})`; // NOSONAR S9382: noted right after its migration, in the same order
         applied.push(file);
       }
     }

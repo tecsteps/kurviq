@@ -5,10 +5,13 @@
 FROM node:22-alpine AS build
 WORKDIR /src
 COPY online/server/package.json online/server/package-lock.json online/server/
-RUN cd online/server && npm ci --ignore-scripts --no-audit --no-fund
+WORKDIR /src/online/server
+RUN npm ci --ignore-scripts --no-audit --no-fund
+WORKDIR /src
 COPY scenes-mcp/ scenes-mcp/
 COPY online/server/ online/server/
-RUN cd online/server && node build.mjs
+WORKDIR /src/online/server
+RUN node build.mjs
 
 FROM node:22-alpine
 RUN apk add --no-cache postgresql17-client age

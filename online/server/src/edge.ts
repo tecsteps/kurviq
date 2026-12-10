@@ -37,14 +37,15 @@ const signed = (ts: string, method: string, path: string, user: string, ip: stri
 const toBase64Url = (text: string) => {
   let binary = "";
   for (const byte of encoder.encode(text)) {
-    binary += String.fromCharCode(byte);
+    binary += String.fromCodePoint(byte);
   }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  // "=" appears in base64 only as the padding at the end
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 };
 
 const fromBase64Url = (value: string) => {
   const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.codePointAt(0) ?? 0));
 };
 
 export const encodeUser = (user: EdgeUser | null) => (user ? toBase64Url(JSON.stringify(user)) : "");

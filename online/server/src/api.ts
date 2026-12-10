@@ -9,6 +9,7 @@
 //   DELETE /api/scenes/<id>                 to the trash; ?forever=1 deletes it (owner)
 //   GET    /api/scenes/<id>/history         versions (one per hour with changes)
 //   GET    /api/scenes/<id>/changes?since=  what changed after a seq, by whom (agents)
+//   GET    /api/scenes/<id>/agent-version   the version an agent saved last (agents: "what did the user change since")
 //   GET    /api/scenes/<id>/files/<fileId>  an image; PUT stores one (bytes, its type as Content-Type)
 //   GET    /api/scenes/<id>/live            WebSocket into the room (./live.ts)
 
@@ -55,7 +56,7 @@ export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore };
 
 const MAX_SCENE_BYTES = 30 * 1024 * 1024;
 
-const versionOf = (seq: number) => String(seq);
+const versionOf = String;
 
 const parseVersion = (value: unknown): number | null => {
   if (typeof value !== "string" || !/^\d{1,15}$/.test(value)) {
@@ -130,7 +131,10 @@ const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number) => {
 };
 
 /** a whole scene file into the room: images first, then one batch (inside the room's queue) */
-const saveWhole = async (ctx: Ctx, scene: SceneRow, user: UserRow, role: Role, text: string, batchId: string, base: string | undefined, kind: "user" | "agent" | "import" | "restore" = "user") => {
+type SaveTarget = { scene: SceneRow; user: UserRow; role: Role };
+type SaveContent = { text: string; batchId: string; base: string | undefined; kind: "user" | "agent" | "import" | "restore" };
+
+const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { text, batchId, base, kind }: SaveContent) => {
   let parsed: ReturnType<typeof parseSceneJson>;
   try {
     parsed = parseSceneJson(text);
@@ -140,7 +144,7 @@ const saveWhole = async (ctx: Ctx, scene: SceneRow, user: UserRow, role: Role, t
   if (atLeast(role, "write")) {
     for (const file of parsed.files) {
       const image = imageOfDataUrl(file.dataURL);
-      if (image && !(await fileOf(ctx.sql, scene.id, file.id))) {
+      if (image && !(await fileOf(ctx.sql, scene.id, file.id))) { // NOSONAR S9382: one image at a time (quota, memory)
         await checkImageQuota(ctx, scene, image.bytes.length); // NOSONAR S9382: one at a time (quota, memory)
         await storeImage(ctx, scene.id, file.id, image.mime, image.bytes, user.id); // NOSONAR S9382: one at a time
       }
@@ -180,16 +184,251 @@ const nameClash = (error: unknown, name: string) => {
   return error;
 };
 
-const ROUTE = /^\/api\/scenes(?:\/([0-9a-f-]{36}))?(?:\/(history|changes|files|live))?(?:\/([\w-]{1,100}))?\/?$/;
+const ROUTE = /^\/api\/scenes(?:\/([0-9a-f-]{36}))?(?:\/(history|changes|files|live|agent-version))?(?:\/([\w-]{1,100}))?\/?$/;
+
+/** one request to the scene API, its parts taken apart */
+type Call = { ctx: Ctx; id: EdgeIdentity; req: IncomingMessage; res: ServerResponse; url: URL; method: string; sceneId: string; fileId: string | undefined };
+
+const viewerOf = async ({ ctx, id }: Call) => (id.user ? userOf(ctx.sql, id.user) : null);
+
+const sameNameError = (name: string) => new HttpError(409, `A scene named "${name}" already exists`, { exists: true });
+
+const sendMe = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse) => {
+  if (!id.user) {
+    json(res, 200, { signedIn: false, enabled: false });
+    return;
+  }
+  const me = await userOf(ctx.sql, id.user);
+  json(res, 200, { signedIn: true, enabled: true, user: { id: me.id, email: me.email, name: me.name } });
+};
+
+/** GET /api/scenes (?trash=1) */
+const listScenes = async ({ ctx, id, res, url }: Call) => {
+  const me = await requireUser(ctx, id);
+  const rows =
+    url.searchParams.get("trash") === "1"
+      ? (await trashedScenesOf(ctx.sql, me.id)).map((row) => ({ ...row, role: "owner" as Role, owner_email: me.email, owner_name: me.name }))
+      : await scenesOf(ctx.sql, me.id);
+  json(res, 200, { scenes: rows.map((row) => listed(row, me)) });
+};
+
+/** POST /api/scenes {name, json?, kind?} */
+const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
+  const me = await requireUser(ctx, id);
+  const body = await readJson<{ name?: unknown; json?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
+  if (!isSceneName(body.name)) {
+    throw new HttpError(400, "Not a valid scene name");
+  }
+  if (await ownSceneByName(ctx.sql, me.id, body.name)) {
+    throw sameNameError(body.name);
+  }
+  if ((await usageOf(ctx.sql, me.id)).scenes >= QUOTA.scenes) {
+    throw new HttpError(413, `An account can have at most ${QUOTA.scenes} scenes`);
+  }
+  let scene: SceneRow;
+  try {
+    scene = await createScene(ctx.sql, me.id, body.name);
+  } catch (error) {
+    throw nameClash(error, body.name);
+  }
+  let seq = 0;
+  if (typeof body.json === "string") {
+    try {
+      seq = (await saveWhole(ctx, { scene, user: me, role: "owner" }, { text: body.json, batchId: `create-${scene.id}`, base: undefined, kind: kindOf(body.kind) })).seq;
+    } catch (error) {
+      // not made after all: no empty scene stays behind under the name
+      ctx.rooms.drop(scene.id);
+      await deleteScene(ctx.sql, scene.id);
+      throw error;
+    }
+  }
+  json(res, 201, { id: scene.id, name: scene.name, version: versionOf(seq) });
+};
+
+const kindOf = (value: unknown): "user" | "agent" => (value === "agent" ? "agent" : "user");
+
+/** GET /api/scenes/<id> (?version=<seq>) */
+const readScene = async (call: Call) => {
+  const { ctx, res, url, sceneId } = call;
+  const at = parseVersion(url.searchParams.get("version"));
+  // older versions (content removed since) only for those who may change the scene
+  const { scene } = await sceneFor(ctx, sceneId, await viewerOf(call), at === null ? "read" : "write");
+  const state = at === null ? await ctx.rooms.get(scene.id).current() : await stateAt(ctx.sql, scene.id, at);
+  if (!state || (at !== null && at > scene.seq)) {
+    throw new HttpError(404, "This version is not kept any more");
+  }
+  const text = sceneJsonOf(state, scene.name, await inlineFiles(ctx, scene.id));
+  res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Kurviq-Version": versionOf(state.seq), "X-Kurviq-Name": encodeURIComponent(scene.name) });
+  res.end(text);
+};
+
+/** PUT /api/scenes/<id> {json, batch, base?, kind?} */
+const saveScene = async ({ ctx, id, req, res, sceneId }: Call) => {
+  const me = await requireUser(ctx, id);
+  const { scene, role } = await sceneFor(ctx, sceneId, me, "comment");
+  const body = await readJson<{ json?: unknown; base?: unknown; batch?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
+  if (typeof body.json !== "string" || typeof body.batch !== "string") {
+    throw new HttpError(400, "json and batch are needed");
+  }
+  const base = typeof body.base === "string" ? body.base : undefined;
+  const result = await saveWhole(ctx, { scene, user: me, role }, { text: body.json, batchId: body.batch, base, kind: kindOf(body.kind) });
+  const changed = !!result.accepted && (result.accepted.elements.length > 0 || Object.keys(result.accepted.doc).length > 0);
+  json(res, 200, { version: versionOf(result.seq), changed });
+};
+
+const renameTo = async (ctx: Ctx, sceneId: string, me: UserRow, name: unknown) => {
+  const { scene } = await sceneFor(ctx, sceneId, me, "write");
+  if (!isSceneName(name)) {
+    throw new HttpError(400, "Not a valid scene name");
+  }
+  const clash = await ownSceneByName(ctx.sql, scene.owner_id, name);
+  if (clash && clash.id !== scene.id) {
+    throw sameNameError(name);
+  }
+  await renameScene(ctx.sql, scene.id, name).catch((error) => {
+    throw nameClash(error, name);
+  });
+};
+
+const changeLinkAccess = async (ctx: Ctx, sceneId: string, me: UserRow, linkAccess: unknown) => {
+  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  if (!["none", "read", "comment", "write"].includes(linkAccess as string)) {
+    throw new HttpError(400, "linkAccess: none, read, comment or write");
+  }
+  await setLinkAccess(ctx.sql, scene.id, linkAccess as LinkAccess);
+  await refreshRoles(ctx, scene.id);
+};
+
+const restoreFromTrash = async (ctx: Ctx, sceneId: string, me: UserRow) => {
+  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  if (!scene.trashed_at) {
+    return; // not in the trash: nothing to do (a retried restore)
+  }
+  const clash = await ownSceneByName(ctx.sql, scene.owner_id, scene.name);
+  if (clash && clash.id !== scene.id) {
+    throw sameNameError(scene.name);
+  }
+  await restoreScene(ctx.sql, scene.id).catch((error) => {
+    throw nameClash(error, scene.name);
+  });
+};
+
+/** PATCH /api/scenes/<id> {name} | {linkAccess} | {trashed: false} */
+const changeScene = async ({ ctx, id, req, res, sceneId }: Call) => {
+  const me = await requireUser(ctx, id);
+  const body = await readJson<{ name?: unknown; linkAccess?: unknown; trashed?: unknown }>(req);
+  if (body.name !== undefined) {
+    await renameTo(ctx, sceneId, me, body.name);
+  }
+  if (body.linkAccess !== undefined) {
+    await changeLinkAccess(ctx, sceneId, me, body.linkAccess);
+  }
+  if (body.trashed === false) {
+    await restoreFromTrash(ctx, sceneId, me);
+  }
+  const after = await sceneById(ctx.sql, sceneId);
+  json(res, 200, { id: sceneId, name: after?.name, version: versionOf(after?.seq ?? 0), linkAccess: after?.link_access });
+};
+
+/** DELETE /api/scenes/<id> (?forever=1) */
+const removeScene = async ({ ctx, id, res, url, sceneId }: Call) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  if (url.searchParams.get("forever") === "1") {
+    ctx.rooms.drop(scene.id, "This scene was deleted");
+    await deleteScene(ctx.sql, scene.id); // its images: collected a day later (./filesGc.ts)
+  } else {
+    await trashScene(ctx.sql, scene.id);
+    ctx.rooms.drop(scene.id, "This scene was moved to the trash");
+  }
+  json(res, 200, { ok: true });
+};
+
+/** GET /api/scenes/<id>/history */
+const sceneHistory = async (call: Call) => {
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const rows = await historyOf(call.ctx.sql, scene.id);
+  json(call.res, 200, { versions: rows.map((row) => ({ version: versionOf(row.seq), at: row.at.toISOString(), author: row.by_name ?? row.by_email, agent: row.kind === "agent" })) });
+};
+
+/** GET /api/scenes/<id>/agent-version */
+const agentVersion = async (call: Call) => {
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const [row] = await call.ctx.sql<{ seq: number; at: Date }[]>`select seq, at from ops where scene_id = ${scene.id} and kind = 'agent' order by seq desc limit 1`;
+  json(call.res, 200, { version: row ? { version: versionOf(row.seq), at: row.at.toISOString() } : null });
+};
+
+/** GET /api/scenes/<id>/changes?since=<seq> */
+const sceneChanges = async (call: Call) => {
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const since = parseVersion(call.url.searchParams.get("since")) ?? 0;
+  const ops = await opsSince(call.ctx.sql, scene.id, since);
+  json(call.res, 200, {
+    version: versionOf(scene.seq),
+    ops: ops.map((op) => ({ version: versionOf(op.seq), kind: op.kind, by: op.by_name ?? op.by_email, at: op.at.toISOString(), elements: op.changed?.elements ?? {}, doc: op.changed?.doc ?? [] })),
+  });
+};
+
+/** GET /api/scenes/<id>/files/<fileId> */
+const readImage = async (call: Call, fileId: string) => {
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "read");
+  const file = await fileOf(call.ctx.sql, scene.id, fileId);
+  const bytes = file && (await call.ctx.blobs.get(fileKey(file.sha256)));
+  if (!file || !bytes) {
+    throw new HttpError(404, "No such image");
+  }
+  call.res.writeHead(200, {
+    "Content-Type": file.mime,
+    "Content-Length": String(bytes.length),
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  call.res.end(Buffer.from(bytes));
+};
+
+/** PUT /api/scenes/<id>/files/<fileId> (the bytes, their type as Content-Type) */
+const storeImageRoute = async ({ ctx, id, req, res, sceneId }: Call, fileId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneFor(ctx, sceneId, me, "write");
+  const mime = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  const bytes = new Uint8Array(await readBody(req, MAX_IMAGE_BYTES));
+  if (!IMAGE_TYPES.has(mime) || !sniffMatches(mime, bytes)) {
+    throw new HttpError(415, "Not an image Kurviq keeps (PNG, JPEG, WebP, GIF, SVG)");
+  }
+  if (!(await fileOf(ctx.sql, scene.id, fileId))) {
+    await checkImageQuota(ctx, scene, bytes.length);
+    await storeImage(ctx, scene.id, fileId, mime, bytes, me.id);
+  }
+  json(res, 200, { ok: true });
+};
+
+const imageRoute = (call: Call) => {
+  const fileId = call.fileId ?? "";
+  if (!FILE_ID_RE.test(fileId)) {
+    throw new HttpError(400, "Not a file id");
+  }
+  if (call.method === "GET") {
+    return readImage(call, fileId);
+  }
+  if (call.method === "PUT") {
+    return storeImageRoute(call, fileId);
+  }
+  return null;
+};
+
+/** the handler of a route: by the part after the scene id ("" = the scene itself, "list" = no scene id) and the method */
+const HANDLERS: Record<string, Partial<Record<string, (call: Call) => Promise<void>>>> = {
+  list: { GET: listScenes, POST: createSceneRoute },
+  "": { GET: readScene, PUT: saveScene, PATCH: changeScene, DELETE: removeScene },
+  history: { GET: sceneHistory },
+  "agent-version": { GET: agentVersion },
+  changes: { GET: sceneChanges },
+};
 
 export const handleApi = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
   if (url.pathname === "/api/scenes/me") {
-    if (!id.user) {
-      json(res, 200, { signedIn: false, enabled: false });
-      return true;
-    }
-    const me = await userOf(ctx.sql, id.user);
-    json(res, 200, { signedIn: true, enabled: true, user: { id: me.id, email: me.email, name: me.name } });
+    await sendMe(ctx, id, res);
     return true;
   }
   const match = ROUTE.exec(url.pathname);
@@ -197,188 +436,20 @@ export const handleApi = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage
     return false;
   }
   const [, sceneId, part, fileId] = match;
-  const method = req.method ?? "GET";
-
-  if (!sceneId) {
-    const me = await requireUser(ctx, id);
-    if (method === "GET") {
-      const rows = url.searchParams.get("trash") === "1" ? (await trashedScenesOf(ctx.sql, me.id)).map((row) => ({ ...row, role: "owner" as Role, owner_email: me.email, owner_name: me.name })) : await scenesOf(ctx.sql, me.id);
-      json(res, 200, { scenes: rows.map((row) => listed(row, me)) });
-      return true;
-    }
-    if (method === "POST") {
-      const body = await readJson<{ name?: unknown; json?: unknown }>(req, MAX_SCENE_BYTES);
-      if (!isSceneName(body.name)) {
-        throw new HttpError(400, "Not a valid scene name");
-      }
-      if (await ownSceneByName(ctx.sql, me.id, body.name)) {
-        throw new HttpError(409, `A scene named "${body.name}" already exists`, { exists: true });
-      }
-      if ((await usageOf(ctx.sql, me.id)).scenes >= QUOTA.scenes) {
-        throw new HttpError(413, `An account can have at most ${QUOTA.scenes} scenes`);
-      }
-      let scene: SceneRow;
-      try {
-        scene = await createScene(ctx.sql, me.id, body.name);
-      } catch (error) {
-        throw nameClash(error, body.name);
-      }
-      let seq = 0;
-      if (typeof body.json === "string") {
-        try {
-          seq = (await saveWhole(ctx, scene, me, "owner", body.json, `create-${scene.id}`, undefined)).seq;
-        } catch (error) {
-          // not made after all: no empty scene stays behind under the name
-          ctx.rooms.drop(scene.id);
-          await deleteScene(ctx.sql, scene.id);
-          throw error;
-        }
-      }
-      json(res, 201, { id: scene.id, name: scene.name, version: versionOf(seq) });
+  const call: Call = { ctx, id, req, res, url, method: req.method ?? "GET", sceneId: sceneId ?? "", fileId };
+  if (sceneId && part === "files" && fileId) {
+    const served = imageRoute(call);
+    if (served) {
+      await served;
       return true;
     }
     throw new HttpError(405, "Not allowed");
   }
-
-  const viewer = id.user ? await userOf(ctx.sql, id.user) : null;
-
-  if (!part) {
-    if (method === "GET") {
-      const at = parseVersion(url.searchParams.get("version"));
-      // older versions (content removed since) only for those who may change the scene
-      const { scene } = await sceneFor(ctx, sceneId, viewer, at === null ? "read" : "write");
-      const state = at === null ? await ctx.rooms.get(scene.id).current() : await stateAt(ctx.sql, scene.id, at);
-      if (!state || (at !== null && at > scene.seq)) {
-        throw new HttpError(404, "This version is not kept any more");
-      }
-      const text = sceneJsonOf(state, scene.name, await inlineFiles(ctx, scene.id));
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Kurviq-Version": versionOf(state.seq), "X-Kurviq-Name": encodeURIComponent(scene.name) });
-      res.end(text);
-      return true;
-    }
-    if (method === "PUT") {
-      const me = await requireUser(ctx, id);
-      const { scene, role } = await sceneFor(ctx, sceneId, me, "comment");
-      const body = await readJson<{ json?: unknown; base?: unknown; batch?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
-      if (typeof body.json !== "string" || typeof body.batch !== "string") {
-        throw new HttpError(400, "json and batch are needed");
-      }
-      const kind = body.kind === "agent" ? "agent" : "user";
-      const base = typeof body.base === "string" ? body.base : undefined;
-      const result = await saveWhole(ctx, scene, me, role, body.json, body.batch, base, kind);
-      json(res, 200, { version: versionOf(result.seq), changed: !!result.accepted && (result.accepted.elements.length > 0 || Object.keys(result.accepted.doc).length > 0) });
-      return true;
-    }
-    if (method === "PATCH") {
-      const me = await requireUser(ctx, id);
-      const body = await readJson<{ name?: unknown; linkAccess?: unknown; trashed?: unknown }>(req);
-      if (body.name !== undefined) {
-        const { scene } = await sceneFor(ctx, sceneId, me, "write");
-        if (!isSceneName(body.name)) {
-          throw new HttpError(400, "Not a valid scene name");
-        }
-        const clash = await ownSceneByName(ctx.sql, scene.owner_id, body.name);
-        if (clash && clash.id !== scene.id) {
-          throw new HttpError(409, `A scene named "${body.name}" already exists`, { exists: true });
-        }
-        await renameScene(ctx.sql, scene.id, body.name).catch((error) => {
-          throw nameClash(error, body.name as string);
-        });
-      }
-      if (body.linkAccess !== undefined) {
-        const { scene } = await sceneFor(ctx, sceneId, me, "owner");
-        if (!["none", "read", "comment", "write"].includes(body.linkAccess as string)) {
-          throw new HttpError(400, "linkAccess: none, read, comment or write");
-        }
-        await setLinkAccess(ctx.sql, scene.id, body.linkAccess as LinkAccess);
-        await refreshRoles(ctx, scene.id);
-      }
-      if (body.trashed === false) {
-        const { scene } = await sceneFor(ctx, sceneId, me, "owner");
-        if (scene.trashed_at) {
-          const clash = await ownSceneByName(ctx.sql, scene.owner_id, scene.name);
-          if (clash && clash.id !== scene.id) {
-            throw new HttpError(409, `A scene named "${scene.name}" already exists`, { exists: true });
-          }
-          await restoreScene(ctx.sql, scene.id).catch((error) => {
-            throw nameClash(error, scene.name);
-          });
-        }
-      }
-      const after = await sceneById(ctx.sql, sceneId);
-      json(res, 200, { id: sceneId, name: after?.name, version: versionOf(after?.seq ?? 0), linkAccess: after?.link_access });
-      return true;
-    }
-    if (method === "DELETE") {
-      const me = await requireUser(ctx, id);
-      const { scene } = await sceneFor(ctx, sceneId, me, "owner");
-      if (url.searchParams.get("forever") === "1") {
-        ctx.rooms.drop(scene.id, "This scene was deleted");
-        await deleteScene(ctx.sql, scene.id); // its images: collected a day later (./filesGc.ts)
-      } else {
-        await trashScene(ctx.sql, scene.id);
-        ctx.rooms.drop(scene.id, "This scene was moved to the trash");
-      }
-      json(res, 200, { ok: true });
-      return true;
-    }
+  const routeKey = sceneId ? (part ?? "") : "list";
+  const handler = HANDLERS[routeKey]?.[call.method];
+  if (!handler || (!sceneId && part)) {
     throw new HttpError(405, "Not allowed");
   }
-
-  if (part === "history" && method === "GET") {
-    const { scene } = await sceneFor(ctx, sceneId, viewer, "write");
-    const rows = await historyOf(ctx.sql, scene.id);
-    json(res, 200, { versions: rows.map((row) => ({ version: versionOf(row.seq), at: row.at.toISOString(), author: row.by_name ?? row.by_email, agent: row.kind === "agent" })) });
-    return true;
-  }
-
-  if (part === "changes" && method === "GET") {
-    const { scene } = await sceneFor(ctx, sceneId, viewer, "write");
-    const since = parseVersion(url.searchParams.get("since")) ?? 0;
-    const ops = await opsSince(ctx.sql, scene.id, since);
-    json(res, 200, {
-      version: versionOf(scene.seq),
-      ops: ops.map((op) => ({ version: versionOf(op.seq), kind: op.kind, by: op.by_name ?? op.by_email, at: op.at.toISOString(), elements: op.changed?.elements ?? {}, doc: op.changed?.doc ?? [] })),
-    });
-    return true;
-  }
-
-  if (part === "files" && fileId) {
-    if (!FILE_ID_RE.test(fileId)) {
-      throw new HttpError(400, "Not a file id");
-    }
-    if (method === "GET") {
-      const { scene } = await sceneFor(ctx, sceneId, viewer, "read");
-      const file = await fileOf(ctx.sql, scene.id, fileId);
-      const bytes = file && (await ctx.blobs.get(fileKey(file.sha256)));
-      if (!file || !bytes) {
-        throw new HttpError(404, "No such image");
-      }
-      res.writeHead(200, {
-        "Content-Type": file.mime,
-        "Content-Length": String(bytes.length),
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      });
-      res.end(Buffer.from(bytes));
-      return true;
-    }
-    if (method === "PUT") {
-      const me = await requireUser(ctx, id);
-      const { scene } = await sceneFor(ctx, sceneId, me, "write");
-      const mime = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-      const bytes = new Uint8Array(await readBody(req, MAX_IMAGE_BYTES));
-      if (!IMAGE_TYPES.has(mime) || !sniffMatches(mime, bytes)) {
-        throw new HttpError(415, "Not an image Kurviq keeps (PNG, JPEG, WebP, GIF, SVG)");
-      }
-      if (!(await fileOf(ctx.sql, scene.id, fileId))) {
-        await checkImageQuota(ctx, scene, bytes.length);
-        await storeImage(ctx, scene.id, fileId, mime, bytes, me.id);
-      }
-      json(res, 200, { ok: true });
-      return true;
-    }
-  }
-  throw new HttpError(405, "Not allowed");
+  await handler(call);
+  return true;
 };

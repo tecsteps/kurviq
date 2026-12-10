@@ -13,6 +13,9 @@ export class HttpError extends Error {
   }
 }
 
+/** a value for a log line: control characters (line breaks: forged log lines) replaced, at most `max` characters */
+export const logSafe = (value: unknown, max = 2_000) => String(value).replaceAll(/\p{Cc}/gu, " ").slice(0, max);
+
 export const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
   const text = JSON.stringify(body);
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers });

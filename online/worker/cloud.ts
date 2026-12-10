@@ -69,26 +69,32 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
 /** headers that never travel to the server (the session cookie, the user's own claims) */
 const DROPPED = ["cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret"];
 
+/** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md) */
+const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
+  const health = await forward(new Request(request.url, { method: "GET" }), env, url, null, false);
+  const body = (await health.json().catch(() => ({}))) as { ok?: boolean };
+  const ok = health.status === 200 && body.ok === true;
+  return answer(ok ? 200 : 503, { ok });
+};
+
+/** a socket or a change: only from Kurviq's own pages (browsers always send Origin for those) */
+const foreignChange = (request: Request, url: URL, webSocket: boolean) => (webSocket || !["GET", "HEAD"].includes(request.method)) && request.headers.get("Origin") !== url.origin;
+
 export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Promise<Response | null> => {
   if (url.pathname === HEALTH_PATH && env.CLOUD_ORIGIN) {
-    // public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md)
-    const health = await forward(new Request(request.url, { method: "GET" }), env, url, null, false);
-    const body = (await health.json().catch(() => ({}))) as { ok?: boolean };
-    return answer(health.status === 200 && body.ok === true ? 200 : 503, { ok: health.status === 200 && body.ok === true });
+    return publicHealth(request, env, url);
   }
   if (!CLOUD_PATH.test(url.pathname)) {
     return null;
   }
   const webSocket = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
-  // only Kurviq's own pages change things or open sockets (browsers always send Origin for those)
-  if ((webSocket || !["GET", "HEAD"].includes(request.method)) && request.headers.get("Origin") !== url.origin) {
+  if (foreignChange(request, url, webSocket)) {
     return answer(403, { error: "Only kurviq.com may do this" });
   }
-  const checked = await userOf(request, env);
-  if (checked === "unknown") {
+  const user = await userOf(request, env);
+  if (user === "unknown") {
     return answer(503, { error: "Kurviq can't check your sign-in right now. Try again in a moment.", offline: true });
   }
-  const user = checked;
   const enabled = cloudFor(env, user?.email ?? null) && !!env.CLOUD_ORIGIN && !!env.EDGE_SECRET;
   if (url.pathname === "/api/scenes/me" && !enabled) {
     return answer(200, { signedIn: !!user, enabled: false, ...(user ? { user: { email: user.email } } : {}) });

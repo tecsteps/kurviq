@@ -31,15 +31,16 @@ jobs:
     services:
       db:
         image: postgres:17-alpine
+        # a throwaway database for this job only: no password (trust), reachable only from the runner
         env:
           POSTGRES_USER: kurviq
-          POSTGRES_PASSWORD: kurviq
           POSTGRES_DB: kurviq
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U kurviq" --health-interval 2s --health-retries 30
     env:
-      DATABASE_URL: postgres://kurviq:kurviq@localhost:5432/kurviq
-      EDGE_SECRET: ci-edge-secret
+      DATABASE_URL: postgres://kurviq@localhost:5432/kurviq
+      EDGE_SECRET: ci-edge-secret-${{ github.run_id }}
     steps:
       # no token stays in the checkout: this job runs the server's dependencies
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,8 +61,9 @@ jobs:
 
       - name: Migrations, then the smoke test against a running server
         run: |
-          KURVIQ_APP_DB_PASSWORD=app node online/server/dist/server.mjs --migrate
-          DATABASE_URL=postgres://kurviq_app:app@localhost:5432/kurviq PORT=18080 node online/server/dist/server.mjs &
+          export KURVIQ_APP_DB_PASSWORD="app-${{ github.run_id }}"
+          node online/server/dist/server.mjs --migrate
+          DATABASE_URL="postgres://kurviq_app@localhost:5432/kurviq" PGPASSWORD="$KURVIQ_APP_DB_PASSWORD" PORT=18080 node online/server/dist/server.mjs &
           for i in $(seq 1 30); do curl -fs localhost:18080/api/health >/dev/null && break; sleep 1; done
           SERVER=http://localhost:18080 node online/server/test/smoke.mjs
 

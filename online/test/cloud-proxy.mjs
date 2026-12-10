@@ -8,13 +8,17 @@
 //   cd online && KURVIQ_FAKE_GOOGLE=1 KURVIQ_DEV_PORT=8790 node dev-vars.mjs && node build-worker.mjs \
 //     && npx wrangler dev --port 8790 --var CLOUD_SCENES:on --var CLOUD_ORIGIN:http://localhost:18080 --var EDGE_SECRET:test-secret-123
 //   BASE=http://localhost:8790 node online/test/cloud-proxy.mjs
-import WebSocket from "../server/node_modules/ws/wrapper.mjs";
+import { createRequire } from "node:module";
+
+// ws is a dependency of the server (online/server), not of the Worker's tooling
+const WebSocket = createRequire(new URL("../server/package.json", import.meta.url))("ws");
 
 const B = process.env.BASE ?? "http://localhost:8790";
 const RUN = Date.now() % 100000;
 let failures = 0;
 const ok = (cond, what, extra) => {
-  console.log(`${cond ? "PASS" : "FAIL"} ${what}${cond || extra === undefined ? "" : ` -> ${JSON.stringify(extra).slice(0, 400)}`}`);
+  const detail = cond || extra === undefined ? "" : ` -> ${JSON.stringify(extra).slice(0, 400)}`;
+  console.log(`${cond ? "PASS" : "FAIL"} ${what}${detail}`);
   if (!cond) failures++;
 };
 
@@ -48,7 +52,8 @@ const login = async (email) => {
 };
 
 const call = async (user, method, path, body, origin = B) => {
-  const res = await fetch(`${B}${path}`, { method, headers: { ...(user ? { Cookie: user.cookie() } : {}), Origin: origin, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const init = { method, headers: { ...(user ? { Cookie: user.cookie() } : {}), Origin: origin, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined };
+  const res = await fetch(`${B}${path}`, init); // NOSONAR S7044 S8476: test client of the local dev server, paths are the test's own
   const text = await res.text();
   let json = null;
   try {

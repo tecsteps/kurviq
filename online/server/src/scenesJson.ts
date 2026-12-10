@@ -29,7 +29,7 @@ export const sceneJsonOf = (state: SceneState, name: string, files: Record<strin
     version: 2,
     source: "https://kurviq.com",
     elements,
-    appState: { gridSize: 20, gridStep: 5, gridModeEnabled: false, viewBackgroundColor: "#ffffff", ...(state.doc.appState ?? {}), name },
+    appState: { gridSize: 20, gridStep: 5, gridModeEnabled: false, viewBackgroundColor: "#ffffff", ...state.doc.appState, name },
     files: used,
   };
   if (state.doc.kurviqFonts?.length) {
@@ -83,7 +83,6 @@ export const imageOfDataUrl = (dataURL: string): { mime: string; bytes: Uint8Arr
 
 /** the bytes are what the type says (not a script dressed as an image) */
 export const sniffMatches = (mime: string, bytes: Uint8Array) => {
-  const head = (n: number) => [...bytes.slice(0, n)];
   const startsWith = (...sig: number[]) => sig.every((byte, i) => bytes[i] === byte);
   switch (mime) {
     case "image/png":
@@ -93,7 +92,7 @@ export const sniffMatches = (mime: string, bytes: Uint8Array) => {
     case "image/gif":
       return startsWith(0x47, 0x49, 0x46, 0x38);
     case "image/webp":
-      return startsWith(0x52, 0x49, 0x46, 0x46) && String.fromCharCode(...head(12).slice(8)) === "WEBP";
+      return startsWith(0x52, 0x49, 0x46, 0x46) && Buffer.from(bytes.subarray(8, 12)).toString("latin1") === "WEBP";
     case "image/svg+xml": {
       const text = Buffer.from(bytes.slice(0, 2_000)).toString("utf8").trimStart().toLowerCase();
       return text.startsWith("<svg") || text.startsWith("<?xml") || text.startsWith("<!--") || text.startsWith("<!doctype svg");

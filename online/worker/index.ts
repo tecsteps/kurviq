@@ -455,6 +455,9 @@ const countedRoute = async (request: Request, env: Env): Promise<Response | null
   return null;
 };
 
+/** Kurviq's server: R2 for it, signed by it (./blobs.ts), and the cloud scenes on Hetzner (./cloud.ts) */
+const serverRoute = async (request: Request, env: Env, url: URL): Promise<Response | null> => (await handleBlobs(request, env, url)) ?? handleCloud(request, env, url);
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // a development configuration (the fake Google) never serves a non-local host
@@ -472,15 +475,9 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    // R2 for Kurviq's server, signed by it (./blobs.ts)
-    const blob = await handleBlobs(request, env, url);
-    if (blob) {
-      return blob;
-    }
-    // Kurviq cloud scenes: to the server on Hetzner (./cloud.ts)
-    const cloud = await handleCloud(request, env, url);
-    if (cloud) {
-      return cloud;
+    const server = await serverRoute(request, env, url);
+    if (server) {
+      return server;
     }
 
     // relay tickets (docs/relay/CONCEPT.md), sign-in: counted in the statistics

@@ -22,7 +22,8 @@ const headers = async (method, path, user) => {
   return { "x-kurviq-user": u, "x-kurviq-ts": ts, "x-kurviq-ip": ip, "x-kurviq-sig": sig };
 };
 const api = async (method, path, user, body) => {
-  const res = await fetch(SERVER + path, { method, headers: { ...(await headers(method, path, user)), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const init = { method, headers: { ...(await headers(method, path, user)), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) };
+  const res = await fetch(SERVER + path, init); // NOSONAR S7044 S8476: test client of the local server under test, paths are the test's own
   const text = await res.text();
   return { status: res.status, version: res.headers.get("x-kurviq-version"), body: text ? JSON.parse(text) : null };
 };
@@ -66,7 +67,7 @@ assert.equal((await api("GET", `/api/scenes/${id}`, userB)).status, 404);
 // live: two sockets of A, one sends a change, both get it applied
 const open = async (user) => {
   const path = `/api/scenes/${id}/live`;
-  const ws = new WebSocket(SERVER.replace("http", "ws") + path, { headers: await headers("GET", path, user) });
+  const ws = new WebSocket(SERVER.replace("http", "ws") + path, { headers: await headers("GET", path, user) }); // NOSONAR S7044: test client of the local server under test
   const inbox = [];
   ws.on("message", (data) => inbox.push(JSON.parse(data.toString())));
   await new Promise((resolve, reject) => {
@@ -74,7 +75,18 @@ const open = async (user) => {
     ws.on("error", reject);
     ws.on("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`)));
   });
-  return { ws, inbox, wait: async (t) => { for (let i = 0; i < 100; i++) { const m = inbox.find((x) => x.t === t); if (m) { inbox.splice(inbox.indexOf(m), 1); return m; } await new Promise((r) => setTimeout(r, 30)); } throw new Error(`no ${t}`); } };
+  const wait = async (t) => {
+    for (let i = 0; i < 100; i++) {
+      const m = inbox.find((x) => x.t === t);
+      if (m) {
+        inbox.splice(inbox.indexOf(m), 1);
+        return m;
+      }
+      await new Promise((r) => setTimeout(r, 30)); // NOSONAR S9382: polling for the message, in order
+    }
+    throw new Error(`no ${t}`);
+  };
+  return { ws, inbox, wait };
 };
 const t1 = await open(userA);
 t1.ws.send(JSON.stringify({ t: "hello", v: 1 }));
@@ -106,7 +118,7 @@ assert.equal(put.body.version, "4");
 assert.equal((await t1.wait("applied")).seq, 4);
 
 // B can't join; trash ends the room
-await assert.rejects(open(userB));
+await assert.rejects(() => open(userB));
 const trashed = await api("DELETE", `/api/scenes/${id}`, userA);
 assert.equal(trashed.status, 200);
 await new Promise((r) => setTimeout(r, 200));

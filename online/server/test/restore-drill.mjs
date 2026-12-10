@@ -24,7 +24,8 @@ const list = async (prefix) => {
   const keys = [];
   let cursor = "";
   for (;;) {
-    const res = await fetch(`${base}/objects?prefix=${encodeURIComponent(prefix)}&per_page=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { headers });
+    const page = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+    const res = await fetch(`${base}/objects?prefix=${encodeURIComponent(prefix)}&per_page=1000${page}`, { headers });
     const body = await res.json();
     if (!body.success) throw new Error(`list ${prefix}: ${JSON.stringify(body.errors)}`);
     keys.push(...body.result.map((object) => object.key));
@@ -53,10 +54,10 @@ try {
   const dump = process.env.KEEP === "1" ? path.resolve("restore.dump") : path.join(dir, "backup.dump");
   writeFileSync(encrypted, Buffer.from(await res.arrayBuffer()));
   writeFileSync(identityFile, `${identity}\n`, { mode: 0o600 });
-  execFileSync("age", ["-d", "-i", identityFile, "-o", dump, encrypted]);
+  execFileSync("age", ["-d", "-i", identityFile, "-o", dump, encrypted]); // NOSONAR S4036: the drill runs in CI or by hand with the runner's own PATH (apt-installed tools)
   const env = { ...process.env, PGHOST: process.env.PGHOST ?? "localhost", PGPORT: process.env.PGPORT ?? "5432", PGUSER: process.env.PGUSER ?? "kurviq", PGPASSWORD: process.env.PGPASSWORD ?? "kurviq", PGDATABASE: process.env.PGDATABASE ?? "kurviq" };
-  execFileSync("pg_restore", ["--no-owner", "--no-privileges", "--exit-on-error", "-d", env.PGDATABASE, dump], { env, stdio: "inherit" });
-  const query = (q) => execFileSync("psql", ["-At", "-v", "ON_ERROR_STOP=1", "-c", q], { env, encoding: "utf8" }).trim();
+  execFileSync("pg_restore", ["--no-owner", "--no-privileges", "--exit-on-error", "-d", env.PGDATABASE, dump], { env, stdio: "inherit" }); // NOSONAR S4036: the runner's own PATH (apt-installed tools)
+  const query = (q) => execFileSync("psql", ["-At", "-v", "ON_ERROR_STOP=1", "-c", q], { env, encoding: "utf8" }).trim(); // NOSONAR S4036: the runner's own PATH (apt-installed tools)
   const migrations = query("select string_agg(name, ', ' order by name) from schema_migrations");
   const counts = query("select (select count(*) from users) || ' users, ' || (select count(*) from scenes) || ' scenes, ' || (select count(*) from elements) || ' elements, ' || (select count(*) from ops) || ' ops'");
   console.log(`[drill] restored: migrations ${migrations}; ${counts}`);

@@ -8,6 +8,7 @@
 
 import { spawn } from "node:child_process";
 
+import { logSafe } from "./http";
 import { blobRequest } from "./r2";
 
 import type { Sql } from "./db";
@@ -55,7 +56,7 @@ export const runBackups = (sql: Sql, settings: { origin: string; secret: string;
       await backupOnce(sql, settings);
       timer = setTimeout(tick, intervalMs);
     } catch (error) {
-      console.error(`[backup] failed, again in 10 minutes: ${(error as Error).message}`);
+      console.error(`[backup] failed, again in 10 minutes: ${logSafe((error as Error).message)}`);
       timer = setTimeout(tick, 600_000);
     }
   };

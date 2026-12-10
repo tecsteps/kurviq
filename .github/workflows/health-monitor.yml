@@ -1,0 +1,29 @@
+# The Kurviq server's monitor (docs/server/RUNBOOK.md, "Monitoring"): every
+# 5 minutes (GitHub may run it later under load) kurviq.com/api/health must
+# answer 200 {"ok":true}. A failed run is mailed by GitHub to whoever last
+# changed this schedule. Twice in a row with a short pause, so one dropped
+# request doesn't wake anyone.
+name: Health monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: kurviq.com/api/health
+        run: |
+          for attempt in 1 2; do
+            body="$(curl -sS --max-time 20 https://kurviq.com/api/health || true)"
+            case "$body" in *'"ok":true'*) echo "ok"; exit 0 ;; esac
+            echo "attempt $attempt: $body"
+            sleep 30
+          done
+          echo "::error::Kurviq's server is not healthy (see docs/server/RUNBOOK.md)"
+          exit 1

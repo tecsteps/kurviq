@@ -58,9 +58,9 @@ const COLORS = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599"
 export const colorOf = (key: string) => {
   let hash = 0;
   for (const char of key) {
-    hash = (hash * 31 + char.charCodeAt(0)) | 0;
+    hash = (Math.imul(hash, 31) + (char.codePointAt(0) ?? 0)) >>> 0; // 32-bit unsigned
   }
-  return COLORS[Math.abs(hash) % COLORS.length];
+  return COLORS[hash % COLORS.length];
 };
 
 export const MAX_MEMBER_SOCKETS = 50;
@@ -75,7 +75,7 @@ export class Room {
   private chain: Promise<unknown> = Promise.resolve();
   readonly conns = new Map<string, Conn>();
   /** cursors, selections and previews waiting for the next tick, by sender */
-  private pending = new Map<string, Record<string, unknown>>();
+  private readonly pending = new Map<string, Record<string, unknown>>();
   private tick: ReturnType<typeof setTimeout> | null = null;
   lastActive = Date.now();
 
@@ -309,6 +309,41 @@ export const COMMENT_CLOCK_MS = 10 * 60_000;
 /** new comments one change may bring (from a commenter) */
 export const MAX_NEW_COMMENTS = 20;
 
+/** one comment a commenter's change adds or changes: refused unless theirs to do; true when it is new */
+const checkCommenterComment = (old: any, comment: any, key: string, now: number) => {
+  const refusal = commenterRefusal(old, comment, key);
+  if (refusal) {
+    throw new BatchRefused(`Comment ${comment.id}: ${refusal}`);
+  }
+  if (old && JSON.stringify(old.done ?? null) !== JSON.stringify(comment.done ?? null) && old.by.key !== key) {
+    throw new BatchRefused(`Comment ${comment.id}: only its author or an editor resolves or reopens a thread`);
+  }
+  if (!old && Math.abs(comment.at - now) > COMMENT_CLOCK_MS) {
+    throw new BatchRefused(`Comment ${comment.id}: its date is too far from now`);
+  }
+  return !old;
+};
+
+/** a commenter's change to the comments: none removed, each change theirs, few new ones */
+const checkCommentsOnly = (state: SceneState, accepted: Accepted, key: string, now: number) => {
+  const before = new Map(commentsOf(state.doc.kurviqComments).map((comment: any) => [comment.id, comment]));
+  const after = commentsOf(accepted.doc.kurviqComments) as any[];
+  const afterIds = new Set(after.map((comment) => comment.id));
+  if ([...before.keys()].some((id) => !afterIds.has(id))) {
+    throw new BatchRefused("A change from a commenter can't remove comments");
+  }
+  let added = 0;
+  for (const comment of after) {
+    const old = before.get(comment.id);
+    if (!old || JSON.stringify(old) !== JSON.stringify(comment)) {
+      added += checkCommenterComment(old, comment, key, now) ? 1 : 0;
+    }
+  }
+  if (added > MAX_NEW_COMMENTS) {
+    throw new BatchRefused(`At most ${MAX_NEW_COMMENTS} new comments at once`);
+  }
+};
+
 /**
  * What a role may write: Write everything; Comment only comments (their own,
  * and resolving threads they started; never removing others'); Read-only
@@ -328,34 +363,5 @@ const checkRole = async (state: SceneState, accepted: Accepted, role: Role | nul
   if (accepted.elements.length || docKeys.some((key) => key !== "kurviqComments")) {
     throw new BatchRefused("You can only comment on this scene");
   }
-  const key = await authorKey(email);
-  const before = new Map(commentsOf(state.doc.kurviqComments).map((comment: any) => [comment.id, comment]));
-  const after = commentsOf(accepted.doc.kurviqComments) as any[];
-  const afterIds = new Set(after.map((comment) => comment.id));
-  if ([...before.keys()].some((id) => !afterIds.has(id))) {
-    throw new BatchRefused("A change from a commenter can't remove comments");
-  }
-  let added = 0;
-  for (const comment of after) {
-    const old = before.get(comment.id);
-    if (old && JSON.stringify(old) === JSON.stringify(comment)) {
-      continue;
-    }
-    const refusal = commenterRefusal(old, comment, key);
-    if (refusal) {
-      throw new BatchRefused(`Comment ${comment.id}: ${refusal}`);
-    }
-    if (old && JSON.stringify(old.done ?? null) !== JSON.stringify(comment.done ?? null) && old.by.key !== key) {
-      throw new BatchRefused(`Comment ${comment.id}: only its author or an editor resolves or reopens a thread`);
-    }
-    if (!old) {
-      added += 1;
-      if (Math.abs(comment.at - now) > COMMENT_CLOCK_MS) {
-        throw new BatchRefused(`Comment ${comment.id}: its date is too far from now`);
-      }
-    }
-  }
-  if (added > MAX_NEW_COMMENTS) {
-    throw new BatchRefused(`At most ${MAX_NEW_COMMENTS} new comments at once`);
-  }
+  checkCommentsOnly(state, accepted, await authorKey(email), now);
 };

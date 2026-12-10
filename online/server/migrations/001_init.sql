@@ -92,7 +92,7 @@ create table ops (
   seq bigint not null,
   batch_id text not null,
   by uuid,
-  kind text not null check (kind in ('user', 'agent', 'import', 'restore')),
+  kind text not null check (kind in ('user', 'agent', 'import', 'restore')), -- NOSONAR S1192: allowed values of a CHECK constraint; plain DDL has no constants
   changed jsonb not null,
   at timestamptz not null default now(),
   primary key (scene_id, seq)
@@ -170,7 +170,7 @@ create function mark_unused_files() returns trigger language plpgsql as $$
 begin
   update file_blobs b set unused_since = now()
    where b.sha256 = old.sha256 and b.unused_since is null
-     and not exists (select 1 from scene_files f where f.sha256 = old.sha256);
+     and (select count(*) from scene_files f where f.sha256 = old.sha256) = 0;
   return null;
 end $$;
 create trigger scene_files_unused after delete on scene_files for each row execute function mark_unused_files();

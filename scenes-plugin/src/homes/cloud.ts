@@ -27,8 +27,47 @@ const homeError = (message: string, status: number, extra: Partial<HomeError> = 
 /** a batch id: lets the server see a save sent twice */
 const batchId = () => `s-${crypto.randomUUID()}`;
 
+/** the image ids a scene file carries */
+const fileIdsOf = (json: string): string[] => {
+  try {
+    const files = (JSON.parse(json) as { files?: Record<string, unknown> }).files;
+    return files && typeof files === "object" ? Object.keys(files) : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * A scene file without the images the server has already (it keeps each
+ * image once, by id): a save sends only new images, not every image again.
+ */
+export const withoutKnownFiles = (json: string, known: Set<string> | undefined) => {
+  if (!known?.size) {
+    return json;
+  }
+  try {
+    const data = JSON.parse(json) as { files?: Record<string, unknown> };
+    if (!data.files || typeof data.files !== "object") {
+      return json;
+    }
+    const files = Object.fromEntries(Object.entries(data.files).filter(([id]) => !known.has(id)));
+    return JSON.stringify({ ...data, files });
+  } catch {
+    return json;
+  }
+};
+
 export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
   const ids = new Map<string, string>();
+  /** per scene id: the images the server is known to have */
+  const knownFiles = new Map<string, Set<string>>();
+  const noteFiles = (id: string, json: string) => {
+    const known = knownFiles.get(id) ?? new Set<string>();
+    for (const fileId of fileIdsOf(json)) {
+      known.add(fileId);
+    }
+    knownFiles.set(id, known);
+  };
   const scenes = new Map<string, CloudScene>();
   const status: HomeStatus = { online: null, lastFetchAt: null, lastError: null, readOnly: null };
 
@@ -97,14 +136,18 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
 
   const load = async (name: string, version?: string): Promise<HomeContent> => {
     const id = await needId(name);
-    const res = await call(`${API}/${id}${version ? `?version=${encodeURIComponent(version)}` : ""}`);
-    return { json: await res.text(), version: res.headers.get("X-Kurviq-Version") ?? "0" };
+    const query = version ? `?version=${encodeURIComponent(version)}` : "";
+    const res = await call(`${API}/${id}${query}`);
+    const text = await res.text();
+    noteFiles(id, text);
+    return { json: text, version: res.headers.get("X-Kurviq-Version") ?? "0" };
   };
 
-  const create = async (name: string, content: string) => {
+  const create = async (name: string, content: string, source?: string) => {
     try {
-      const made = await json<{ id: string; version: string }>(API, { method: "POST", body: JSON.stringify({ name, json: content }) });
+      const made = await json<{ id: string; version: string }>(API, { method: "POST", body: JSON.stringify({ name, json: content, ...(source?.startsWith("agent") ? { kind: "agent" } : {}) }) });
       ids.set(name, made.id);
+      noteFiles(made.id, content);
       return { version: made.version, changed: true };
     } catch (error) {
       if ((error as HomeError).status === 409) {
@@ -117,7 +160,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
     }
   };
 
-  const home: SceneHome & { sceneOf(name: string): CloudScene | null; idOf(name: string): Promise<string | null>; forget(name: string): void } = {
+  const home: SceneHome & {
+    sceneOf(name: string): CloudScene | null;
+    idOf(name: string): Promise<string | null>;
+    forget(name: string): void;
+    agentVersion(name: string): Promise<{ version: string; at: string } | null>;
+  } = {
     kind: "cloud",
     label: "Kurviq cloud",
     capabilities: {
@@ -136,7 +184,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
         name: scene.name,
         version: scene.version,
         updatedAt: scene.updatedAt,
-        id: scene.id,
+        // no `id`: the app reads a listed id as a Google Drive file id (sharing, the pen); the home keeps its ids itself
         ...(scene.linkAccess === "none" ? {} : { public: true }),
       }));
       return { scenes: listed, status: { ...status } };
@@ -144,18 +192,24 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
 
     load,
 
-    save: async (name, content, base) => {
+    save: async (name, content, base, source) => {
       const id = await idOf(name);
       if (!id) {
-        return create(name, content);
+        return create(name, content, source);
       }
       if (base === "none") {
         throw homeError(`A scene named "${name}" already exists`, 409, { remoteVersion: scenes.get(name)?.version ?? null, exists: true });
       }
       const saved = await json<{ version: string; changed: boolean }>(`${API}/${id}`, {
         method: "PUT",
-        body: JSON.stringify({ json: content, batch: batchId(), ...(base === undefined ? {} : { base }) }),
+        body: JSON.stringify({
+          json: withoutKnownFiles(content, knownFiles.get(id)),
+          batch: batchId(),
+          ...(base === undefined ? {} : { base }),
+          ...(source?.startsWith("agent") ? { kind: "agent" } : {}),
+        }),
       });
+      noteFiles(id, content);
       const scene = scenes.get(name);
       if (scene) {
         scene.version = saved.version;
@@ -200,6 +254,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args)) => {
     },
 
     loadVersion: (name, entry) => load(name, entry.id),
+
+    /** the version an agent saved last (null: none yet) */
+    agentVersion: async (name: string) => {
+      const id = await needId(name);
+      return (await json<{ version: { version: string; at: string } | null }>(`${API}/${id}/agent-version`)).version;
+    },
 
     sceneOf: (name) => scenes.get(name) ?? null,
     idOf,

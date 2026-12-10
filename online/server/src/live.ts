@@ -9,7 +9,8 @@
 
 import { randomUUID } from "node:crypto";
 
-import { colorOf, OLDEST_PROTOCOL, PROTOCOL } from "./room/room";
+import { logSafe } from "./http";
+import { colorOf, OLDEST_PROTOCOL } from "./room/room";
 import { BatchRefused } from "./room/core";
 
 import type { WebSocket } from "ws";
@@ -73,67 +74,51 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
   const bucket = new TokenBucket(BUCKET.rate, BUCKET.burst);
   let joined = false;
 
+  const hello = async (message: any) => {
+    if (joined) {
+      return;
+    }
+    if (typeof message.v !== "number" || message.v < OLDEST_PROTOCOL) {
+      conn.send({ t: "reload", reason: "Kurviq was updated" });
+      ws.close(4426, "Kurviq was updated: reload");
+      return;
+    }
+    joined = true;
+    await room.join(conn, sinceOf(message.seq)).catch(() => ws.close(1011, "Could not open the scene"));
+  };
+
+  const update = async (message: any) => {
+    const batch = message.batch;
+    try {
+      await room.submit(batch, { by: user?.id ?? null, role: conn.person.role, email: conn.email, kind: message.agent === true ? "agent" : "user", origin: connId });
+      // the sender learns of its batch through "applied" (or, sent twice, here)
+      conn.send({ t: "ack", batch: batch?.id });
+    } catch (error) {
+      const refused = error instanceof BatchRefused;
+      conn.send({ t: "refused", batch: batch?.id ?? null, reason: refused ? error.reason : "The server could not store this change", retry: !refused });
+      if (!refused) {
+        console.error(`[live] ${room.sceneId}: ${logSafe((error as Error).message)}`);
+      }
+    }
+  };
+
   ws.on("message", async (data, isBinary) => {
     if (isBinary || !bucket.take()) {
       ws.close(4429, "Too many messages");
       return;
     }
-    let message: any;
-    try {
-      message = JSON.parse(data.toString());
-    } catch {
-      return;
-    }
-    switch (message?.t) {
-      case "ping":
-        conn.send({ t: "pong" });
-        return;
-      case "hello": {
-        if (joined) {
-          return;
-        }
-        if (typeof message.v !== "number" || message.v < OLDEST_PROTOCOL) {
-          conn.send({ t: "reload", reason: "Kurviq was updated" });
-          ws.close(4426, "Kurviq was updated: reload");
-          return;
-        }
-        joined = true;
-        const since = typeof message.seq === "number" && Number.isInteger(message.seq) && message.seq >= 0 ? message.seq : null;
-        await room.join(conn, since).catch(() => ws.close(1011, "Could not open the scene"));
-        return;
+    const message = parseMessage(data.toString());
+    if (message?.t === "ping") {
+      conn.send({ t: "pong" });
+    } else if (message?.t === "hello") {
+      await hello(message);
+    } else if (joined && message?.t === "update") {
+      await update(message);
+    } else if (joined) {
+      const presence = presenceOf(message);
+      if (presence) {
+        room.presence(connId, presence.kind, presence.value);
       }
-      case "update": {
-        if (!joined) {
-          return;
-        }
-        const batch = message.batch;
-        try {
-          await room.submit(batch, { by: user?.id ?? null, role: conn.person.role, email: conn.email, kind: message.agent === true ? "agent" : "user", origin: connId });
-          // the sender learns of its batch through "applied" (or, sent twice, here)
-          conn.send({ t: "ack", batch: batch?.id });
-        } catch (error) {
-          const reason = error instanceof BatchRefused ? error.reason : "The server could not store this change";
-          conn.send({ t: "refused", batch: batch?.id ?? null, reason, retry: !(error instanceof BatchRefused) });
-          if (!(error instanceof BatchRefused)) {
-            console.error(`[live] ${room.sceneId}: ${(error as Error).message}`);
-          }
-        }
-        return;
-      }
-      case "preview":
-        if (joined) room.presence(connId, "preview", message.elements);
-        return;
-      case "pointer":
-        if (joined) room.presence(connId, "pointer", cleanPointer(message));
-        return;
-      case "selection":
-        if (joined) room.presence(connId, "selection", Array.isArray(message.ids) ? message.ids.filter((id: unknown) => typeof id === "string").slice(0, 500) : []);
-        return;
-      case "state":
-        if (joined) room.presence(connId, "state", ["active", "idle", "away"].includes(message.s) ? message.s : "active");
-        return;
-      default:
-        return;
     }
   });
   ws.on("close", () => room.leave(connId));
@@ -151,4 +136,31 @@ const cleanPointer = (message: any) => ({
   ...(message.gone === true ? { gone: true } : {}),
 });
 
-export { PROTOCOL };
+const parseMessage = (text: string): any => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+/** the seq a tab says it has (null: none, or not a valid one) */
+const sinceOf = (seq: unknown) => (typeof seq === "number" && Number.isInteger(seq) && seq >= 0 ? seq : null);
+
+/** a presence message (cursor, selection, idle state, preview), cleaned; null: not one */
+const presenceOf = (message: any): { kind: "pointer" | "selection" | "state" | "preview"; value: unknown } | null => {
+  switch (message?.t) {
+    case "preview":
+      return { kind: "preview", value: message.elements };
+    case "pointer":
+      return { kind: "pointer", value: cleanPointer(message) };
+    case "selection":
+      return { kind: "selection", value: Array.isArray(message.ids) ? message.ids.filter((id: unknown) => typeof id === "string").slice(0, 500) : [] };
+    case "state":
+      return { kind: "state", value: ["active", "idle", "away"].includes(message.s) ? message.s : "active" };
+    default:
+      return null;
+  }
+};
+
+export { PROTOCOL } from "./room/room";

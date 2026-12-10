@@ -34,6 +34,31 @@ export const backupKeyIsNow = (key: string, now = Date.now()) => {
 
 const text = (status: number, body: string) => new Response(body, { status, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
 
+/** a signed PUT: the body must be the signed one; a backup is never replaced */
+const putBlob = async (request: Request, bucket: R2Bucket, key: string, isBackup: boolean) => {
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES) {
+    return text(413, "Too large");
+  }
+  const body = new Uint8Array(await request.arrayBuffer());
+  if (body.length > MAX_BYTES || (await sha256Of(body)) !== request.headers.get(BLOB_HEADERS.sha)) {
+    return text(400, "The body is not the signed one");
+  }
+  if (isBackup && (await bucket.head(key))) {
+    return text(409, "Exists");
+  }
+  await bucket.put(key, body, { httpMetadata: { contentType: request.headers.get("Content-Type") ?? "application/octet-stream" } });
+  return text(200, "ok");
+};
+
+const readBlob = async (bucket: R2Bucket, key: string, headOnly: boolean) => {
+  const object = headOnly ? await bucket.head(key) : await bucket.get(key);
+  if (!object) {
+    return text(404, "Not found");
+  }
+  const headers = new Headers({ "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream", "Cache-Control": "no-store" });
+  return new Response(headOnly ? null : (object as R2ObjectBody).body, { status: 200, headers });
+};
+
 export const handleBlobs = async (request: Request, env: BlobsEnv, url: URL): Promise<Response | null> => {
   const match = ROUTE.exec(url.pathname);
   if (!match) {
@@ -54,27 +79,11 @@ export const handleBlobs = async (request: Request, env: BlobsEnv, url: URL): Pr
     return text(403, "Not allowed");
   }
   if (method === "PUT") {
-    if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES) {
-      return text(413, "Too large");
-    }
-    const body = new Uint8Array(await request.arrayBuffer());
-    if (body.length > MAX_BYTES || (await sha256Of(body)) !== request.headers.get(BLOB_HEADERS.sha)) {
-      return text(400, "The body is not the signed one");
-    }
-    if (bucketName === "backups" && (await bucket.head(key))) {
-      return text(409, "Exists");
-    }
-    await bucket.put(key, body, { httpMetadata: { contentType: request.headers.get("Content-Type") ?? "application/octet-stream" } });
-    return text(200, "ok");
+    return putBlob(request, bucket, key, bucketName === "backups");
   }
   if (method === "DELETE") {
     await bucket.delete(key);
     return text(200, "ok");
   }
-  const object = method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
-  if (!object) {
-    return text(404, "Not found");
-  }
-  const headers = new Headers({ "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream", "Cache-Control": "no-store" });
-  return new Response(method === "HEAD" ? null : (object as R2ObjectBody).body, { status: 200, headers });
+  return readBlob(bucket, key, method === "HEAD");
 };
