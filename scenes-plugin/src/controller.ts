@@ -298,6 +298,25 @@ const conflictChanges = (base: any, current: any) => {
   return base ? changedFields(base, current) : ["added"];
 };
 
+/** a scene's sync status from its base, Drive's version (undefined: unknown, null: not in Drive) and local changes */
+const knownDriveStatus = (base: string | null, remote: string | null | undefined, dirty: boolean): SyncStatus => {
+  if (remote === undefined) {
+    // Drive state unknown (offline since start)
+    return unknownDriveStatus(base, dirty);
+  }
+  if (!remote) {
+    return base && dirty ? "ahead" : "local";
+  }
+  if (!base) {
+    // in Drive, never synced locally
+    return dirty ? "diverged" : "behind";
+  }
+  if (remote === base) {
+    return dirty ? "ahead" : "synced";
+  }
+  return dirty ? "diverged" : "behind";
+};
+
 class ScenesController implements LiveHost {
   private api: ExcalidrawImperativeAPI | null = null;
   private unsubscribeChange: (() => void) | null = null;
@@ -362,22 +381,7 @@ class ScenesController implements LiveHost {
       // the room keeps it in step: a listing read before its last change doesn't make it "behind"
       return dirty ? "ahead" : "synced";
     }
-    const remote = this.remoteMd5Of(name);
-    if (remote === undefined) {
-      // Drive state unknown (offline since start)
-      return unknownDriveStatus(base, dirty);
-    }
-    if (!remote) {
-      return base && dirty ? "ahead" : "local";
-    }
-    if (!base) {
-      // in Drive, never synced locally
-      return dirty ? "diverged" : "behind";
-    }
-    if (remote === base) {
-      return dirty ? "ahead" : "synced";
-    }
-    return dirty ? "diverged" : "behind";
+    return knownDriveStatus(base, this.remoteMd5Of(name), dirty);
   }
 
   // ---------------------------------------------------------------------------
@@ -1204,6 +1208,13 @@ class ScenesController implements LiveHost {
     holds?(name: string): boolean;
     /** what the stash of the open scene holds instead of the canvas (another tab's copy it holds), null: the canvas */
     stashing?(name: string): { elements: readonly unknown[]; doc: Record<string, unknown> } | null;
+    /**
+     * Before a scene is synced: what closed tabs kept apart while they held
+     * another tab's copy goes to the room, and a stash such a tab left is
+     * sorted out. "drop": the stash is nobody's work any more (the cloud's
+     * version replaces it).
+     */
+    settle?(name: string): Promise<"drop" | null>;
   } | null = null;
 
   private liveOwns(name: string | null) {
@@ -2195,6 +2206,9 @@ class ScenesController implements LiveHost {
 
   private async syncListedScene(item: SceneListItem) {
     const name = item.name;
+    if (name !== null && this.autoSyncFor(name) && (await this.liveHooks?.settle?.(name)) === "drop") {
+      await this.exclusive(() => this.dropStash(name));
+    }
     if (name === null || !this.autoSyncFor(name) || this.liveKeeps(name)) {
       return; // the room keeps a live scene in step
     }
@@ -2222,6 +2236,18 @@ class ScenesController implements LiveHost {
       // Drive moved on, or found by an older merge: maybe it merges now
       await this.exclusive(() => this.mergeScene(name));
     }
+  }
+
+  /** a scene's stored copy is nobody's work (see liveHooks.settle): gone, the cloud's version is pulled */
+  private async dropStash(name: string) {
+    if (name === this.meta.current) {
+      return;
+    }
+    await deleteSnapshot(name);
+    const meta = this.sceneMeta(name);
+    meta.dirty = false;
+    meta.baseMd5 = null;
+    this.persistMeta();
   }
 
   /** check Drive and (with auto-sync) push / pull / merge what's needed */

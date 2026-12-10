@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { applyBatch } from "../../online/server/src/room/core";
 import { applyBound, boundDelta } from "../../scenes-mcp/boundElements.mjs";
-import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, overlay, roomDoc, sameDocField, savedToRestore, startLive } from "../src/online/liveDoc";
+import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, overlay, sceneWithHeld, roomDoc, sameDocField, savedToRestore, startLive } from "../src/online/liveDoc";
 import { backoff, byIndex, liveChipText, collaboratorsOf, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "../src/online/livePresence";
 
 import { controllerHarness, el, flush, syncedScene } from "./controllerHarness";
@@ -45,6 +45,23 @@ describe("LiveDoc", () => {
     expect(batch.elements[0]).toMatchObject({ base: null, fields: ["id", "type", "x", "y", "strokeColor", "index"] });
     const [again] = doc.collect([edit(n, { x: 5 })]);
     expect(again.elements[0]).toMatchObject({ base: null, fields: ["x"] });
+  });
+
+  it("a batch leaving after an earlier one of the element landed: what only that one carried isn't sent again (someone may have changed it since)", () => {
+    const doc = newDoc();
+    const a = rect("a");
+    doc.start(1, [a]);
+    const moved = edit(a, { x: 40 });
+    const [first] = doc.collect([moved]);
+    const coloured = edit(moved, { strokeColor: "#f00" });
+    const [second] = doc.collect([coloured]);
+    expect(second.elements[0]).toMatchObject({ base: 1, fields: ["x", "strokeColor"] });
+    // while the first is still on its way, the second carries the move too
+    expect(doc.outgoing(second)[0].fields).toEqual(["x", "strokeColor"]);
+    // the first landed (someone may move it over that): the second leaves with its own property only
+    doc.receive(2, [{ ...moved, version: 2 }], {}, lookup([coloured]), first.id);
+    expect(doc.outgoing(second)[0].fields).toEqual(["strokeColor"]);
+    expect(second.elements[0].fields).toEqual(["x", "strokeColor"]); // the kept batch itself is unchanged
   });
 
   it("keeps its own change on top of someone else's newer one until the room answers", () => {
@@ -289,6 +306,25 @@ describe("LiveDoc", () => {
     expect(applyHeld(() => undefined, null)).toEqual({ elements: [], doc: {} });
   });
 
+  it("sceneWithHeld: kept edits on top of a scene's JSON (settings in appState, lists at the top), nothing left: unchanged", () => {
+    const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
+    const json = JSON.stringify({ type: "excalidraw", elements: [r("a", { x: 7, version: 3 })], appState: { gridSize: 20 }, kurviqComments: [] });
+    const held = { writer: "x", at: 1, elements: [{ el: r("a", { y: 5, version: 2 }), fields: ["y"] }, { el: r("n"), fields: null }], doc: { viewBackgroundColor: "#000", kurviqComments: [{ id: "c" }] } };
+    const put = sceneWithHeld(json, held);
+    const data = JSON.parse(put.json);
+    expect(put.changed).toBe(true);
+    expect(data.elements.map((el: LiveEl) => [el.id, el.x, el.y])).toEqual([["a", 7, 5], ["n", 0, 0]]);
+    expect(data.elements[0].version).toBe(4);
+    expect(data.appState).toEqual({ gridSize: 20, viewBackgroundColor: "#000" });
+    expect(data.kurviqComments).toEqual([{ id: "c" }]);
+    expect(data.type).toBe("excalidraw");
+    expect(put.left).toBeNull();
+    // a change to an element the scene doesn't have (another tab's, not sent yet): left over, under its writer
+    const waiting = sceneWithHeld(json, { writer: "x", at: 1, elements: [{ el: r("gone", { y: 1 }), fields: ["y"] }], doc: {} });
+    expect(waiting.changed).toBe(false);
+    expect(waiting.left).toEqual({ writer: "x", at: 1, elements: [{ el: r("gone", { y: 1 }), fields: ["y"] }], doc: {} });
+  });
+
   it("foreignCopyFix: another tab's copy gives way to the room's version; changes made here since stay", () => {
     const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
     // the copy: a moved (x 10), c new (someone's unsent), d: the room has it, the copy not
@@ -378,7 +414,7 @@ describe("starting a session from the controller's base", () => {
     const doc = newDoc();
     expect(await startLive(doc, { base: null, dirty: true }, now, () => Promise.reject(new Error("unused")))).toBe(false);
     expect(await startLive(doc, { base: "7", dirty: true }, now, () => Promise.reject(new Error("gone")), { wait: async () => {} })).toBe(false);
-    expect(doc.seq).toBe(null);
+    expect(doc.seq).toBeNull();
   });
 });
 
@@ -398,7 +434,7 @@ describe("bindings (boundElements) of two people at once", () => {
   });
   it("an unbinding removes only that arrow", () => {
     expect(applyBound([{ id: "a1" }, { id: "a2" }, { id: "a3" }], boundDelta([{ id: "a1" }, { id: "a2" }], [{ id: "a2" }]))).toEqual([{ id: "a2" }, { id: "a3" }]);
-    expect(applyBound([{ id: "a1" }], { add: [], remove: ["a1"] })).toBe(null);
+    expect(applyBound([{ id: "a1" }], { add: [], remove: ["a1"] })).toBeNull();
   });
   it("the tab sends what it added and removed, and keeps the room's other bindings on top of its own", () => {
     const doc = newDoc();
@@ -436,7 +472,7 @@ describe("the link hint", () => {
   it("is not offered in a Kurviq cloud space (its scenes are not in Drive)", () => {
     const mod = hint(true);
     mod.offerSharedLookup("New scene");
-    expect(mod.linkHint.value).toBe(null);
+    expect(mod.linkHint.value).toBeNull();
     mod.offerSharedLookup("New scene", "g:u1");
     expect(mod.linkHint.value).toBe("New scene");
   });

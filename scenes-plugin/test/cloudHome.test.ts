@@ -113,6 +113,18 @@ describe("cloud home", () => {
     expect(error.remoteVersion).toBe("2");
   });
 
+  it("saveOnce: the change id given (a resend is stored once by the room), save: a new one each time", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "a", "none");
+    await home.save("Plan", "b", "1");
+    await home.saveOnce("Plan", "c", "2", "held-1");
+    const batches = server.calls.filter((call) => call.method === "PUT").map((call) => (call.body as { batch?: string }).batch);
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toMatch(/^s-/);
+    expect(batches[1]).toBe("held-1");
+  });
+
   it("refuses a new scene whose name is taken, with that scene's version", async () => {
     const server = fakeServer();
     const first = cloudHomeOf(server.fetchImpl);

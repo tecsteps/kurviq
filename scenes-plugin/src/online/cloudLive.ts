@@ -50,11 +50,11 @@ import { createStore } from "../externalStore";
 import { currentSpace } from "../storage";
 
 import { connection } from "./drive";
-import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, roomDoc, savedToRestore, startLive } from "./liveDoc";
+import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "./liveDoc";
 import { FINAL_CLOSE, RateBudget, backoff, byIndex, collaboratorsOf, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
 
 import type { HomeLive } from "../homes/types";
-import type { LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
+import type { HeldEdits, LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
 import type { ChipView, IdleState, PersonState, RoomPerson, RoomPointer, RoomViewport } from "./livePresence";
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
@@ -128,7 +128,7 @@ const writeRecord = (key: string, record: CopyRecord) => {
 /** the browser's canvas as the page found it (read before this tab saves anything) */
 const initialRecord = (() => {
   const record = typeof localStorage === "undefined" ? null : readRecord(COPY_KEY);
-  return record && record.space === currentSpace && typeof record.scene === "string" ? record : null;
+  return record?.space === currentSpace && typeof record.scene === "string" ? record : null;
 })();
 
 /**
@@ -155,21 +155,34 @@ type LoadedCopy = {
   ownHeld: boolean;
 };
 
-/** holds a Web Lock while the tab is open (true), false: another tab holds it */
-const holdLock = (name: string) =>
-  new Promise<boolean>((resolve) => {
+/** takes a Web Lock if it is free: its release (held until then, or until the tab is gone), null: another tab holds it */
+const takeLock = (name: string) =>
+  new Promise<(() => void) | null>((resolve) => {
     const locks = globalThis.navigator?.locks;
+    const none = () => {};
     if (!locks) {
-      resolve(true);
+      resolve(none);
       return;
     }
     locks
       .request(name, { ifAvailable: true }, (lock) => {
-        resolve(!!lock);
-        return lock ? new Promise<void>(() => {}) : undefined; // never released: gone with the tab
+        if (!lock) {
+          resolve(null);
+          return undefined;
+        }
+        return new Promise<void>((release) => resolve(release));
       })
-      .catch(() => resolve(true));
+      .catch(() => resolve(none));
   });
+
+/** holds a Web Lock while the tab is open (true), false: another tab holds it */
+const holdLock = async (name: string) => !!(await takeLock(name));
+
+/** a lock some tab holds now (false: unknown, no Web Locks) */
+const lockHeld = async (name: string) => {
+  const { held = [] } = (await globalThis.navigator?.locks?.query?.()) ?? {};
+  return held.some((lock) => lock.name === name);
+};
 
 /**
  * This tab's id for the batches it keeps: the same after a reload of this
@@ -185,7 +198,11 @@ const claimTab = async () => {
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     id ??= crypto.randomUUID();
-    if (await holdLock(TAB_LOCK_PREFIX + id)) {
+    const release = await takeLock(TAB_LOCK_PREFIX + id);
+    // a closed tab opened again (session restore) whose copy another tab took over: what it left is that tab's, a new id
+    if (release && (await lockHeld(ADOPT_LOCK_PREFIX + id))) {
+      release();
+    } else if (release) {
       break;
     }
     id = null;
@@ -225,6 +242,59 @@ const adoptedTabs = async (): Promise<Set<string> | null> => {
   const { held = [] } = await locks.query();
   return new Set(held.map((lock) => lock.name ?? "").filter((name) => name.startsWith(ADOPT_LOCK_PREFIX)).map((name) => name.slice(ADOPT_LOCK_PREFIX.length)));
 };
+/** the browser's stored keys (idb-keyval), read once for a round of syncs (every listed scene asks) */
+let keysRead: { at: number; keys: Promise<string[]> } | null = null;
+const storedKeys = () => {
+  if (!keysRead || Date.now() - keysRead.at > 2_000) {
+    keysRead = { at: Date.now(), keys: keys().then((all) => all.filter((key): key is string => typeof key === "string")) };
+  }
+  return keysRead.keys;
+};
+
+/** whether a tab is open (its lock; without Web Locks: written to lately) */
+const aliveCheck = async () => {
+  const open = await openTabs();
+  return (tab: string, at: number) => (open ? open.has(tab) : Date.now() - at < DEAD_TAB_MS);
+};
+
+/**
+ * A closed tab's kept edits, taken by one tab at a time (a lock, released
+ * after): `take` puts them somewhere and answers what it couldn't put yet
+ * (another tab's unsent element): kept while that tab is open, else
+ * dropped. true: nothing of it is left (or it was another's to take).
+ */
+const withHeld = async <T>(key: string, owner: string, alive: (tab: string, at: number) => boolean, take: (held: T) => Promise<HeldEdits | null>) => {
+  const held = await get<{ at?: number }>(key);
+  if (!held) {
+    return true;
+  }
+  if (alive(owner, Number(held.at ?? 0))) {
+    return false;
+  }
+  const release = await takeLock(`${ADOPT_LOCK_PREFIX}held:${owner}`);
+  if (!release) {
+    return false;
+  }
+  try {
+    // read again under the lock: another tab may have taken it meanwhile
+    const still = await get<T>(key);
+    if (!still) {
+      return true;
+    }
+    const left = await take(still);
+    if (left && alive(left.writer, Date.now())) {
+      await set(key, left);
+      return false;
+    }
+    await del(key);
+    return true;
+  } catch {
+    return false; // offline, or the room moved on meanwhile: the next sync
+  } finally {
+    release(); // the next list under this tab's id is the next taker's
+  }
+};
+
 /** the closed tabs whose copy this tab took over */
 const adoptedHere = new Set<string>();
 const TOO_LARGE = "Not saved: an element is larger than 1 MB (a smaller image or less text in one element saves it)";
@@ -420,6 +490,7 @@ class CloudLive implements HomeLive {
         stashed: (name) => this.stashed(name),
         holds: (name) => this.holds(name),
         stashing: (name) => this.stashing(name),
+        settle: (name) => this.settle(name),
       };
       scenesController.subscribe(() => this.follow());
       connection.subscribe(() => this.follow());
@@ -454,7 +525,7 @@ class CloudLive implements HomeLive {
       this.ended = null;
     }
     const s = this.session;
-    if (s && s.name === name && !s.closed) {
+    if (s?.name === name && !s.closed) {
       return;
     }
     if (s) {
@@ -542,26 +613,33 @@ class CloudLive implements HomeLive {
       return base;
     });
     if (started) {
-      // sent before a reload (of this tab, or of a tab that is gone) without an answer: the hello asks the room which it has
-      const saved = await this.takeSaved(s, from.base, !mine);
-      if (copy && !mine) {
-        const loaded = copy.loaded ?? new Map(now.elements.map((el) => [el.id, el]));
-        const fix = foreignCopyFix(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], loaded, base, { now: this.docNow(), loaded: copy.loaded ? copy.doc : now.doc });
-        this.putElements(fix.elements, docAppState(fix.doc), fix.remove);
-      }
-      // what closed tabs changed while they held a copy: theirs, sent from here
-      await this.takeHeld(s.name);
-      if (saved.length) {
-        s.live.restore(saved);
-      }
-      this.persist(s);
-      if (copy) {
-        copy.decided = true;
-        copy.mine = true;
-        copy.hold = false;
-      }
+      await this.afterStart(s, { copy, mine, base: from.base, from: base, now });
     }
     return started;
+  }
+
+  /** a session started: the kept batches, another tab's copy sorted out, closed tabs' kept edits; the canvas is this tab's now */
+  private async afterStart(
+    s: Session,
+    { copy, mine, base, from, now }: { copy: LoadedCopy | null; mine: boolean; base: string | null; from: { elements: LiveEl[]; doc: LiveDocFields }; now: { elements: LiveEl[]; doc: LiveDocFields } },
+  ) {
+    const api = this.api!;
+    // sent before a reload (of this tab, or of a tab that is gone) without an answer: the hello asks the room which it has
+    const saved = await this.takeSaved(s, base, !mine);
+    if (copy && !mine) {
+      const loaded = copy.loaded ?? new Map(now.elements.map((el) => [el.id, el]));
+      const fix = foreignCopyFix(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], loaded, from, { now: this.docNow(), loaded: copy.loaded ? copy.doc : now.doc });
+      this.putElements(fix.elements, docAppState(fix.doc), fix.remove);
+    }
+    if (saved.length) {
+      s.live.restore(saved);
+    }
+    this.persist(s);
+    if (copy) {
+      copy.decided = true;
+      copy.mine = true;
+      copy.hold = false;
+    }
   }
 
   /** closed tabs' kept edits of this scene onto the canvas (one tab takes each), and deleted */
@@ -571,14 +649,12 @@ class CloudLive implements HomeLive {
         const tab = await thisTab();
         const prefix = HELD_PREFIX(name);
         const owners = (await keys()).filter((key): key is string => typeof key === "string" && key.startsWith(prefix)).map((key) => key.slice(prefix.length));
-        const open = await openTabs();
+        const alive = await aliveCheck();
         for (const owner of owners.filter((owner) => owner !== tab)) {
-          const held = await get<{ at?: number }>(prefix + owner); // NOSONAR S9382: one at a time on purpose
-          const alive = open ? open.has(owner) : Date.now() - Number(held?.at ?? 0) < DEAD_TAB_MS;
-          if (!alive && (await holdLock(`${ADOPT_LOCK_PREFIX}held:${owner}`))) { // NOSONAR S9382: one at a time on purpose
-            this.putHeld(name, held);
-            await del(prefix + owner); // NOSONAR S9382: one at a time on purpose
-          }
+          await withHeld(prefix + owner, owner, alive, async (still) => { // NOSONAR S9382: one at a time on purpose
+            this.putHeld(name, still);
+            return heldLeft(this.canvasLookup(), still);
+          });
         }
       } catch {
         // left for the next start
@@ -588,10 +664,75 @@ class CloudLive implements HomeLive {
     return run;
   }
 
+  /**
+   * Before the controller syncs a scene: closed tabs' kept edits go to the
+   * room without the scene being opened (on its latest version: a whole save
+   * against that version; the open scene's session takes them onto its
+   * canvas instead), and a stash a closed holding tab left is sorted out
+   * once its writer is closed too: "drop" if the writer's work went on in
+   * the browser's copy (the stash is an old state of it), else it is the
+   * writer's own copy again (synced as a closed tab's).
+   */
+  private async settle(name: string): Promise<"drop" | null> {
+    if (!this.isLive(name)) {
+      return null;
+    }
+    if (this.api?.getAppState().name === name) {
+      const s = this.session;
+      if (s?.name === name && s.joined && !s.closed) {
+        await this.takeHeld(name); // the session sends them
+      }
+      return null;
+    }
+    try {
+      const alive = await aliveCheck();
+      if (!(await this.sendHeld(name, alive))) {
+        return null;
+      }
+      const record = readRecord(STASH_KEY(name));
+      if (record?.heldBy === undefined || alive(record.heldBy, record.at) || alive(record.tab, record.at)) {
+        return null;
+      }
+      const copy = readRecord(COPY_KEY);
+      if (copy?.space === currentSpace && copy.scene === name && copy.tab === record.tab && copy.at > record.at) {
+        localStorage.removeItem(STASH_KEY(name));
+        return "drop";
+      }
+      writeRecord(STASH_KEY(name), { tab: record.tab, seq: record.seq, at: record.at });
+    } catch {
+      // the next sync tries again
+    }
+    return null;
+  }
+
+  /** closed tabs' kept edits of a scene not open here: on the room's latest version, saved (one tab takes each); false: some are left */
+  private async sendHeld(name: string, alive: (tab: string, at: number) => boolean): Promise<boolean> {
+    const prefix = HELD_PREFIX(name);
+    const owners = (await storedKeys()).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+    let done = true;
+    for (const owner of owners) {
+      const taken = await withHeld(prefix + owner, owner, alive, async (still: { batch?: string }) => { // NOSONAR S9382: one at a time on purpose
+        // one change id for good (kept with the edits): sent again after a lost answer, the room stores it once
+        if (!still.batch) {
+          still.batch = `held-${crypto.randomUUID()}`;
+          await set(prefix + owner, still);
+        }
+        const latest = await cloudHome.load(name);
+        const put = sceneWithHeld(latest.json, still);
+        if (put.changed) {
+          await cloudHome.saveOnce(name, put.json, latest.version, still.batch);
+        }
+        return put.left;
+      });
+      done &&= taken;
+    }
+    return done;
+  }
+
   /** kept edits onto the canvas of the open scene `name` */
   private putHeld(name: string, held: unknown) {
     const api = this.api;
-    if (!api || api.getAppState().name !== name) {
+    if (api?.getAppState().name !== name) {
       return;
     }
     const put = applyHeld(this.canvasLookup(), held);
@@ -604,7 +745,7 @@ class CloudLive implements HomeLive {
   /** this tab's edits of the open scene since it was loaded from another open tab's copy: kept in the browser */
   private saveHeld(copy: LoadedCopy) {
     const api = this.api;
-    if (!api || api.getAppState().name !== copy.name || !copy.loaded) {
+    if (api?.getAppState().name !== copy.name || !copy.loaded) {
       return;
     }
     const edits = heldEdits(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], copy.loaded, { now: this.docNow(), loaded: copy.doc });
@@ -643,7 +784,7 @@ class CloudLive implements HomeLive {
    */
   private holds(name: string) {
     const copy = this.copy;
-    if (copy && copy.name === name) {
+    if (copy?.name === name) {
       return copy.hold || !!copy.pending;
     }
     const record = readRecord(STASH_KEY(name));
@@ -664,7 +805,7 @@ class CloudLive implements HomeLive {
    */
   private stashing(name: string): { elements: LiveEl[]; doc: LiveDocFields } | null {
     const copy = this.copy;
-    if (!copy || copy.name !== name || !copy.hold || !copy.loaded) {
+    if (copy?.name !== name || !copy.hold || !copy.loaded) {
       return null;
     }
     this.saveHeld(copy);
@@ -754,7 +895,7 @@ class CloudLive implements HomeLive {
 
   private seqOf(name: string) {
     const s = this.session;
-    return s && s.name === name && !s.closed ? s.live.seq : null;
+    return s?.name === name && !s.closed ? s.live.seq : null;
   }
 
   /**
@@ -1049,6 +1190,8 @@ class CloudLive implements HomeLive {
     this.showCollaborators(s);
     this.collectNow(s);
     this.adopt(s);
+    // what closed tabs changed while they held a copy: theirs, sent from here (onto the room's elements, now on the canvas)
+    void this.takeHeld(s.name).then(() => this.collectNow(s));
   }
 
   private onApplied(s: Session, message: any) {
@@ -1251,7 +1394,7 @@ class CloudLive implements HomeLive {
       const blob = await res.blob();
       const dataURL = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
         reader.onerror = () => reject(new Error("image not readable"));
         reader.readAsDataURL(blob);
       });
@@ -1303,7 +1446,8 @@ class CloudLive implements HomeLive {
     }
     s.lastUploadTry = Date.now();
     void (async () => {
-      for (const fileId of [...s.missingUploads]) {
+      const waiting = [...s.missingUploads]; // as they are now (an upload changes the set)
+      for (const fileId of waiting) {
         await this.uploadFile(s, fileId); // NOSONAR S9382: one image at a time on purpose
       }
       this.adopt(s);
@@ -1331,7 +1475,7 @@ class CloudLive implements HomeLive {
         }
         s.queue.shift();
         // what the room reads of each change (`edited` stays here)
-        const elements = batch.elements.map(({ el, base, fields, bound }) => ({ el, base, fields, ...(bound ? { bound } : {}) }));
+        const elements = s.live.outgoing(batch).map(({ el, base, fields, bound }) => ({ el, base, fields, ...(bound ? { bound } : {}) }));
         s.send({ t: "update", batch: { id: batch.id, elements, ...(batch.doc ? { doc: roomDoc(batch.doc) } : {}) } });
       }
     } finally {
@@ -1342,7 +1486,7 @@ class CloudLive implements HomeLive {
   private onCanvasChange() {
     const s = this.session;
     const api = this.api;
-    if (!s || !api || api.getAppState().name !== s.name) {
+    if (!s || api?.getAppState().name !== s.name) {
       return;
     }
     if (s.paused) {
@@ -1441,7 +1585,7 @@ class CloudLive implements HomeLive {
   /** what waits goes to the room; the seq once it confirmed all of it (null: not connected) */
   private async flush(name: string) {
     const s = this.session;
-    if (!s || s.name !== name) {
+    if (s?.name !== name) {
       return null;
     }
     this.resume(s); // a long hidden tab: an agent's edit needs the room
@@ -1487,37 +1631,42 @@ class CloudLive implements HomeLive {
       return;
     }
     for (const update of updates as Array<Record<string, unknown>>) {
-      const from = String(update.from ?? "");
-      const state = s.people.get(from);
-      if (!state) {
-        continue;
-      }
-      if (update.pointer) {
-        state.pointer = update.pointer as RoomPointer;
-      }
-      if (Array.isArray(update.selection)) {
-        state.selection = update.selection as string[];
-      }
-      if (typeof update.state === "string") {
-        state.state = update.state as IdleState;
-      }
-      if (update.viewport) {
-        state.viewport = update.viewport as RoomViewport;
-        if (this.followStore.get()?.socketId === from) {
-          this.showViewport(state.viewport);
-        }
-      }
-      if (Array.isArray(update.preview)) {
-        this.showPreview(s, from, restored(update.preview));
-      }
+      this.presenceOf(s, update);
     }
     this.showCollaborators(s);
+  }
+
+  /** one person's presence update */
+  private presenceOf(s: Session, update: Record<string, unknown>) {
+    const from = typeof update.from === "string" ? update.from : "";
+    const state = s.people.get(from);
+    if (!state) {
+      return;
+    }
+    if (update.pointer) {
+      state.pointer = update.pointer as RoomPointer;
+    }
+    if (Array.isArray(update.selection)) {
+      state.selection = update.selection as string[];
+    }
+    if (typeof update.state === "string") {
+      state.state = update.state as IdleState;
+    }
+    if (update.viewport) {
+      state.viewport = update.viewport as RoomViewport;
+      if (this.followStore.get()?.socketId === from) {
+        this.showViewport(state.viewport);
+      }
+    }
+    if (Array.isArray(update.preview)) {
+      this.showPreview(s, from, restored(update.preview));
+    }
   }
 
   /** someone's element while they draw or drag it (not this tab's own changes) */
   private showPreview(s: Session, from: string, elements: LiveEl[]) {
     const api = this.api;
-    if (!api || api.getAppState().name !== s.name) {
+    if (api?.getAppState().name !== s.name) {
       return;
     }
     const canvas = this.canvasLookup(s);
@@ -1551,7 +1700,7 @@ class CloudLive implements HomeLive {
     const now = Date.now();
     for (const [id, preview] of s.previews) {
       if (all || now - preview.at > PREVIEW_TTL_MS) {
-        if (this.api && this.api.getAppState().name === s.name) {
+        if (this.api?.getAppState().name === s.name) {
           this.takeBackPreview(s, id);
         } else {
           s.previews.delete(id);
@@ -1728,7 +1877,7 @@ class CloudLive implements HomeLive {
 
   private isSettled(s: Session) {
     const api = this.api;
-    if (!api || api.getAppState().name !== s.name) {
+    if (api?.getAppState().name !== s.name) {
       return true;
     }
     this.localDoc(s);

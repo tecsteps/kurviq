@@ -64,7 +64,7 @@ export type LiveBatch = { id: string; elements: LiveChange[]; doc?: LiveDocField
 export const DOC_LISTS = ["kurviqComments", "kurviqFonts"] as const;
 
 export const flatDoc = (doc: { appState?: Record<string, unknown> } & Record<string, unknown> | undefined): LiveDocFields => {
-  const out: LiveDocFields = { ...(doc?.appState ?? {}) };
+  const out: LiveDocFields = { ...doc?.appState };
   for (const key of DOC_LISTS) {
     if (doc && key in doc) {
       out[key] = doc[key];
@@ -130,7 +130,10 @@ export const overlay = (room: LiveEl, mine: LiveEl, fields: Iterable<string>, be
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-const fontKey = (font: unknown) => (font && typeof font === "object" ? String((font as { id?: unknown }).id ?? "") : "");
+const fontKey = (font: unknown) => {
+  const id = font && typeof font === "object" ? (font as { id?: unknown }).id : undefined;
+  return typeof id === "string" || typeof id === "number" ? String(id) : "";
+};
 
 const isList = (key: string) => (DOC_LISTS as readonly string[]).includes(key);
 const emptyList = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.length === 0);
@@ -452,6 +455,27 @@ export class LiveDoc {
     return batches;
   }
 
+  /**
+   * A batch's changes as they leave now: a property it carries only because
+   * an earlier batch of this tab had it, which the room has confirmed since,
+   * is not sent again (someone may have changed it over that batch meanwhile).
+   */
+  outgoing(batch: LiveBatch): LiveChange[] {
+    const at = this.inflight.indexOf(batch);
+    const earlier = at < 0 ? this.inflight : this.inflight.slice(0, at);
+    return batch.elements.map((change) => {
+      if (change.base === null || !change.edited || !change.fields) {
+        return change; // a new element, or restored (what it edited is unknown): as it is
+      }
+      const mine = new Set(editedOf(change));
+      for (const prev of earlier) {
+        prev.elements.filter((other) => other.el.id === change.el.id).forEach((other) => editedOf(other).forEach((field) => mine.add(field)));
+      }
+      const fields = change.fields.filter((field) => mine.has(field));
+      return fields.length === change.fields.length ? change : { ...change, fields: fields.length ? fields : ["id"] };
+    });
+  }
+
   /** the ids of the batches not confirmed yet, oldest first (named in the hello) */
   pendingIds() {
     return this.inflight.map((batch) => batch.id);
@@ -583,6 +607,11 @@ export class LiveDoc {
     if (!mine || (!waiting && !dirty)) {
       return this.takeRoom(room);
     }
+    return this.takeOnMine(room, prev, mine, dirty, waiting);
+  }
+
+  /** the room's version of an element this tab has changes on (waiting or not sent yet): its properties on top */
+  private takeOnMine(room: LiveEl, prev: LiveEl | undefined, mine: LiveEl, dirty: boolean, waiting: boolean): LiveEl {
     const known = this.known.get(room.id);
     let fields: Touched = this.touched.get(room.id) ?? new Set<string>();
     if (dirty) {
@@ -625,7 +654,7 @@ export class LiveDoc {
    */
   catchUp(canvas: Lookup): LiveEl[] {
     const shown: LiveEl[] = [];
-    for (const id of [...this.stale]) {
+    for (const id of this.stale) { // (deleting the visited one while iterating a Set is safe)
       if (this.busy.has(id)) {
         continue;
       }
@@ -889,7 +918,45 @@ export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unkn
       elements.push({ ...overlay(current, el, mine), version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce });
     }
   }
-  return { elements, doc: { ...(held.doc ?? {}) } };
+  return { elements, doc: { ...held.doc } };
+};
+
+/**
+ * What of kept edits applyHeld can't put yet: changes to elements the scene
+ * doesn't have (another tab's new element it hasn't sent yet). null: none.
+ */
+export const heldLeft = (canvas: (id: string) => LiveEl | undefined, held: unknown): HeldEdits | null => {
+  if (!isHeldEdits(held)) {
+    return null;
+  }
+  const elements = held.elements.filter(({ el, fields }) => fields !== null && !canvas(el.id));
+  return elements.length ? { writer: held.writer, at: held.at, elements, doc: {} } : null;
+};
+
+/**
+ * A scene (its JSON as the room keeps it) with kept edits on top (applyHeld):
+ * what a tab changed while it held another tab's copy, sent without opening
+ * the scene. changed: false when nothing of it is left to put.
+ */
+export const sceneWithHeld = (json: string, held: unknown): { json: string; changed: boolean; left: HeldEdits | null } => {
+  const data = JSON.parse(json) as { elements?: unknown; appState?: Record<string, unknown> } & Record<string, unknown>;
+  const elements = Array.isArray(data.elements) ? (data.elements as LiveEl[]) : [];
+  const byId = new Map(elements.map((el) => [el.id, el]));
+  const put = applyHeld((id) => byId.get(id), held);
+  for (const el of put.elements) {
+    byId.set(el.id, el);
+  }
+  const lists: Record<string, unknown> = {};
+  const appState = { ...data.appState };
+  for (const [key, value] of Object.entries(put.doc)) {
+    if ((DOC_LISTS as readonly string[]).includes(key)) {
+      lists[key] = value;
+    } else {
+      appState[key] = value;
+    }
+  }
+  const changed = put.elements.length > 0 || Object.keys(put.doc).length > 0;
+  return { json: JSON.stringify({ ...data, ...lists, elements: [...byId.values()], appState }), changed, left: heldLeft((id) => byId.get(id), held) };
 };
 
 /** what a live session starts from: the controller's base and whether the canvas differs from it */
@@ -934,7 +1001,8 @@ export const savedToRestore = (
       drop.push(owner);
     }
   }
-  return { batches: take.sort((a, b) => a.at - b.at).flatMap((saved) => saved.batches), drop };
+  take.sort((a, b) => a.at - b.at);
+  return { batches: take.flatMap((saved) => saved.batches), drop };
 };
 
 /**

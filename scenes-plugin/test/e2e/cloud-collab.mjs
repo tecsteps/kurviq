@@ -56,7 +56,7 @@ const rect = (id, x, y = 100) => ({
   id, type: "rectangle", x, y, width: 60, height: 40, angle: 0,
   strokeColor: "#1e1e1e", backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid",
   roughness: 1, opacity: 100, groupIds: [], frameId: null, index: null, roundness: null, seed: 1, version: 1,
-  versionNonce: Math.floor(Math.random() * 2 ** 31), isDeleted: false, boundElements: null, updated: Date.now(), link: null, locked: false,
+  versionNonce: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1, isDeleted: false, boundElements: null, updated: Date.now(), link: null, locked: false,
 });
 /** the user adds elements (an undoable action, as with the tools) */
 const draw = (page, elements) =>
@@ -70,7 +70,7 @@ const change = (page, id, patch) =>
     ({ id, patch }) => {
       const api = window.__scenes.getApi();
       const elements = api.getSceneElementsIncludingDeleted().map((el) =>
-        el.id === id ? { ...el, ...patch, version: el.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31) } : el,
+        el.id === id ? { ...el, ...patch, version: el.version + 1, versionNonce: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1 } : el,
       );
       api.updateScene({ elements, captureUpdate: "IMMEDIATELY" });
     },
@@ -155,7 +155,7 @@ await until(B, (n) => Object.keys(window.__seenAt).length >= n, SAMPLES);
 const seenAt = await B.evaluate(() => window.__seenAt);
 const echoes = Object.keys(sentAt).filter((k) => seenAt[k]).map((k) => seenAt[k] - sentAt[k]).sort((a, b) => a - b);
 const pct = (p) => Math.round(echoes[Math.min(echoes.length - 1, Math.floor((p / 100) * echoes.length))]);
-console.log(`ECHO local edit → seen in the other browser: n=${echoes.length} p50=${pct(50)} ms p95=${pct(95)} ms max=${Math.round(echoes.at(-1))} ms`);
+console.log(`ECHO local edit → seen in the other browser: n=${echoes.length} p50=${pct(50)} ms p95=${pct(95)} ms max=${Math.round(echoes.at(-1) ?? 0)} ms`);
 ok(echoes.length === SAMPLES, "every echo arrived", echoes.length);
 ok(pct(95) < 150, "p95 echo under 150 ms (local)", pct(95));
 

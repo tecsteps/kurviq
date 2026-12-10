@@ -63,7 +63,8 @@ const listeners = () => {
 const setup = async ({
   took = { base: "3", dirty: false } as { base: string | null; dirty: boolean },
   ids = ["scene-id"] as (string | null)[],
-  load = (): Promise<{ json: string; version: string }> => Promise.reject(new Error("not loaded")),
+  load = (_name?: string, _version?: string): Promise<{ json: string; version: string }> => Promise.reject(new Error("not loaded")),
+  save = (_name: string, _json: string, _base?: string, _batch?: string): Promise<{ version: string; changed: boolean }> => Promise.reject(new Error("not saved")),
   elements = [rect("a")] as El[],
   put = (_url: string): Promise<{ ok: boolean }> => Promise.resolve({ ok: true }),
   fonts = [] as unknown[],
@@ -141,6 +142,7 @@ const setup = async ({
   const cloudHome = {
     idOf: vi.fn(async () => (idQueue.length > 1 ? idQueue.shift()! : idQueue[0])),
     load: vi.fn(load),
+    saveOnce: vi.fn((name: string, json: string, base: string, batch: string) => save(name, json, base, batch)),
   };
   const fetches: string[] = [];
   const fetchFake = vi.fn(async (url: string, init?: { method?: string }) => {
@@ -188,15 +190,18 @@ const setup = async ({
           ? {
               locks: {
                 request: async (name: string, _options: unknown, callback: (lock: unknown) => unknown) => {
-                  if (!name.startsWith("kurviq-live-tab:")) {
-                    const free = !otherLocks.has(name);
-                    otherLocks.add(name);
-                    return callback(free ? { name } : null);
+                  // held until the callback's promise settles (released), never for one that doesn't
+                  const tab = name.startsWith("kurviq-live-tab:") ? name.replace("kurviq-live-tab:", "") : null;
+                  const held = tab === null ? otherLocks : openTabs;
+                  const key = tab ?? name;
+                  const free = !held.has(key);
+                  if (!free) {
+                    return callback(null);
                   }
-                  const tab = name.replace("kurviq-live-tab:", "");
-                  const free = !openTabs.has(tab);
-                  openTabs.add(tab);
-                  return callback(free ? { name } : null);
+                  held.add(key);
+                  const result = await callback({ name });
+                  held.delete(key);
+                  return result;
                 },
                 query: async () => ({ held: [...[...openTabs].map((tab) => `kurviq-live-tab:${tab}`), ...otherLocks].map((name) => ({ name })) }),
               },
@@ -204,7 +209,11 @@ const setup = async ({
           : {}),
       },
       sessionStorage: { getItem: (key: string) => tabStorage.get(key) ?? null, setItem: (key: string, value: string) => void tabStorage.set(key, value) },
-      localStorage: { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => void local.set(key, value) },
+      localStorage: {
+        getItem: (key: string) => local.get(key) ?? null,
+        setItem: (key: string, value: string) => void local.set(key, value),
+        removeItem: (key: string) => void local.delete(key),
+      },
       crypto: globalThis.crypto,
       fetch: fetchFake,
       setInterval,
@@ -282,7 +291,7 @@ describe("the live session", () => {
     // the agent's edit: the controller pushes through the session
     const flushed = t.controller.liveHooks.flush("s");
     await vi.advanceTimersByTimeAsync(0);
-    expect(FakeSocket.all.length).toBe(sockets + 1);
+    expect(FakeSocket.all).toHaveLength(sockets + 1);
     t.join({ seq: 3 });
     t.change([{ ...rect("a"), x: 9, version: 2, versionNonce: 7 }]);
     await vi.advanceTimersByTimeAsync(100);
@@ -300,9 +309,9 @@ describe("the live session", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 2_000);
     const sockets = FakeSocket.all.length;
     t.change(null, { scrollX: 5 }); // nothing to send: stays paused
-    expect(FakeSocket.all.length).toBe(sockets);
+    expect(FakeSocket.all).toHaveLength(sockets);
     t.change([{ ...rect("a"), x: 9, version: 2, versionNonce: 7 }]);
-    expect(FakeSocket.all.length).toBe(sockets + 1);
+    expect(FakeSocket.all).toHaveLength(sockets + 1);
   });
 
   it("viewports go at most 5 a second, the last one always", async () => {
@@ -357,7 +366,7 @@ describe("the live session", () => {
     expect(t.adopted.at(-1)).toEqual({ version: "4", settled: false });
     ok = true;
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(t.fetches.filter((call) => call.startsWith("PUT")).length).toBe(2);
+    expect(t.fetches.filter((call) => call.startsWith("PUT"))).toHaveLength(2);
     expect(t.adopted.at(-1)).toEqual({ version: "4", settled: true });
   });
 
@@ -371,7 +380,7 @@ describe("the live session", () => {
     const [first, second] = t.socket().updates();
     t.socket().receive({ t: "refused", batch: first.id, reason: "store down", retry: true });
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(FakeSocket.all.length).toBe(2);
+    expect(FakeSocket.all).toHaveLength(2);
     t.socket().open();
     expect(t.socket().sent[0]).toMatchObject({ t: "hello", seq: 3, pending: [first.id, second.id] });
     t.join({ landed: [] }); // neither arrived
@@ -665,7 +674,8 @@ describe("the live session", () => {
     const z = await setup({ idb, openTabs, tabStorage: new Map([["kurviq-live-tab", "z"]]), took: { base: "3", dirty: true }, load: () => Promise.resolve({ json: base, version: "3" }), elements: [rect("a"), rect("b")] });
     z.join();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(z.socket().updates().flatMap((batch: any) => batch.elements.map((change: any) => [change.el.id, change.fields, change.el.y]))).toEqual([["b", ["y"], 5]]);
+    expect(z.socket().updates().flatMap((batch: any) => batch.elements.map((change: any) => [change.el.id, change.fields, change.el.y]))).toEqual([["b", ["y"], 5]]);    // taken: the lock is free again (a tab opened again under y's id leaves its own edits to the next taker)
+    expect(otherLocks.has("kurviq-live-adopt:held:y")).toBe(false);
   });
 
   it("a scene switched away from while holding another open tab's copy: the stash is that copy (under its writer), nothing is synced from it here", async () => {
@@ -697,6 +707,89 @@ describe("the live session", () => {
     openTabs.delete("x");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(y.controller.liveHooks.holds("s")).toBe(false);
+  });
+
+  it("a scene left while holding another tab's copy, never opened again: once both tabs are closed, the kept edits reach the room on its latest version", async () => {
+    const idb = new Map<string, unknown>();
+    const openTabs = new Set<string>(["x"]);
+    const at = Date.now();
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, at })]]);
+    const copy = [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }, rect("b")];
+    const y = await setup({ idb, openTabs, local, tabStorage: new Map([["kurviq-live-tab", "y"]]), ids: [undefined as unknown as string], elements: copy });
+    y.controller.liveHooks.loaded("s", "browser");
+    await vi.advanceTimersByTimeAsync(1_000);
+    y.change([copy[0], { ...rect("b"), y: 5, version: 2, versionNonce: 9 }]);
+    y.controller.liveHooks.stashing("s");
+    y.controller.liveHooks.stashed("s");
+    await vi.advanceTimersByTimeAsync(0);
+    // z (on another scene) syncs while x and y are open: nothing yet
+    const latest = JSON.stringify({ type: "excalidraw", elements: [{ ...rect("a"), x: 40, version: 5 }, rect("b"), rect("c")], appState: { viewBackgroundColor: "#000000" } });
+    const saves: Array<[string, string, string | undefined]> = [];
+    const batches: string[] = [];
+    let answer = false; // the first save's answer is lost
+    const z = await setup({
+      idb,
+      openTabs,
+      local,
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: latest, version: "7" }),
+      save: (name, json, base, batch) => {
+        batches.push(batch!);
+        if (!answer) {
+          answer = true;
+          return Promise.reject(new Error("offline"));
+        }
+        saves.push([name, json, base]);
+        return Promise.resolve({ version: "8", changed: true });
+      },
+    });
+    z.change(null, { name: "u" });
+    expect(await z.controller.liveHooks.settle("s")).toBeNull();
+    expect(saves).toHaveLength(0);
+    // y goes to another scene and is closed, x too: y's edit goes on the room's latest version (x's work there stays), once
+    openTabs.delete("y");
+    openTabs.delete("x");
+    expect(await z.controller.liveHooks.settle("s")).toBeNull();
+    expect(saves).toHaveLength(0); // kept for the next sync, sent again under the same change id
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+    expect(await z.controller.liveHooks.settle("s")).toBeNull();
+    expect(saves).toHaveLength(1);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toBe(batches[0]);
+    const [name, json, base] = saves[0];
+    expect([name, base]).toEqual(["s", "7"]);
+    const sent = JSON.parse(json);
+    expect(sent.elements.map((el: El) => [el.id, el.x, el.y])).toEqual([["a", 40, 0], ["b", 0, 5], ["c", 0, 0]]);
+    expect(sent.appState.viewBackgroundColor).toBe("#000000");
+    expect(idb.has("kurviq-live-held::s:y")).toBe(false);
+    expect(otherLocks.has("kurviq-live-adopt:held:y")).toBe(false);
+    // the stash is x's own copy again (x's latest: synced as a closed tab's)
+    expect(JSON.parse(local.get("kurviq-live-stash::s")!)).toEqual({ tab: "x", seq: 3, at });
+    expect(z.controller.liveHooks.holds("s")).toBe(false);
+    expect(await z.controller.liveHooks.settle("s")).toBeNull();
+    expect(saves).toHaveLength(1);
+    // x's work went on in the browser's copy after that stash: the stash is an old state of it, dropped
+    local.set("kurviq-live-stash::s", JSON.stringify({ tab: "x", seq: 3, at, heldBy: "y" }));
+    local.set("kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 4, at: at + 1 }));
+    expect(await z.controller.liveHooks.settle("s")).toBe("drop");
+    expect(local.has("kurviq-live-stash::s")).toBe(false);
+  });
+
+  it("a closed tab whose copy another tab took over, opened again (session restore): a new id, what it left stays with the tab that took it", async () => {
+    otherLocks.add("kurviq-live-adopt:x");
+    const tabStorage = new Map([["kurviq-live-tab", "x"]]);
+    const t = await setup({ openTabs: new Set<string>(), tabStorage });
+    t.controller.liveHooks.loaded("s", null);
+    await vi.advanceTimersByTimeAsync(0);
+    t.live.copyWrite({ name: "s" });
+    expect(tabStorage.get("kurviq-live-tab")).not.toBe("x");
+    // not taken over: the same id again
+    const again = new Map([["kurviq-live-tab", "w"]]);
+    const w = await setup({ openTabs: new Set<string>(), tabStorage: again });
+    w.controller.liveHooks.loaded("s", null);
+    await vi.advanceTimersByTimeAsync(0);
+    w.live.copyWrite({ name: "s" });
+    expect(again.get("kurviq-live-tab")).toBe("w");
   });
 
   it("a closed tab's kept list goes with its copy: not taken by another tab while the tab that took the copy over is open", async () => {
@@ -735,7 +828,7 @@ describe("the live session", () => {
       t.socket().close(1009, "too big");
       await vi.advanceTimersByTimeAsync(40_000);
     }
-    expect(t.synced.length).toBe(1); // the controller's save took over
+    expect(t.synced).toHaveLength(1); // the controller's save took over
     expect(FakeSocket.all.length).toBeLessThanOrEqual(7);
   });
 
@@ -749,7 +842,7 @@ describe("the live session", () => {
     t.change([{ ...rect("a"), text: "short", version: 3, versionNonce: 9 }]);
     await vi.advanceTimersByTimeAsync(600);
     expect(t.socket().updates()).toHaveLength(1);
-    expect(t.live.getView().notice).toBe(null);
+    expect(t.live.getView().notice).toBeNull();
   });
 
   it("a commenter is saved when the room lacks a setting the tab has (it can't write settings)", async () => {
@@ -764,7 +857,7 @@ describe("the live session", () => {
     await vi.advanceTimersByTimeAsync(3_500);
     expect(t.cloudHome.load).toHaveBeenCalledTimes(3);
     expect(FakeSocket.all).toEqual([]);
-    expect(t.synced.length).toBe(1);
+    expect(t.synced).toHaveLength(1);
   });
 
   it("opened before it was in the cloud: once the controller synced it, the session starts within a second", async () => {
@@ -772,14 +865,14 @@ describe("the live session", () => {
     expect(FakeSocket.all).toEqual([]);
     t.setTook({ base: "3", dirty: false }); // the controller's sync gave it a base
     await vi.advanceTimersByTimeAsync(1_100);
-    expect(FakeSocket.all.length).toBe(1);
+    expect(FakeSocket.all).toHaveLength(1);
   });
 
   it("no base at all (never synced here): the controller's merge, no session", async () => {
     const t = await setup({ took: { base: null, dirty: true } });
     await vi.advanceTimersByTimeAsync(100);
     expect(FakeSocket.all).toEqual([]);
-    expect(t.synced.length).toBe(1);
+    expect(t.synced).toHaveLength(1);
   });
 
   it("a scene another device creates a while after it was opened here joins within seconds (one look-up at a time)", async () => {
@@ -791,7 +884,7 @@ describe("the live session", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(FakeSocket.all).toEqual([]);
     await vi.advanceTimersByTimeAsync(4_500);
-    expect(FakeSocket.all.length).toBe(1);
+    expect(FakeSocket.all).toHaveLength(1);
     expect(t.socket().url).toContain("scene-id");
     expect(t.cloudHome.idOf.mock.calls.length).toBeLessThanOrEqual(11);
   });

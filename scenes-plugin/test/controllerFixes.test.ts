@@ -296,4 +296,34 @@ describe("a scene holding another open tab's unsent work (cloud live, liveHooks.
     await flush();
     expect(JSON.parse(drive.files.get("A")!.json).elements.map((item: any) => item.id)).toEqual(["a1"]);
   });
+
+  it("a stash nobody's work any more (liveHooks.settle \"drop\"): gone, the cloud's version is pulled, nothing pushed", async () => {
+    const { controller, drive, editor, storage } = await controllerHarness({
+      setup: (parts) => {
+        syncedScene(parts, "A", [el("a1")]);
+        syncedScene(parts, "B", [el("b1")]);
+      },
+    });
+    await controller.open("A");
+    await controller.syncNow({ refresh: true });
+    const settled: string[] = [];
+    controller.liveHooks = {
+      owns: () => false,
+      flush: async () => null,
+      holds: () => false,
+      settle: async (name: string) => {
+        settled.push(name);
+        return name === "A" ? "drop" : null;
+      },
+    };
+    editor.draw(el("old"));
+    await controller.open("B");
+    expect(JSON.parse(storage.snapshots.get("A")!.json).elements.map((item: any) => item.id)).toContain("old");
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(settled).toContain("A");
+    expect(JSON.parse(drive.files.get("A")!.json).elements.map((item: any) => item.id)).toEqual(["a1"]);
+    expect(JSON.parse(storage.snapshots.get("A")!.json).elements.map((item: any) => item.id)).toEqual(["a1"]);
+    expect(controller.statusOf("A")).toBe("synced");
+  });
 });

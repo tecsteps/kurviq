@@ -183,11 +183,42 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     }
   };
 
+  const saveWith = async (name: string, content: string, base: string | undefined, source: string | undefined, batch: string) => {
+    const id = await idOf(name);
+    if (!id) {
+      if (base !== undefined && base !== "none") {
+        // saved against a version, but the scene is gone (deleted elsewhere): not made again silently
+        throw homeError(`"${name}" was deleted in the meantime`, 409, { remoteVersion: null });
+      }
+      return create(name, content, source);
+    }
+    if (base === "none") {
+      throw homeError(`A scene named "${name}" already exists`, 409, { remoteVersion: scenes.get(name)?.version ?? null, exists: true });
+    }
+    const saved = await json<{ version: string; changed: boolean }>(`${API}/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        json: withoutKnownFiles(content, knownFiles.get(id)),
+        batch,
+        ...(base === undefined ? {} : { base }),
+        ...(source?.startsWith("agent") ? { kind: "agent" } : {}),
+      }),
+    });
+    noteFiles(id, content);
+    const scene = scenes.get(name);
+    if (scene) {
+      scene.version = saved.version;
+    }
+    return saved;
+  };
+
   const home: SceneHome & {
     sceneOf(name: string): CloudScene | null;
     idOf(name: string): Promise<string | null>;
     forget(name: string): void;
     agentVersion(name: string): Promise<{ version: string; at: string } | null>;
+    /** a save under a given change id: sent again (the answer lost), the room stores it once */
+    saveOnce(name: string, content: string, base: string, batch: string): Promise<{ version: string; changed: boolean }>;
   } = {
     kind: "cloud",
     label: "Kurviq cloud",
@@ -215,34 +246,10 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
 
     load,
 
-    save: async (name, content, base, source) => {
-      const id = await idOf(name);
-      if (!id) {
-        if (base !== undefined && base !== "none") {
-          // saved against a version, but the scene is gone (deleted elsewhere): not made again silently
-          throw homeError(`"${name}" was deleted in the meantime`, 409, { remoteVersion: null });
-        }
-        return create(name, content, source);
-      }
-      if (base === "none") {
-        throw homeError(`A scene named "${name}" already exists`, 409, { remoteVersion: scenes.get(name)?.version ?? null, exists: true });
-      }
-      const saved = await json<{ version: string; changed: boolean }>(`${API}/${id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          json: withoutKnownFiles(content, knownFiles.get(id)),
-          batch: batchId(),
-          ...(base === undefined ? {} : { base }),
-          ...(source?.startsWith("agent") ? { kind: "agent" } : {}),
-        }),
-      });
-      noteFiles(id, content);
-      const scene = scenes.get(name);
-      if (scene) {
-        scene.version = saved.version;
-      }
-      return saved;
-    },
+    save: (name, content, base, source) => saveWith(name, content, base, source, batchId()),
+
+    saveOnce: (name, content, base, batch) => saveWith(name, content, base, undefined, batch),
+
 
     remove: async (name, base) => {
       const id = await idOf(name);

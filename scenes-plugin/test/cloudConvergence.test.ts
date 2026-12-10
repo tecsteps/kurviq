@@ -32,7 +32,7 @@ import { describe, expect, it } from "vitest";
 
 import { applyBatch } from "../../online/server/src/room/core";
 import { Room } from "../../online/server/src/room/room";
-import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, roomDoc, savedToRestore, startLive } from "../src/online/liveDoc";
+import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "../src/online/liveDoc";
 
 import type { Conn, RoomStore } from "../../online/server/src/room/room";
 import type { El, SceneState } from "../../online/server/src/room/core";
@@ -215,6 +215,10 @@ const simulate = async (seed: number) => {
     held: null,
     offline: false,
   }));
+  /** every tab, also those closed for good (a scene switch) */
+  const allTabs = [...tabs];
+  /** the tabs closed for good while they held another tab's copy */
+  const left = new Set<string>();
   for (const tab of tabs) {
     tab.browser.open.add(tab.key);
     tab.live.start(0, [], { viewBackgroundColor: "#ffffff" }); // the empty scene, version 0
@@ -223,7 +227,10 @@ const simulate = async (seed: number) => {
   /** per element property (and "background"), the tokens each tab gave it, in order */
   const history = new Map<string, Map<string, string[]>>();
   /** the tokens this tab slot made, in all its tabs (a closed one's included) */
-  const ownTokens = (byTab: Map<string, string[]>, tab: Tab) => [...byTab].filter(([key]) => key.startsWith(`${tab.name}-k`)).flatMap(([, made]) => made);
+  const ownTokens = (byTab: Map<string, string[]>, tab: Tab) =>
+    [...byTab].filter(([key]) => key.startsWith(`${tab.name}-k`) || !!carried.get(tab.name)?.has(key)).flatMap(([, made]) => made);
+  /** closed tabs whose kept edits a tab slot took onto its canvas: from then on its work (lost like its own) */
+  const carried = new Map<string, Set<string>>();
   const record = (tab: Tab, key: string, token: string) => {
     if (!history.has(key)) {
       history.set(key, new Map());
@@ -303,6 +310,94 @@ const simulate = async (seed: number) => {
     return true;
   };
 
+  /** the tokens kept edits carry */
+  const heldTokens = (edits: unknown) => {
+    const { elements, doc } = edits as { elements: Array<{ el: LiveEl; fields: string[] | null }>; doc: Record<string, unknown> };
+    const tokens = new Set<string>();
+    for (const { el, fields } of elements) {
+      CHECKED.forEach((field) => (fields === null || fields.includes(`${field}Tok`)) && typeof el[`${field}Tok`] === "string" && tokens.add(el[`${field}Tok`] as string));
+    }
+    if (typeof doc.viewBackgroundColor === "string") {
+      tokens.add(doc.viewBackgroundColor);
+    }
+    return tokens;
+  };
+  /** kept edits that didn't make it onto a scene (an element someone else made and never sent, gone) are lost */
+  const loseMissing = (edits: unknown, elements: Iterable<LiveEl>, background: unknown) => {
+    const there = new Set<string>([String(background)]);
+    for (const el of elements) {
+      CHECKED.forEach((field) => typeof el[`${field}Tok`] === "string" && there.add(el[`${field}Tok`] as string));
+    }
+    [...heldTokens(edits)].filter((token) => !there.has(token) && !committed.has(token)).forEach((token) => lost.add(token));
+  };
+
+  /** what of kept edits couldn't be put (another tab's unsent element) stays while that tab is open; else lost */
+  const keepLeft = (browser: Browser, owner: string, left: unknown, edits: unknown, elements: Iterable<LiveEl>, background: unknown) => {
+    const writer = (left as { writer?: string } | null)?.writer;
+    if (left && writer !== undefined && browser.open.has(writer)) {
+      browser.heldEdits.set(owner, left);
+      return;
+    }
+    browser.heldEdits.delete(owner);
+    loseMissing(edits, elements, background);
+  };
+
+  /** closed tabs' kept edits onto a joined tab's canvas, which sends them (cloudLive takeHeld: at each init, and at each sync) */
+  const takeClosedHeld = (tab: Tab) => {
+    const put = new Set<string>();
+    for (const [owner, edits] of [...tab.browser.heldEdits]) {
+      if (owner !== tab.key && !tab.browser.open.has(owner)) {
+        carried.set(tab.name, new Set([...(carried.get(tab.name) ?? []), owner]));
+        putHeld(tab, edits);
+        keepLeft(tab.browser, owner, heldLeft(look(tab), edits), edits, tab.canvas.values(), tab.background);
+        heldTokens(edits).forEach((token) => put.add(token));
+        saveCopy(tab);
+      }
+    }
+    // two closed tabs changed the same property: the one put last wins (concurrent edits), the other is lost
+    const there = canvasTokens(tab);
+    [...put].filter((token) => !there.has(token) && !committed.has(token) && !leftTokens(tab.browser).has(token)).forEach((token) => lost.add(token));
+  };
+  const canvasTokens = (tab: Tab) => {
+    const there = new Set<string>([tab.background]);
+    for (const el of tab.canvas.values()) {
+      CHECKED.forEach((field) => typeof el[`${field}Tok`] === "string" && there.add(el[`${field}Tok`] as string));
+    }
+    return there;
+  };
+  /** tokens still kept in the browser (left over, waiting for another tab's element) */
+  const leftTokens = (browser: Browser) => new Set([...browser.heldEdits.values()].flatMap((edits) => [...heldTokens(edits)]));
+
+  /**
+   * A sync of the scene in a browser where it isn't open in a session
+   * (cloudLive settle: another scene open there): closed tabs' kept edits
+   * onto the room's latest version, saved whole against that version under
+   * one change id (a lost answer: sent again, stored once).
+   */
+  const settleInBrowser = async (browser: Browser) => {
+    for (const [owner, edits] of [...browser.heldEdits]) {
+      if (browser.open.has(owner)) {
+        continue;
+      }
+      const kept = edits as { batch?: string };
+      kept.batch ??= `held-${seed}-${ids++}`;
+      const latest = { elements: [...stored.elements.values()], appState: structuredClone(stored.doc.appState ?? {}) };
+      const put = sceneWithHeld(JSON.stringify(latest), edits);
+      if (put.changed) {
+        const fail = random();
+        storeDown = fail < 0.05 ? "before" : fail < 0.08 ? "after" : null; // NOSONAR S3358: test odds
+        try {
+          await room.submitWhole(JSON.parse(put.json), kept.batch, String(stored.seq), { by: null, role: "write", email: null });
+        } catch {
+          continue; // kept for the next sync
+        } finally {
+          storeDown = null;
+        }
+      }
+      keepLeft(browser, owner, put.left, edits, stored.elements.values(), stored.doc.appState?.viewBackgroundColor);
+    }
+  };
+
   /** what holding tabs of the browser keep apart (heldEdits) is not lost: it goes to the room later */
   const keptApart = (tab: Tab, kept: Set<string>, except?: string) => {
     for (const [owner, edits] of tab.browser.heldEdits) {
@@ -311,7 +406,7 @@ const simulate = async (seed: number) => {
       }
       const { elements, doc } = edits as { elements: Array<{ el: LiveEl; fields: string[] | null }>; doc: Record<string, unknown> };
       for (const { el, fields } of elements) {
-        CHECKED.forEach((field) => (fields === null || fields.includes(field)) && typeof el[`${field}Tok`] === "string" && kept.add(el[`${field}Tok`] as string));
+        CHECKED.forEach((field) => (fields === null || fields.includes(`${field}Tok`)) && typeof el[`${field}Tok`] === "string" && kept.add(el[`${field}Tok`] as string));
       }
       if (typeof doc.viewBackgroundColor === "string") {
         kept.add(doc.viewBackgroundColor);
@@ -387,6 +482,12 @@ const simulate = async (seed: number) => {
     tab.down = [];
   };
 
+  /** a late frame to arrive now: any old socket's, its frames in the order they were sent (one connection keeps its order) */
+  const lateNext = () => {
+    const conn = late[Math.floor(random() * late.length)].conn;
+    return late.findIndex((frame) => frame.conn === conn);
+  };
+
   const restart = () => {
     late = []; // the server's sockets are gone
     for (const tab of tabs) {
@@ -399,7 +500,7 @@ const simulate = async (seed: number) => {
   const pump = (tab: Tab) => {
     if (tab.joined && tab.queue.length && random() < 0.75) {
       const batch = tab.queue.shift()!;
-      tab.up.push({ t: "update", batch: { ...batch, doc: batch.doc ? roomDoc(batch.doc) : undefined } });
+      tab.up.push({ t: "update", batch: { ...batch, elements: tab.live.outgoing(batch), doc: batch.doc ? roomDoc(batch.doc) : undefined } });
     }
   };
 
@@ -503,6 +604,8 @@ const simulate = async (seed: number) => {
       show(tab, tab.live.receive(message.seq, message.elements, flatDoc(message.doc), look(tab), null, landed));
       tab.joined = true;
       collect(tab);
+      takeClosedHeld(tab); // onto the room's elements (cloudLive onInit takeHeld)
+      collect(tab);
     } else if (message.t === "applied") {
       for (const el of message.elements) {
         tab.previews.delete(el.id);
@@ -576,7 +679,10 @@ const simulate = async (seed: number) => {
     }
     // what this tab kept while it held a copy (a reload of it): back on the canvas (cloudLive restoreHeld)
     if (tab.browser.heldEdits.has(tab.key)) {
-      putHeld(tab, tab.browser.heldEdits.get(tab.key));
+      const edits = tab.browser.heldEdits.get(tab.key);
+      putHeld(tab, edits);
+      // (a change to an element this copy lacks, another tab's unsent new one, is gone: as at a session start, HELDFIX)
+      loseMissing(edits, tab.canvas.values(), tab.background);
       if (!tab.held) {
         saveCopy(tab);
       }
@@ -647,14 +753,6 @@ const simulate = async (seed: number) => {
         }
         tab.held = null;
         saveCopy(tab); // the canvas changed (cloudLive putElements): written as this tab's
-      }
-      // closed tabs' kept edits: one tab takes each (cloudLive takeHeld)
-      for (const [owner, edits] of [...tab.browser.heldEdits]) {
-        if (owner !== tab.key && !tab.browser.open.has(owner) && adopt(tab, `held:${owner}`)) {
-          putHeld(tab, edits);
-          tab.browser.heldEdits.delete(owner);
-          saveCopy(tab);
-        }
       }
       tab.live.restore(structuredClone(batches));
       persist(tab);
@@ -861,8 +959,7 @@ const simulate = async (seed: number) => {
       drop(tab, random() < 0.5); // with whatever was on its way, both directions (or the frames up arrive late)
     } else if (roll < 0.9) {
       if (late.length) {
-        const at = Math.floor(random() * late.length);
-        const [frame] = late.splice(at, 1);
+        const [frame] = late.splice(lateNext(), 1);
         await submit(frame.conn, frame.message);
       } else {
         await handOver(tab);
@@ -883,18 +980,37 @@ const simulate = async (seed: number) => {
         drop(tab);
       }
     } else if (roll < 0.985) {
-      if (tab.held) {
+      if (tab.held && tabs.length > 1 && random() < 0.5) {
+        // another scene, and the tab is closed there: this scene is never opened in it again
+        saveCopy(tab);
+        tab.browser.stash = { canvas: tab.held.canvas, background: tab.held.background, base: tab.held.base, by: tab.held.by, heldBy: tab.key };
+        drop(tab);
+        tab.browser.open.delete(tab.key);
+        tabs.splice(tabs.indexOf(tab), 1);
+        left.add(tab.key);
+      } else if (tab.held) {
         // another scene and back: the stash is the copy it holds (its writer's), its own edits kept apart
         saveCopy(tab);
         tab.browser.stash = { canvas: tab.held.canvas, background: tab.held.background, base: tab.held.base, by: tab.held.by, heldBy: tab.key };
         await reload(tab, false, true);
+      }
+    } else if (roll < 0.99) {
+      // a sync of the scene: a session takes closed tabs' kept edits, else another tab of the browser saves them
+      if (tab.started && tab.joined) {
+        takeClosedHeld(tab);
+        collect(tab);
+      } else if (!tab.started && !tab.offline) {
+        await settleInBrowser(tab.browser);
       }
     } else {
       restart();
     }
   }
 
-  // everyone back, gestures over, previews gone, everything delivered and confirmed
+  // everyone back, gestures over, previews gone, everything delivered and confirmed; browsers sync (cloudLive settle)
+  for (const browser of browsers) {
+    await settleInBrowser(browser);
+  }
   for (const tab of tabs) {
     tab.offline = false;
     endGesture(tab);
@@ -906,47 +1022,75 @@ const simulate = async (seed: number) => {
       connect(tab);
     }
   }
-  for (let round = 0; round < 20_000; round++) {
-    for (const tab of tabs) {
-      if (!tab.conn) {
-        connect(tab); // after a refusal with retry: a new connection
-      }
-    }
-    const waiting = tabs.filter((tab) => tab.up.length || tab.down.length || (tab.joined && tab.queue.length));
-    if (late.length && (random() < 0.1 || !waiting.length)) {
-      const [frame] = late.splice(Math.floor(random() * late.length), 1);
-      await submit(frame.conn, frame.message);
-      continue;
-    }
-    if (!waiting.length) {
+  const converge = async () => {
+    for (let round = 0; round < 20_000; round++) {
       for (const tab of tabs) {
-        for (const id of [...tab.previews]) {
-          takeBack(tab, id);
+        if (!tab.conn) {
+          connect(tab); // after a refusal with retry: a new connection
         }
-        collect(tab);
       }
-      if (!tabs.some((tab) => tab.queue.length)) {
-        break;
+      const waiting = tabs.filter((tab) => tab.up.length || tab.down.length || (tab.joined && tab.queue.length));
+      if (late.length && (random() < 0.1 || !waiting.length)) {
+        const [frame] = late.splice(lateNext(), 1);
+        await submit(frame.conn, frame.message);
+        continue;
       }
-      continue;
+      if (!waiting.length) {
+        for (const tab of tabs) {
+          for (const id of [...tab.previews]) {
+            takeBack(tab, id);
+          }
+          collect(tab);
+        }
+        if (!tabs.some((tab) => tab.queue.length)) {
+          break;
+        }
+        continue;
+      }
+      const tab = pick(waiting);
+      const roll = random();
+      if (tab.queue.length && tab.joined && roll < 0.3) {
+        pump(tab);
+      } else if (tab.up.length && (roll < 0.65 || !tab.down.length)) {
+        await toRoom(tab);
+      } else if (tab.down.length) {
+        toTab(tab);
+      }
     }
-    const tab = pick(waiting);
-    const roll = random();
-    if (tab.queue.length && tab.joined && roll < 0.3) {
-      pump(tab);
-    } else if (tab.up.length && (roll < 0.65 || !tab.down.length)) {
-      await toRoom(tab);
-    } else if (tab.down.length) {
-      toTab(tab);
+  };
+  await converge();
+  // the browsers sync again (cloudLive settle): what waited for another tab's element now goes; an element nobody has: lost
+  for (const browser of browsers) {
+    await settleInBrowser(browser);
+    for (const [owner, edits] of [...browser.heldEdits]) {
+      if (!browser.open.has(owner)) {
+        // only what can't be put is left: changes to elements the room never got
+        const { elements, doc } = edits as { elements: Array<{ el: LiveEl }>; doc: Record<string, unknown> };
+        expect(elements.filter(({ el }) => stored.elements.has(el.id)).length + Object.keys(doc).length, `kept edits of ${owner} left unsaved (seed ${seed})`).toBe(0);
+        browser.heldEdits.delete(owner);
+        loseMissing(edits, stored.elements.values(), stored.doc.appState?.viewBackgroundColor);
+      }
     }
   }
+  await converge();
 
   // a lost edit stored after all (a late frame) is not lost
   for (const token of committed) {
     lost.delete(token);
   }
+  // a tab closed for good while it held another tab's copy (never opened the scene again): its last edits reached the room
+  for (const [key, byTab] of history) {
+    for (const [owner, made] of byTab) {
+      const last = made.at(-1);
+      if (left.has(owner) && last !== undefined) {
+        // (or someone made an edit over it, after taking it)
+        const over = (supersededBy.get(last)?.size ?? 0) > 0;
+        expect(committed.has(last) || lost.has(last) || over, `${key}: ${last} of closed ${owner} stored (seed ${seed})`).toBe(true);
+      }
+    }
+  }
   // nothing made in a tab is lost (unless its tab closed before it left, with another tab's copy kept)
-  for (const tab of tabs) {
+  for (const tab of allTabs) {
     for (let n = 0; n < tab.made; n++) {
       const id = `${tab.name}-e${n}`;
       if (!lost.has(createdWith.get(id)!)) {
