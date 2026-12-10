@@ -92,7 +92,7 @@ await draw(P, [rect("cloudrect1", 100), rect("cloudrect2", 300)]);
 const stored = await onServer(P, NAME);
 ok(!!stored, "the scene is on the server", await serverScenes(P));
 let content = stored ? await serverJson(P, stored.id) : null;
-for (let i = 0; i < 40 && !(content?.elements?.length >= 2); i++) {
+for (let i = 0; i < 40 && (content?.elements?.length ?? 0) < 2; i++) {
   await sleep(500); // NOSONAR S9382: polling in order on purpose
   content = await serverJson(P, stored.id); // NOSONAR S9382: polling in order on purpose
 }

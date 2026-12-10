@@ -241,7 +241,7 @@ const leaveSharedScene = async () => {
 
 /**
  * Accounts with Kurviq cloud move into their cloud space. On kurviq.com only
- * from phase 3 on (the import of the Drive folder: until then an owner would
+ * from phase 2 on (the import of the Drive folder: until then an owner would
  * land in an empty space); in dev and the e2e builds (fake Google) now.
  */
 const CLOUD_SWITCH = import.meta.env.DEV || !!import.meta.env.VITE_APP_GOOGLE_API_BASE;

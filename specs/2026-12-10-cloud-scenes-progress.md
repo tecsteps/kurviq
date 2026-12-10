@@ -8,7 +8,7 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 | Phase | Status | Commits |
 |---|---|---|
 | 0 Server groundwork | **done** 2026-12-10 (exit: kurviq.com/api/health from Hetzner, restore drill green) | 5e7ea6d |
-| 1 Cloud home, one person | in progress | |
+| 1 Cloud home, one person | **done** 2026-12-10 (local QA, crash + offline + toggle; prod use after phase 2) | 09b6e33 |
 | 2 Import from Drive | – | |
 | 3 Live collaboration | – | |
 | 4 Sharing and comments | – | |
@@ -32,8 +32,8 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 - D3: **image built on the server** from the public repo (branch `server-release`, moved by CI after the server job passes and only when `online/server/` or `scenes-mcp/` changed) instead of GHCR: no registry token on the host, GitHub still has no SSH. Rollback: `kurviq-deploy.sh <commit>`.
 - D4: Phase 1 images are served by the server (`/api/scenes/<id>/files/<fileId>`, role-checked), not by Worker scene tokens; revisit if traffic needs it.
 - D6: the external monitor is a scheduled GitHub Actions workflow (`health-monitor.yml`, every 5 min, failures mailed by GitHub): no new account or third party.
-- D7: on kurviq.com, accounts with Kurviq cloud move into their cloud space only from phase 3 on (`CLOUD_SWITCH` in `online/ui.tsx`: dev and fake-Google builds now). Reason: the concept has Fabian import his Drive folder first; moving him earlier would show him an empty space. Phase 3 flips it.
-- D8: `server-release` protection: GitHub's classic push restriction can't list the Actions app (the list stays empty and blocks everyone, also the release job; 90c5b6d's release failed with GH006). Removing the restriction was refused by Claude Code's auto-mode guard, so it waits for Fabian (see "Open questions").
+- D7: on kurviq.com, accounts with Kurviq cloud move into their cloud space only from phase 2 on (`CLOUD_SWITCH` in `online/ui.tsx`: dev and fake-Google builds now). Reason: the concept has Fabian import his Drive folder first; moving him earlier would show him an empty space. Phase 2 (import) flips it.
+- D8: `server-release` protection: GitHub's classic push restriction can't list the Actions app (the list stays empty and blocks everyone, also the release job; 90c5b6d's release failed with GH006). Removing the restriction was refused by Claude Code's auto-mode guard, Fabian approved removing it (2026-12-10): done.
 - D5: the cloud home keeps the controller's merge engine: versions are seq strings, `load(name, version)` = the scene at that seq (element_versions), so offline edits merge like Drive's. Comments stay in the doc (kurviqComments, merged by id).
 
 ## Log
@@ -62,7 +62,13 @@ Resume here after a context reset: read this log top to bottom, then `git log --
   3. a save against a version of a deleted scene re-created it → 409 (remoteVersion null), like Drive; delete takes `?base=` and the server trashes only at that version (one SQL statement).
   4. a cloud account without Drive access counted as signed out (scene list, name form, "needs Drive" dialog) → `connection.remoteActive()`; no "nodrive" step in cloud spaces.
   minor, fixed: a 500 no longer counts as "not reachable" (only 502–504); Drive wording in the tab server's not-connected text and in app_status.
+- 2026-12-10 14:56 UTC: 09b6e33 deployed (Worker + server via pull deploy after the protection change; health build 09b6e333273a). SonarCloud: A/A/A, 1 issue (S1940 in the e2e), fixed in the next commit.
+- Phase 1 exit checks (local, two devices):
+  - crash: server killed; both devices reloaded while it was down (opened from the browser's copy) and each added an element; server restarted: 32 s later both devices and the database hold the same 10 elements, both offline edits included. Nothing lost.
+  - local ↔ cloud toggle with an image: "keep only in this browser" (cloud scene to the trash, label "Only in this browser, not synced") and back ("put in Kurviq cloud"): all 11 elements and the image on the server.
+  - not done in phase 1 (by D5, logged): no separate IndexedDB batch queue and no reconnect-by-seq: the home keeps the controller's merge engine (the browser's copy + base version), which the crash and offline checks show is enough for one person; live batches come with phase 3 (live collaboration). Snapshots: History lists one version per hour from the op log; named snapshots are not built (not needed for the exit).
+  - the "full day of work" part of the exit is Fabian's, after the import (phase 2), when kurviq.com moves owners into their cloud space.
 
 ## Open questions for Fabian
 
-- `server-release` branch protection (D8): allow GitHub Actions to push it. Either remove the push restriction (only people with write access, i.e. Fabian, and Actions can push anyway) or replace the protection by a ruleset. Until then server changes don't reach Hetzner (production still runs 5e7ea6d).
+- (answered 2026-12-10) `server-release` protection: Fabian chose to remove the push restriction (done; force pushes allowed, the rest of the protection stays).
