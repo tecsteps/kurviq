@@ -19,7 +19,8 @@ import { addAction, atLeast } from "./access";
 import { refreshRoles, requireUser, sceneFor } from "./api";
 import { HttpError, json, readJson } from "./http";
 import { linkReadable } from "./publicSnapshot";
-import { sceneById } from "./store";
+import { accountLimits } from "./rateLimit";
+import { inviteeOf, sceneById } from "./store";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -39,8 +40,8 @@ export const MAX_READS = 500;
 
 const EMAIL_RE = /^[^\s@<>(),;:"]{1,64}@[^\s@<>(),;:"]{1,190}\.[^\s@<>(),;:".]{2,63}$/;
 const THREAD_RE = /^[A-Za-z0-9_-]{6,40}$/;
-const MEMBER_ROLES: readonly Role[] = ["read", "comment", "write"];
-const LINK_ACCESS: readonly LinkAccess[] = ["none", "read", "comment", "write"];
+const MEMBER_ROLES: ReadonlySet<unknown> = new Set<Role>(["read", "comment", "write"]);
+const LINK_ACCESS: ReadonlySet<unknown> = new Set<LinkAccess>(["none", "read", "comment", "write"]);
 
 /** an address as stored and compared: trimmed, lowercased; null: not an address */
 export const cleanEmail = (value: unknown): string | null => {
@@ -53,16 +54,32 @@ export const cleanEmail = (value: unknown): string | null => {
 
 const sceneAllowed = sceneFor;
 
-type MemberRow = { email: string; role: Role; user_id: string | null; name: string | null; avatar: string | null; created_at: Date };
+type MemberRow = { email: string; role: Role; accepted: boolean; name: string | null; avatar: string | null; added_by: string | null; created_at: Date };
 
 const membersOf = (ctx: Ctx, sceneId: string) =>
   ctx.sql<MemberRow[]>`
-    select m.email, m.role, m.user_id, u.name, u.avatar, m.created_at
-      from scene_members m left join users u on u.id = m.user_id
+    select m.email, m.role, m.accepted_at is not null as accepted, u.name, u.avatar, i.email as added_by, m.created_at
+      from scene_members m left join users u on u.id = m.user_id left join users i on i.id = m.invited_by
      where m.scene_id = ${sceneId}
      order by m.created_at, m.email`;
 
-const sharingOf = async (ctx: Ctx, scene: SceneRow, role: Role) => {
+/**
+ * Someone added, as the dialog shows them: name and picture only once they
+ * accepted by their own sign-in (before, only the address: adding an address
+ * tells nothing about whether it has an account); who added them for the
+ * owner (an editor's additions stay visible after the editor is removed).
+ */
+export const memberView = (member: MemberRow, ownerView: boolean) => ({
+  email: member.email,
+  role: member.role,
+  name: member.accepted ? member.name : null,
+  avatar: member.accepted ? member.avatar : null,
+  pending: !member.accepted,
+  ...(ownerView ? { addedBy: member.added_by } : {}),
+});
+
+/** the dialog's facts; the people added are listed to those who may add people (the owner, Can edit by their own entry) */
+const sharingOf = async (ctx: Ctx, scene: SceneRow, role: Role, entry: Role | null) => {
   const [owner] = await ctx.sql<{ email: string; name: string | null; avatar: string | null }[]>`select email, name, avatar from users where id = ${scene.owner_id}`;
   const members = await membersOf(ctx, scene.id);
   return {
@@ -74,16 +91,17 @@ const sharingOf = async (ctx: Ctx, scene: SceneRow, role: Role) => {
     linkAccess: scene.link_access,
     membersEnabled: scene.members_enabled !== false,
     owner: { email: owner?.email ?? "", name: owner?.name ?? null, avatar: owner?.avatar ?? null },
-    // who else was added: for those who may add people (Write, the owner); others see only the owner
-    members: (atLeast(role, "write") ? members : []).map((member) => ({ email: member.email, role: member.role, name: member.name, avatar: member.avatar, pending: member.user_id === null })),
+    /** may add people (the owner, Can edit by their own entry; not through the link) */
+    canAdd: atLeast(entry, "write"),
+    members: (atLeast(entry, "write") ? members : []).map((member) => memberView(member, role === "owner")),
   };
 };
 
 /** GET /api/scenes/<id>/members */
 const listMembers = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
   const me = await requireUser(ctx, id);
-  const { scene, role } = await sceneAllowed(ctx, sceneId, me, "members.list");
-  json(res, 200, await sharingOf(ctx, scene, role));
+  const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, "members.list");
+  json(res, 200, await sharingOf(ctx, scene, role, entry));
 };
 
 /** POST /api/scenes/<id>/members {email, role} */
@@ -94,13 +112,14 @@ const addMember = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: 
   if (!email) {
     throw new HttpError(400, "Not an email address");
   }
-  if (!MEMBER_ROLES.includes(body.role as Role)) {
+  if (!MEMBER_ROLES.has(body.role)) {
     throw new HttpError(400, "role: read, comment or write");
   }
   const memberRole = body.role as Role;
-  const { scene, role } = await sceneAllowed(ctx, sceneId, me, addAction(memberRole));
+  const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, addAction(memberRole));
+  accountLimits.check("addMember", me.id);
   const [owner] = await ctx.sql<{ email: string }[]>`select email from users where id = ${scene.owner_id}`;
-  if (owner && owner.email.toLowerCase() === email) {
+  if (owner?.email.toLowerCase() === email) {
     throw new HttpError(400, "That is the scene's owner");
   }
   const [existing] = await ctx.sql<{ role: Role }[]>`select role from scene_members where scene_id = ${scene.id} and lower(email) = ${email}`;
@@ -113,14 +132,15 @@ const addMember = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: 
       throw new HttpError(413, `A scene can be shared with at most ${MAX_MEMBERS} people`);
     }
   }
-  // an account with this address already: the entry is theirs now (else when they first sign in, ./store.ts userOf)
-  const [account] = await ctx.sql<{ id: string }[]>`select id from users where lower(email) = ${email} and deleted_at is null order by created_at limit 1`;
+  // the account whose current, Google-verified address this is: the entry is theirs now (else when they sign in, ./store.ts userOf);
+  // the answer is the same either way (pending until their own sign-in accepts it)
+  const account = await inviteeOf(ctx.sql, email);
   await ctx.sql`
     insert into scene_members (scene_id, user_id, email, role, invited_by)
-    values (${scene.id}, ${account?.id ?? null}, ${email}, ${memberRole}, ${me.id})
+    values (${scene.id}, ${account}, ${email}, ${memberRole}, ${me.id})
     on conflict (scene_id, lower(email)) do update set role = excluded.role, user_id = coalesce(scene_members.user_id, excluded.user_id)`;
   await refreshRoles(ctx, scene.id);
-  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role));
+  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role, entry));
 };
 
 /** DELETE /api/scenes/<id>/members?email= (the owner; or someone removing themselves) */
@@ -131,18 +151,19 @@ const removeMember = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, url
     throw new HttpError(400, "Not an email address");
   }
   const leaving = email === me.email.toLowerCase();
-  const { scene, role } = await sceneAllowed(ctx, sceneId, me, leaving ? "members.list" : "members.remove");
+  const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, leaving ? "members.list" : "members.remove");
   await ctx.sql`delete from scene_members where scene_id = ${scene.id} and lower(email) = ${email}`;
   await refreshRoles(ctx, scene.id);
-  json(res, 200, leaving ? { ok: true } : await sharingOf(ctx, scene, role));
+  json(res, 200, leaving ? { ok: true } : await sharingOf(ctx, scene, role, entry));
 };
 
 /** PATCH /api/scenes/<id>/sharing {linkAccess?, membersEnabled?} */
 const changeSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
   const me = await requireUser(ctx, id);
-  const { scene, role } = await sceneAllowed(ctx, sceneId, me, "sharing.change");
+  const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, "sharing.change");
+  accountLimits.check("sharing", me.id);
   const body = await readJson<{ linkAccess?: unknown; membersEnabled?: unknown }>(req);
-  if (body.linkAccess !== undefined && !LINK_ACCESS.includes(body.linkAccess as LinkAccess)) {
+  if (body.linkAccess !== undefined && !LINK_ACCESS.has(body.linkAccess)) {
     throw new HttpError(400, "linkAccess: none, read, comment or write");
   }
   if (body.membersEnabled !== undefined && typeof body.membersEnabled !== "boolean") {
@@ -153,7 +174,7 @@ const changeSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMes
   await ctx.sql`update scenes set link_access = ${link}, members_enabled = ${members} where id = ${scene.id}`;
   await refreshRoles(ctx, scene.id);
   await ctx.snapshots.refresh(scene.id);
-  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role));
+  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role, entry));
 };
 
 /** GET /api/scenes/<id>/reads */

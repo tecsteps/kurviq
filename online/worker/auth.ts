@@ -101,7 +101,8 @@ const SCOPES = [
 ];
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
-export type GoogleUser = { email: string; name: string | null; avatarUrl: string | null };
+/** verified: Google verified the address (email_verified); sessions from before it was kept have none (read as not verified until the next token refresh) */
+export type GoogleUser = { email: string; name: string | null; avatarUrl: string | null; verified?: boolean };
 
 export type Session = {
   /** access token and when it expires (ms) */
@@ -251,7 +252,20 @@ const userOf = (idToken: string | undefined): GoogleUser | null => {
     email: String(claims.email),
     name: claims.name ? String(claims.name) : null,
     avatarUrl: claims.picture ? String(claims.picture) : null,
+    verified: emailVerified(claims),
   };
+};
+
+/** Google says it verified the address (a boolean; older tokens sent the string "true") */
+export const emailVerified = (claims: { email_verified?: unknown } | null) => claims?.email_verified === true || claims?.email_verified === "true";
+
+/** the session's user after a token refresh: whether the address is verified, from the new ID token (same address only) */
+export const refreshedUser = (user: GoogleUser, idToken: string | undefined): GoogleUser => {
+  const claims = idClaims(idToken);
+  if (!claims?.email || String(claims.email).toLowerCase() !== user.email.toLowerCase()) {
+    return user;
+  }
+  return { ...user, verified: emailVerified(claims) };
 };
 
 /** Google's stable account id (the email can change) */
@@ -293,6 +307,7 @@ const refresh = async (env: AuthEnv, session: Session): Promise<Session | "expir
     ae: access.expiresAt,
     drive: access.scope ? grantsDrive(access.scope) : session.drive,
     sub: session.sub ?? subOf(access.idToken),
+    user: refreshedUser(session.user, access.idToken),
   };
 };
 

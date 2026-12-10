@@ -19,7 +19,6 @@ import { BatchRefused } from "./room/core";
 
 import type { WebSocket } from "ws";
 
-import type { Ctx } from "./api";
 import type { Conn, Person, PresenceKind, Room } from "./room/room";
 import type { Role, UserRow } from "./store";
 
@@ -27,6 +26,8 @@ import type { Role, UserRow } from "./store";
 export const BUCKET = { rate: 60, burst: 200 };
 /** the largest message a tab may send (big batches come in parts) */
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+/** a socket that hasn't said hello by then is closed (it holds no room, and its access is read only when it joins) */
+export const HELLO_MS = 10_000;
 
 export class TokenBucket {
   private tokens: number;
@@ -61,7 +62,12 @@ export const personOf = (connId: string, user: UserRow | null, role: Role): Pers
   role,
 });
 
-export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow | null, role: Role) => {
+/**
+ * A socket into a scene's room. `roomOf` names the scene's room when the tab
+ * says hello (the one open then: a room dropped or unloaded since the socket
+ * opened is never joined); the room reads the tab's access again as it joins.
+ */
+export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | null, role: Role, helloMs = HELLO_MS) => {
   const connId = randomUUID();
   const conn: Conn = {
     id: connId,
@@ -77,6 +83,13 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
   };
   const bucket = new TokenBucket(BUCKET.rate, BUCKET.burst);
   let joined = false;
+  let room: Room | null = null;
+  const helloTimer = setTimeout(() => {
+    if (!joined) {
+      ws.close(4408, "No hello");
+    }
+  }, helloMs);
+  helloTimer.unref?.();
 
   const hello = async (message: any) => {
     if (joined) {
@@ -88,10 +101,12 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
       return;
     }
     joined = true;
+    clearTimeout(helloTimer);
+    room = roomOf();
     await room.join(conn, sinceOf(message.seq), pendingOf(message.pending)).catch(() => ws.close(1011, "Could not open the scene"));
   };
 
-  const update = async (message: any) => {
+  const update = async (room: Room, message: any) => {
     const batch = message.batch;
     const action = updateAction(batch);
     if (!allowed({ role: conn.person.role, signedIn: !!user }, action)) {
@@ -117,21 +132,31 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
       return;
     }
     const message = parseMessage(data.toString());
+    if (message?.t === "hello") {
+      await hello(message);
+      return;
+    }
+    // nothing before the tab is in the room (not even a pong: a socket without a hello is closed, HELLO_MS)
+    if (!room?.conns.has(connId)) {
+      return;
+    }
     if (message?.t === "ping") {
       conn.send({ t: "pong" });
-    } else if (message?.t === "hello") {
-      await hello(message);
-    } else if (joined && message?.t === "update") {
-      await update(message);
-    } else if (joined) {
+    } else if (message?.t === "update") {
+      await update(room, message);
+    } else {
       const presence = presenceOf(message);
       if (presence) {
         room.presence(connId, presence.kind, presence.value);
       }
     }
   });
-  ws.on("close", () => room.leave(connId));
-  ws.on("error", () => room.leave(connId));
+  const gone = () => {
+    clearTimeout(helloTimer);
+    room?.leave(connId);
+  };
+  ws.on("close", gone);
+  ws.on("error", gone);
   return conn;
 };
 

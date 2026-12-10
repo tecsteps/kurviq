@@ -53,6 +53,13 @@ export interface RoomStore {
   changedSince(since: number): Promise<string[] | null>;
   /** a change was committed as `seq` (the public snapshot follows, ../publicSnapshot.ts) */
   committed?(seq: number): void;
+  /**
+   * A person's access as the database has it now (../access.ts): their role
+   * (null: none) and whether the scene is in the trash (or gone). Asked when a
+   * tab joins and before every commit, so a removal or a trash always wins
+   * over a socket opened, or a change queued, before it.
+   */
+  access?(userId: string | null): Promise<{ role: Role | null; trashed: boolean }>;
 }
 
 export type SubmitResult = { seq: number; accepted: Accepted | null; duplicate?: boolean };
@@ -90,6 +97,12 @@ export class Room {
    */
   private readonly abandoned = new Map<string, number>();
   readonly conns = new Map<string, Conn>();
+  /** tabs between their hello and their init: their access is read again before they are in */
+  private readonly joining = new Map<string, Conn>();
+  /** joining tabs whose access changed while it was being read */
+  private readonly recheck = new Set<string>();
+  /** closed for good (dropped: trashed or deleted; shutdown): nobody joins it any more */
+  closed = false;
   /** cursors, selections and previews waiting for the next tick, by sender */
   private readonly pending = new Map<string, Record<string, unknown>>();
   private tick: ReturnType<typeof setTimeout> | null = null;
@@ -199,7 +212,9 @@ export class Room {
   }
 
   /** inside the queue: apply on a copy, check, commit, swap in, broadcast */
-  private async apply(batch: Batch, state: SceneState, { by, role, email, kind = "user", origin }: Submitter): Promise<SubmitResult> {
+  private async apply(batch: Batch, state: SceneState, who: Submitter): Promise<SubmitResult> {
+    const { by, email, kind = "user", origin } = who;
+    const role = await this.roleNow(who);
     const draft: SceneState = { seq: state.seq, elements: new Map(state.elements), doc: state.doc };
     const accepted = applyBatch(draft, batch, { now: this.now(), stamp: nonce });
     await checkRole(state, accepted, role, email, this.now());
@@ -210,6 +225,9 @@ export class Room {
     try {
       seq = await this.store.commit({ expected: state.seq, accepted, doc: draft.doc, by, kind, batchId: batch.id });
     } catch (error) {
+      if (error instanceof BatchRefused) {
+        throw error; // refused by the database (the scene went to the trash): nothing was stored
+      }
       // stored or not (an answer lost after COMMIT): read the scene again before the next change
       this.state = null;
       this.unsure = { seq: state.seq, batchId: batch.id };
@@ -225,6 +243,46 @@ export class Room {
   }
 
   /**
+   * The role a change is checked against: the database's now (a change queued
+   * before a removal, a role change or a trash lands after it), else the one
+   * it was sent with. Nothing lands in a trashed scene.
+   */
+  private async roleNow(who: Submitter): Promise<Role | null> {
+    if (!this.store.access) {
+      return who.role;
+    }
+    const now = await this.store.access(who.by);
+    if (now.trashed) {
+      throw new BatchRefused("This scene is in the trash");
+    }
+    if (who.by === null) {
+      return who.role; // the server's own changes (no person)
+    }
+    if (!now.role) {
+      throw new BatchRefused("You no longer have access to this scene");
+    }
+    return now.role;
+  }
+
+  /**
+   * A joining tab's access, read from the database (null: none any more).
+   * Read again if it changed while it was read (`setRole`), so nothing
+   * changes between the last read and the tab being in.
+   */
+  private async joinRole(conn: Conn): Promise<Role | null> {
+    if (!this.store.access || !conn.person.userId) {
+      return conn.person.role;
+    }
+    let role: Role | null;
+    do {
+      this.recheck.delete(conn.id);
+      const now = await this.store.access(conn.person.userId); // NOSONAR S9382: read again only when it changed meanwhile
+      role = now.role;
+    } while (this.recheck.has(conn.id));
+    return role;
+  }
+
+  /**
    * A tab joined: everything it needs to start (only what changed since
    * `since`, if that is known), and which of its unanswered batches
    * (`pending`) the room has (`landed`).
@@ -235,40 +293,81 @@ export class Room {
       conn.close(4429, "This scene has the most people it can take right now");
       return;
     }
+    if (this.closed) {
+      conn.close(4410, "This scene is gone");
+      return;
+    }
     this.lastActive = this.now();
+    this.joining.set(conn.id, conn);
     // read inside the queue: no batch can land between the state and the join
     await this.serial(async () => {
       const state = await this.current();
-      let elements: El[] = orderedElements(state.elements.values());
-      let full = true;
-      if (since !== null && since <= state.seq) {
-        const ids = since === state.seq ? [] : await this.store.changedSince(since);
-        if (ids) {
-          elements = ids.map((id) => state.elements.get(id)).filter((el): el is El => !!el);
-          full = false;
-        }
+      const { elements, full } = await this.startOf(state, since);
+      const landed = await this.landedOf(pending);
+      // the role as it is now (removed, changed or trashed since the socket opened); then nothing awaits until the tab is in
+      const role = await this.joinRole(conn);
+      if (this.admit(conn, role)) {
+        conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
+        this.conns.set(conn.id, conn);
+        this.broadcast({ t: "join", person: conn.person }, conn.id);
       }
-      const landed: string[] = [];
-      const now = this.now();
-      for (const [id, at] of this.abandoned) {
-        if (now - at > ABANDONED_MS) {
-          this.abandoned.delete(id);
-        }
-      }
-      for (const id of pending) {
-        if ((await this.store.seqOfBatch(id)) !== null) { // NOSONAR S9382: one id at a time, at most 200
-          landed.push(id);
-        } else {
-          this.abandoned.set(id, now); // the tab sends it again under a new id
-        }
-      }
-      if (!conn.isOpen()) {
-        return; // closed while the scene loaded
-      }
-      conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
-      this.conns.set(conn.id, conn);
-      this.broadcast({ t: "join", person: conn.person }, conn.id);
+    }).finally(() => {
+      this.joining.delete(conn.id);
+      this.recheck.delete(conn.id);
     });
+  }
+
+  /** what a joining tab gets: the elements changed since `since` when that is known, else all */
+  private async startOf(state: SceneState, since: number | null): Promise<{ elements: El[]; full: boolean }> {
+    if (since !== null && since <= state.seq) {
+      const ids = since === state.seq ? [] : await this.store.changedSince(since);
+      if (ids) {
+        return { elements: ids.map((id) => state.elements.get(id)).filter((el): el is El => !!el), full: false };
+      }
+    }
+    return { elements: orderedElements(state.elements.values()), full: true };
+  }
+
+  /** which of a joining tab's unanswered batches the room has; the others it gave up on (sent again under new ids) */
+  private async landedOf(pending: readonly string[]) {
+    const landed: string[] = [];
+    const now = this.now();
+    for (const [id, at] of this.abandoned) {
+      if (now - at > ABANDONED_MS) {
+        this.abandoned.delete(id);
+      }
+    }
+    for (const id of pending) {
+      if ((await this.store.seqOfBatch(id)) !== null) { // NOSONAR S9382: one id at a time, at most 200
+        landed.push(id);
+      } else {
+        this.abandoned.set(id, now); // the tab sends it again under a new id
+      }
+    }
+    return landed;
+  }
+
+  /** may the joining tab come in with `role` (closed and told why when not) */
+  private admit(conn: Conn, role: Role | null) {
+    if (!conn.isOpen()) {
+      return false; // closed while the scene loaded
+    }
+    if (this.closed) {
+      conn.close(4410, "This scene is gone");
+      return false;
+    }
+    if (!role) {
+      conn.send({ t: "access", role: null });
+      conn.close(4403, "You no longer have access to this scene");
+      return false;
+    }
+    conn.person.role = role;
+    return true;
+  }
+
+  /** the accounts with a tab in the room or joining it (whose access ../api.ts refreshRoles checks again) */
+  userIds() {
+    return new Set([...this.conns.values(), ...this.joining.values()].flatMap((conn) => (conn.person.userId ? [conn.person.userId] : [])));
   }
 
   leave(connId: string) {
@@ -328,6 +427,11 @@ export class Room {
 
   /** someone's access changed: tell their sockets (null: removed, closed) */
   setRole(userId: string, role: Role | null) {
+    for (const conn of this.joining.values()) {
+      if (conn.person.userId === userId) {
+        this.recheck.add(conn.id); // its join reads its access again before it is in
+      }
+    }
     for (const conn of this.conns.values()) {
       if (conn.person.userId === userId) {
         if (role === conn.person.role) {
@@ -347,7 +451,8 @@ export class Room {
 
   /** close every socket (shutdown, deletion): tabs reconnect or are told why */
   closeAll(code: number, reason: string) {
-    for (const conn of this.conns.values()) {
+    this.closed = true;
+    for (const conn of [...this.conns.values(), ...this.joining.values()]) {
       conn.close(code, reason);
     }
     this.conns.clear();
@@ -362,7 +467,7 @@ export class Room {
   }
 
   get idle() {
-    return this.conns.size === 0;
+    return this.conns.size === 0 && this.joining.size === 0;
   }
 }
 

@@ -2,7 +2,8 @@
 // written to in the last minute. A room is made on first use and unloaded 60 s
 // after it went quiet, so memory holds only the scenes in use.
 
-import { loadState, commitBatch, seqOfBatch, opsSince } from "../store";
+import { accessOf } from "../access";
+import { loadState, commitBatch, sceneById, seqOfBatch, opsSince } from "../store";
 import { Room } from "./room";
 
 import type { Sql } from "../db";
@@ -14,6 +15,13 @@ export const roomStoreOf = (sql: Sql, sceneId: string): RoomStore => ({
   load: () => loadState(sql, sceneId),
   commit: (args) => commitBatch(sql, { sceneId, ...args }),
   seqOfBatch: (batchId) => seqOfBatch(sql, sceneId, batchId),
+  access: async (userId) => {
+    const scene = await sceneById(sql, sceneId);
+    if (!scene) {
+      return { role: null, trashed: true }; // deleted
+    }
+    return { role: (await accessOf(sql, scene, userId)).role, trashed: !!scene.trashed_at };
+  },
   changedSince: async (since) => {
     const ops = await opsSince(sql, sceneId, since, 2_000);
     // too many, or the oldest needed were pruned: the tab gets everything
@@ -53,7 +61,7 @@ export class Rooms {
     return this.rooms.get(sceneId) ?? null;
   }
 
-  /** forget a room (deleted scene, or its state must be read again) */
+  /** forget a room (deleted scene, or its state must be read again): its tabs are closed, nobody joins it any more */
   drop(sceneId: string, reason?: string) {
     const room = this.rooms.get(sceneId);
     if (room) {

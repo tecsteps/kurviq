@@ -1336,6 +1336,18 @@ const useCloudLink = (name: string | null) => {
   return link;
 };
 
+/** how a copy-link button looks: an icon only, or labelled */
+const copyLinkLook = (iconOnly: boolean | undefined) =>
+  iconOnly ? { label: "", icon: LINK_ICON, className: "scenes-icon-btn" } : { label: "Copy link", icon: undefined, className: undefined };
+
+/** the tip of a Drive scene's copy-link button */
+const driveLinkTip = (item: SceneListItem) => {
+  if (!item.fileId) {
+    return "Not in Google Drive yet: you can copy its link once it has synced";
+  }
+  return `Copies the link to this scene (${item.public ? "anyone with it can view it" : "only people you share it with can open it"})`;
+};
+
 export const SceneSharing = ({ item, iconOnly }: { item: SceneListItem; iconOnly?: boolean }) => {
   useConnection();
   usePubName(item.name === null ? null : item.fileId);
@@ -1343,28 +1355,12 @@ export const SceneSharing = ({ item, iconOnly }: { item: SceneListItem; iconOnly
   if (item.name === null || !isShareable(item)) {
     return null;
   }
+  const look = copyLinkLook(iconOnly);
   if (isCloudSpace(currentSpace)) {
-    return (
-      <CopyLink
-        link={cloudLink}
-        label={iconOnly ? "" : "Copy link"}
-        icon={iconOnly ? LINK_ICON : undefined}
-        className={iconOnly ? "scenes-icon-btn" : undefined}
-        tip={cloudLink ? "Copies the link to this scene (it opens for the people you share it with)" : "Not in Kurviq cloud yet: you can copy its link once it has synced"}
-      />
-    );
+    const tip = cloudLink ? "Copies the link to this scene (it opens for the people you share it with)" : "Not in Kurviq cloud yet: you can copy its link once it has synced";
+    return <CopyLink link={cloudLink} {...look} tip={tip} />;
   }
-  const name = item.name;
-  const audience = item.public ? "anyone with it can view it" : "only people you share it with can open it";
-  return (
-    <CopyLink
-      link={item.fileId ? sceneLink(item.fileId, name) : null}
-      label={iconOnly ? "" : "Copy link"}
-      icon={iconOnly ? LINK_ICON : undefined}
-      className={iconOnly ? "scenes-icon-btn" : undefined}
-      tip={item.fileId ? `Copies the link to this scene (${audience})` : "Not in Google Drive yet: you can copy its link once it has synced"}
-    />
-  );
+  return <CopyLink link={item.fileId ? sceneLink(item.fileId, item.name) : null} {...look} tip={driveLinkTip(item)} />;
 };
 
 /**

@@ -22,8 +22,10 @@ const badKey = await keyFor(`${SECRET}-not-it`);
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const RUN = Date.now();
 
-const OWNER = { sub: `perm-o-${RUN}`, email: `owner${RUN}@example.com`, name: "Owner", avatar: null };
-const ME = { sub: `perm-m-${RUN}`, email: `me${RUN}@example.com`, name: "Me", avatar: null };
+// verified: Google verified the address (invitations bind only then); one owner per cell (the per-account limits on making scenes and adding people)
+let owners = 0;
+const newOwner = () => ({ sub: `perm-o-${RUN}-${++owners}`, email: `owner${RUN}-${owners}@example.com`, name: "Owner", avatar: null, verified: true });
+const ME = { sub: `perm-m-${RUN}`, email: `me${RUN}@example.com`, name: "Me", avatar: null, verified: true };
 const THIRD = `third${RUN}@example.com`;
 
 /** the signed headers; expired: signed with another secret (the Worker's signature is refused) */
@@ -67,22 +69,23 @@ const as = (method, path, user, body) => ({ method, path, user, body });
 
 /** a fresh scene with an image and a third person added (Read-only), set up for one actor; who acts and how */
 const setup = async (actor) => {
+  const owner = newOwner();
   const name = `perm ${actor} ${crypto.randomUUID().slice(0, 8)}`;
   const id = await (async () => {
     const path = "/api/scenes";
-    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, OWNER)), "content-type": "application/json" }, body: JSON.stringify({ name, json: sceneJson([rect("r1", 0)]) }) }); // NOSONAR S7044: the local server under test
+    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, owner)), "content-type": "application/json" }, body: JSON.stringify({ name, json: sceneJson([rect("r1", 0)]) }) }); // NOSONAR S7044: the local server under test
     return (await res.json()).id;
   })();
   assert.ok(id, `scene for ${actor}`);
-  assert.equal(await request("PUT", `/api/scenes/${id}/files/img-1`, OWNER, { raw: PNG, type: "image/png" }), 200);
-  assert.equal(await request("POST", `/api/scenes/${id}/members`, OWNER, { body: { email: THIRD, role: "read" } }), 200);
-  const member = (role) => request("POST", `/api/scenes/${id}/members`, OWNER, { body: { email: ME.email, role } });
-  const link = (linkAccess) => request("PATCH", `/api/scenes/${id}/sharing`, OWNER, { body: { linkAccess } });
+  assert.equal(await request("PUT", `/api/scenes/${id}/files/img-1`, owner, { raw: PNG, type: "image/png" }), 200);
+  assert.equal(await request("POST", `/api/scenes/${id}/members`, owner, { body: { email: THIRD, role: "read" } }), 200);
+  const member = (role) => request("POST", `/api/scenes/${id}/members`, owner, { body: { email: ME.email, role } });
+  const link = (linkAccess) => request("PATCH", `/api/scenes/${id}/sharing`, owner, { body: { linkAccess } });
   let user = ME;
   let expired = false;
   switch (actor) {
     case "owner":
-      user = OWNER;
+      user = owner;
       break;
     case "write":
     case "comment":
@@ -103,11 +106,15 @@ const setup = async (actor) => {
       break;
     case "removed":
       await member("write");
-      assert.equal(await request("DELETE", `/api/scenes/${id}/members?email=${encodeURIComponent(ME.email)}`, OWNER), 200);
+      assert.equal(await request("DELETE", `/api/scenes/${id}/members?email=${encodeURIComponent(ME.email)}`, owner), 200);
       break;
     case "members-off":
       await member("write");
-      assert.equal(await request("PATCH", `/api/scenes/${id}/sharing`, OWNER, { body: { membersEnabled: false } }), 200);
+      assert.equal(await request("PATCH", `/api/scenes/${id}/sharing`, owner, { body: { membersEnabled: false } }), 200);
+      break;
+    case "read-link-write":
+      await member("read");
+      await link("write");
       break;
     case "expired":
       await member("write");
@@ -116,7 +123,7 @@ const setup = async (actor) => {
     default:
       break;
   }
-  return { id, user, expired, actingUser: user ?? ME };
+  return { id, user, expired, actingUser: user ?? ME, owner };
 };
 
 /** the HTTP actions: the request each makes */
@@ -148,11 +155,13 @@ const HTTP = {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** a socket into the scene's room (null: refused), with what it receives */
-const socket = async (id, user, expired = false) => {
+const socket = async (id, user, expired = false, { hello = true } = {}) => {
   const path = `/api/scenes/${id}/live`;
   const ws = new WebSocket(SERVER.replace("http", "ws") + path, { headers: await headers("GET", path, user, expired) }); // NOSONAR S7044: the local server under test
   const inbox = [];
+  const closed = { code: null };
   ws.on("message", (data) => inbox.push(JSON.parse(data.toString())));
+  ws.on("close", (code) => (closed.code = code));
   const opened = await new Promise((resolve) => {
     ws.on("open", () => resolve(true));
     ws.on("error", () => resolve(false));
@@ -161,11 +170,18 @@ const socket = async (id, user, expired = false) => {
   if (!opened) {
     return null;
   }
-  ws.send(JSON.stringify({ t: "hello", v: 1 }));
-  for (let i = 0; i < 50 && !inbox.some((m) => m.t === "init"); i++) {
+  const me = { ws, inbox, closed, send: (message) => ws.send(JSON.stringify(message)) };
+  if (hello) {
+    await sayHello(me);
+  }
+  return me;
+};
+
+const sayHello = async (me) => {
+  me.send({ t: "hello", v: 1 });
+  for (let i = 0; i < 50 && !me.inbox.some((m) => m.t === "init") && me.closed.code === null; i++) {
     await sleep(20); // NOSONAR S9382: waiting for the room's init
   }
-  return { ws, inbox, send: (message) => ws.send(JSON.stringify(message)) };
 };
 
 const waitFor = async (inbox, check, ms = 600) => {
@@ -219,7 +235,7 @@ const MESSAGES = {
 assert.deepEqual(Object.keys(matrix).sort((a, b) => a.localeCompare(b)), [...Object.keys(HTTP), ...Object.keys(MESSAGES)].sort((a, b) => a.localeCompare(b)), "every action of the table has a request here");
 
 const cell = async (actor, action) => {
-  const { id, user, expired, actingUser } = await setup(actor);
+  const { id, user, expired, actingUser, owner } = await setup(actor);
   if (HTTP[action]) {
     const call = await HTTP[action](id, actingUser);
     return ok(await request(call.method, call.path, user, { body: call.body, raw: call.raw, type: call.type, expired }));
@@ -228,7 +244,7 @@ const cell = async (actor, action) => {
   if (!me) {
     return false;
   }
-  const other = await socket(id, OWNER);
+  const other = await socket(id, owner);
   try {
     return await MESSAGES[action](me, other, actingUser);
   } finally {
@@ -248,9 +264,147 @@ for (const action of Object.keys(matrix)) {
   if (!good) {
     failed++;
   }
-  lines.push(`${good ? "PASS" : "FAIL"} ${action.padEnd(20)} ${row}${good ? "" : `  expected ${matrix[action]}`}`);
+  const expected = good ? "" : "  expected " + matrix[action];
+  lines.push(`${good ? "PASS" : "FAIL"} ${action.padEnd(20)} ${row}${expected}`);
 }
 console.log(`actors: ${actors.join(", ")}`);
 console.log(lines.join("\n"));
 console.log(failed ? `${failed} row(s) differ` : `permission matrix: all ${Object.keys(matrix).length} × ${actors.length} cells as expected`);
-process.exit(failed ? 1 : 0);
+
+// -----------------------------------------------------------------------------
+// scenarios (security review of phase 4): removal, trash and the link always win
+// -----------------------------------------------------------------------------
+
+let scenarioFailures = 0;
+const check = (cond, what, detail) => {
+  console.log(`${cond ? "PASS" : "FAIL"} ${what}${cond || detail === undefined ? "" : " " + JSON.stringify(detail).slice(0, 300)}`);
+  if (!cond) scenarioFailures++;
+};
+const until = async (fn, ms = 3_000) => {
+  for (let waited = 0; waited < ms; waited += 50) {
+    if (await fn()) return true; // NOSONAR S9382: polling in order on purpose
+    await sleep(50); // NOSONAR S9382: polling in order on purpose
+  }
+  return false;
+};
+const readScene = async (id, user) => {
+  const path = `/api/scenes/${id}`;
+  const res = await fetch(SERVER + path, { headers: await headers("GET", path, user) }); // NOSONAR S7044: the local server under test
+  return { status: res.status, body: res.ok ? await res.json() : null, version: res.headers.get("x-kurviq-version") };
+};
+const person = (tag, verified = true) => ({ sub: `perm-${tag}-${RUN}`, email: `${tag}${RUN}@example.com`, name: tag, avatar: null, verified });
+/** a scene of a new owner with `who` added as `role` */
+const sharedScene = async (who, role) => {
+  const { id, owner } = await setup("owner");
+  assert.equal(await request("POST", `/api/scenes/${id}/members`, owner, { body: { email: who.email, role } }), 200);
+  return { id, owner };
+};
+const removeMember = (id, owner, who) => request("DELETE", `/api/scenes/${id}/members?email=${encodeURIComponent(who.email)}`, owner);
+const move = (n, version) => ({ el: rect("r1", n, version), base: 1, fields: ["x"] });
+
+// 1. kicked while connected
+{
+  const who = person("kick");
+  const { id, owner } = await sharedScene(who, "write");
+  const me = await socket(id, who);
+  check(me?.inbox.some((m) => m.t === "init"), "kick: the member is in the room");
+  await removeMember(id, owner, who);
+  check(await until(() => me.closed.code === 4403), "kick: removed while connected, the socket is closed (4403)", me.closed);
+}
+
+// 2. a socket that never said hello: no answer, refused when it says it after a removal, closed after a while
+{
+  const who = person("nohello");
+  const { id, owner } = await sharedScene(who, "write");
+  const quiet = await socket(id, who, false, { hello: false });
+  quiet.send({ t: "ping" });
+  quiet.send({ t: "update", batch: { id: `q-${crypto.randomUUID()}`, elements: [move(77, 2)] } });
+  await sleep(500);
+  check(quiet.inbox.length === 0, "un-joined socket: no pong, no answer before its hello", quiet.inbox);
+  await removeMember(id, owner, who);
+  await sayHello(quiet);
+  check(!quiet.inbox.some((m) => m.t === "init") && (await until(() => quiet.closed.code === 4403)), "un-joined socket: removed before its hello, refused at the hello (4403)", { inbox: quiet.inbox, closed: quiet.closed });
+  const idle = await socket(id, owner, false, { hello: false });
+  check(await until(() => idle.closed.code === 4408, 13_000), "un-joined socket: closed when no hello comes (4408)", idle.closed);
+  check((await readScene(id, owner)).body?.elements.find((e) => e.id === "r1")?.x === 0, "un-joined socket: its update never landed");
+}
+
+// 3. batches in flight when the removal comes: none lands after it
+{
+  const who = person("inflight");
+  const { id, owner } = await sharedScene(who, "write");
+  const me = await socket(id, who);
+  for (let i = 0; i < 40; i++) {
+    me.send({ t: "update", batch: { id: `f-${i}-${crypto.randomUUID()}`, elements: [move(100 + i, 2 + i)] } });
+  }
+  await removeMember(id, owner, who);
+  const atRemoval = (await readScene(id, owner)).version;
+  await sleep(1_000);
+  const later = (await readScene(id, owner)).version;
+  check(atRemoval === later, "in-flight batches: nothing of the removed member lands after the removal", { atRemoval, later });
+}
+
+// 4. a trashed scene: the members' sockets close, nothing lands, no new socket; the owner's save is refused too
+{
+  const who = person("trash");
+  const { id, owner } = await sharedScene(who, "write");
+  const inRoom = await socket(id, who);
+  const waiting = await socket(id, who, false, { hello: false });
+  assert.equal(await request("DELETE", `/api/scenes/${id}`, owner), 200);
+  check(await until(() => inRoom.closed.code !== null), "trash: the member's open socket is closed", inRoom.closed);
+  await sayHello(waiting);
+  check(!waiting.inbox.some((m) => m.t === "init") && (await until(() => waiting.closed.code !== null)), "trash: a socket opened before it can't join after it", { inbox: waiting.inbox.map((m) => m.t), closed: waiting.closed });
+  check((await socket(id, who)) === null, "trash: no new socket for a member");
+  const save = { json: sceneJson([rect("r1", 500)]), batch: `t-${crypto.randomUUID()}` };
+  check((await request("PUT", `/api/scenes/${id}`, who, { body: save })) === 404, "trash: a member's save is refused (404)");
+  check(!ok(await request("PUT", `/api/scenes/${id}`, owner, { body: save })), "trash: nothing lands while trashed, not even the owner's save");
+}
+
+// 5. a role through the link adds nobody (else they keep access once the link is off)
+{
+  const who = person("linkonly");
+  const alt = person("alt");
+  const { id, owner } = await setup("owner");
+  assert.equal(await request("PATCH", `/api/scenes/${id}/sharing`, owner, { body: { linkAccess: "write" } }), 200);
+  check((await request("POST", `/api/scenes/${id}/members`, who, { body: { email: who.email, role: "comment" } })) === 403, "link-write: can't add themselves");
+  check((await request("POST", `/api/scenes/${id}/members`, who, { body: { email: alt.email, role: "read" } })) === 403, "link-write: can't add another account");
+  await request("PATCH", `/api/scenes/${id}/sharing`, owner, { body: { linkAccess: "none" } });
+  check((await readScene(id, who)).status === 404 && (await readScene(id, alt)).status === 404, "link off: no access left");
+}
+
+// 6. a commenter smuggles element and setting changes: in a save and in a live batch
+{
+  const who = person("smuggle");
+  const { id } = await sharedScene(who, "comment");
+  const before = (await readScene(id, who)).body;
+  const json = JSON.stringify({ ...JSON.parse(sceneJson([rect("r1", 999)], [await commentBy(who, `c-${crypto.randomUUID().slice(0, 12)}`)])), appState: { viewBackgroundColor: "#000000" } });
+  check(ok(await request("PUT", `/api/scenes/${id}`, who, { body: { json, batch: `s-${crypto.randomUUID()}` } })), "commenter save: taken (its comment)");
+  const after = (await readScene(id, who)).body;
+  check(after.elements.find((e) => e.id === "r1")?.x === 0 && after.appState?.viewBackgroundColor === before.appState?.viewBackgroundColor && after.kurviqComments?.length === 1, "commenter save: only the comment landed (element and background unchanged)", { x: after.elements.find((e) => e.id === "r1")?.x, bg: after.appState?.viewBackgroundColor, comments: after.kurviqComments?.length });
+  const me = await socket(id, who);
+  me.send({ t: "update", batch: { id: `sa-${crypto.randomUUID()}`, doc: { appState: { viewBackgroundColor: "#ff0000" }, kurviqComments: [] } } });
+  me.send({ t: "update", batch: { id: `se-${crypto.randomUUID()}`, elements: [move(555, 9)] } });
+  check(await until(() => me.inbox.filter((m) => m.t === "refused").length === 2), "commenter batch: settings and elements refused", me.inbox.map((m) => m.t));
+  me.ws.close();
+}
+
+// 7. invitations bind only to verified addresses, and say nothing about whether an account exists
+{
+  const unverified = person("unverified", false);
+  const { id, owner } = await setup("owner");
+  await readScene(id, unverified); // the account exists, its address not verified
+  const added = async (email) => {
+    const path = `/api/scenes/${id}/members`;
+    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, owner)), "content-type": "application/json" }, body: JSON.stringify({ email, role: "read" }) }); // NOSONAR S7044: the local server under test
+    return (await res.json()).members.find((m) => m.email === email);
+  };
+  const known = await added(unverified.email);
+  const unknown = await added(`nobody${RUN}@example.com`);
+  check(JSON.stringify({ ...known, email: "" }) === JSON.stringify({ ...unknown, email: "" }), "add: the same answer for an address with or without an account", { known, unknown });
+  check((await readScene(id, unverified)).status === 404, "unverified address: the invitation doesn't bind");
+  const verifiedNow = { ...unverified, verified: true, name: "Verified now" };
+  check((await readScene(id, verifiedNow)).status === 200, "verified at the next sign-in: it binds");
+}
+
+console.log(scenarioFailures ? `${scenarioFailures} scenario check(s) failed` : "scenarios: all good");
+process.exit(failed || scenarioFailures ? 1 : 0);

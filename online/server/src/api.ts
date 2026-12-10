@@ -15,13 +15,15 @@
 
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 
-import { allowed, refusalOf } from "./access";
+import { accessOf, allowed, refusalOf } from "./access";
 import { HttpError, json, readBody, readJson } from "./http";
 import { fileKey } from "./r2";
+import { accountLimits } from "./rateLimit";
 import { BatchRefused } from "./room/core";
 import { StaleBase } from "./room/room";
 import { dataUrlOf, FILE_ID_RE, imageOfDataUrl, parseSceneJson, sceneJsonOf, sha256Hex, sniffMatches, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./scenesJson";
 import {
+  acceptInvites,
   addFile,
   atLeast,
   createScene,
@@ -77,17 +79,17 @@ export const requireUser = async (ctx: Ctx, id: EdgeIdentity): Promise<UserRow> 
 };
 
 /** a scene and my role in it, if I may do `action` (./access.ts); 404 when I may not even know it exists */
-export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, action: Action): Promise<{ scene: SceneRow; role: Role }> => {
+export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, action: Action): Promise<{ scene: SceneRow; role: Role; entry: Role | null }> => {
   const scene = await sceneById(ctx.sql, sceneId);
-  const role = scene ? await roleOf(ctx.sql, scene, user?.id ?? null) : null;
+  const { role, entry } = scene ? await accessOf(ctx.sql, scene, user?.id ?? null) : { role: null, entry: null };
   if (!scene || !role) {
     throw new HttpError(404, "Scene not found");
   }
-  if (!allowed({ role, signedIn: !!user, link: scene.link_access }, action)) {
+  if (!allowed({ role, signedIn: !!user, link: scene.link_access, entry }, action)) {
     const refusal = refusalOf(role, action);
     throw new HttpError(refusal.status, refusal.message, refusal.readOnly ? { readOnly: true } : {});
   }
-  return { scene, role };
+  return { scene, role, entry };
 };
 
 /** the images of a scene as the scene file carries them (data URLs) */
@@ -189,8 +191,8 @@ export const refreshRoles = async (ctx: Ctx, sceneId: string) => {
     return;
   }
   const scene = await sceneById(ctx.sql, sceneId);
-  const users = new Set([...room.conns.values()].flatMap((conn) => (conn.person.userId ? [conn.person.userId] : [])));
-  for (const userId of users) {
+  // tabs in the room and tabs joining it; a socket that hasn't said hello yet reads its access when it does (./room/room.ts join)
+  for (const userId of room.userIds()) {
     room.setRole(userId, scene && !scene.trashed_at ? await roleOf(ctx.sql, scene, userId) : null); // NOSONAR S9382: few people per scene
   }
 };
@@ -228,12 +230,14 @@ const listScenes = async ({ ctx, id, res, url }: Call) => {
     url.searchParams.get("trash") === "1"
       ? (await trashedScenesOf(ctx.sql, me.id)).map((row) => ({ ...row, role: "owner" as Role, owner_email: me.email, owner_name: me.name }))
       : await scenesOf(ctx.sql, me.id);
+  await acceptInvites(ctx.sql, me.id); // the person's own sign-in has seen what was shared with them
   json(res, 200, { scenes: rows.map((row) => listed(row, me)) });
 };
 
 /** POST /api/scenes {name, json?, kind?} */
 const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
   const me = await requireUser(ctx, id);
+  accountLimits.check("create", me.id);
   const body = await readJson<{ name?: unknown; json?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
   if (!isSceneName(body.name)) {
     throw new HttpError(400, "Not a valid scene name");

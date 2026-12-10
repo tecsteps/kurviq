@@ -63,18 +63,35 @@ export const memberRoleOf = async (sql: Sql, sceneId: string, userId: string): P
   return row?.role ?? null;
 };
 
-/** a person's role in a scene (null: no access) */
-export const roleOf = async (sql: Sql, scene: SceneRow, userId: string | null): Promise<Role | null> => {
+/**
+ * The role a person has through being added by email (or owning the scene),
+ * not through the link: adding people needs it (a link-only editor could
+ * otherwise add themselves, or another account, and keep access after the
+ * link is turned off).
+ */
+export const entryRole = ({ ownerId, membersEnabled, trashed, userId, memberRole }: RoleFacts): Role | null => {
+  if (userId !== null && userId === ownerId) {
+    return "owner";
+  }
+  return userId !== null && membersEnabled && !trashed ? memberRole : null;
+};
+
+/** a person's role in a scene and the part of it that comes from their own entry (both null: no access) */
+export const accessOf = async (sql: Sql, scene: SceneRow, userId: string | null): Promise<{ role: Role | null; entry: Role | null }> => {
   const memberRole = userId && userId !== scene.owner_id && !scene.trashed_at ? await memberRoleOf(sql, scene.id, userId) : null;
-  return effectiveRole({
+  const facts: RoleFacts = {
     ownerId: scene.owner_id,
     linkAccess: scene.link_access,
     membersEnabled: scene.members_enabled !== false,
     trashed: !!scene.trashed_at,
     userId,
     memberRole,
-  });
+  };
+  return { role: effectiveRole(facts), entry: entryRole(facts) };
 };
+
+/** a person's role in a scene (null: no access) */
+export const roleOf = async (sql: Sql, scene: SceneRow, userId: string | null): Promise<Role | null> => (await accessOf(sql, scene, userId)).role;
 
 /**
  * Everything one can do with a scene: the API's routes and the room's
@@ -97,7 +114,7 @@ export const ACTIONS = {
   "image.write": { needs: "write", what: "PUT /api/scenes/<id>/files/<fileId>" },
   // sharing (./sharing.ts)
   "members.list": { needs: "read", what: "GET /api/scenes/<id>/members (who has access)", signedIn: true },
-  "members.addLimited": { needs: "write", what: "POST /api/scenes/<id>/members {email, role: read | comment}", signedIn: true },
+  "members.addLimited": { needs: "write", what: "POST /api/scenes/<id>/members {email, role: read | comment} (Can edit through their own entry, not the link)", signedIn: true, byEntry: true },
   "members.addWrite": { needs: "owner", what: "POST /api/scenes/<id>/members {email, role: write}", signedIn: true },
   "members.change": { needs: "owner", what: "POST /api/scenes/<id>/members: another role for someone added", signedIn: true },
   "members.remove": { needs: "owner", what: "DELETE /api/scenes/<id>/members?email=", signedIn: true },
@@ -115,18 +132,22 @@ export const ACTIONS = {
   "msg.state": { needs: "read", what: "state: active, idle, away", signedIn: true },
   "msg.viewport": { needs: "read", what: "viewport (for followers)", signedIn: true },
   "msg.ping": { needs: "read", what: "ping", signedIn: true },
-} as const satisfies Record<string, { needs: Role | "link"; what: string; signedIn?: boolean }>;
+} as const satisfies Record<string, { needs: Role | "link"; what: string; signedIn?: boolean; byEntry?: boolean }>;
 
 export type Action = keyof typeof ACTIONS;
 
 export const ACTION_NAMES = Object.keys(ACTIONS) as Action[];
 
-/** who asks: their role in the scene (null: none) and whether they are signed in; link: the scene's link access */
-export type Actor = { role: Role | null; signedIn: boolean; link?: LinkAccess };
+/**
+ * Who asks: their role in the scene (null: none) and whether they are signed
+ * in; link: the scene's link access; entry: the role from their own entry
+ * (`entryRole`; missing: none).
+ */
+export type Actor = { role: Role | null; signedIn: boolean; link?: LinkAccess; entry?: Role | null };
 
 /** may this person do this? */
-export const allowed = ({ role, signedIn, link = "none" }: Actor, action: Action): boolean => {
-  const rule: { needs: Role | "link"; signedIn?: boolean } = ACTIONS[action];
+export const allowed = ({ role, signedIn, link = "none", entry = null }: Actor, action: Action): boolean => {
+  const rule: { needs: Role | "link"; signedIn?: boolean; byEntry?: boolean } = ACTIONS[action];
   if (rule.signedIn && !signedIn) {
     return false;
   }
@@ -134,7 +155,7 @@ export const allowed = ({ role, signedIn, link = "none" }: Actor, action: Action
     // the public snapshot: for scenes anyone with the link may read
     return link !== "none";
   }
-  return atLeast(role, rule.needs);
+  return atLeast(role, rule.needs) && (!rule.byEntry || atLeast(entry, rule.needs));
 };
 
 /** the role a member may be given by someone with `role` (write: Read-only and Comment only) */
@@ -173,6 +194,9 @@ export const refusalOf = (role: Role | null, action: Action): { status: number; 
   }
   if (needs === "link") {
     return { status: 404, message: "This scene is not shared with a link" };
+  }
+  if ((ACTIONS[action] as { byEntry?: boolean }).byEntry && atLeast(role, needs)) {
+    return { status: 403, message: "Only the owner and people the owner added with edit access can add people" };
   }
   return { status: 403, message: role === "read" ? "You have read-only access to this scene" : "You can't change this scene", readOnly: true };
 };

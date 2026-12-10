@@ -168,7 +168,7 @@ const refused = await C.evaluate(async () => {
   const listener = (event) => seen.push(JSON.parse(event.data));
   ws?.addEventListener("message", listener);
   window.__cloudLive.session.send({ t: "update", batch: { id: `cx-${Date.now()}`, elements: [{ el: { id: "sharerect1", type: "rectangle", x: 999, y: 0, version: 99, versionNonce: 9 }, base: 1, fields: ["x"] }] } });
-  for (let i = 0; i < 30 && !seen.some((m) => m.t === "refused" || m.t === "ack"); i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 30 && !seen.some((m) => m.t === "refused" || m.t === "ack"); i++) await new Promise((r) => setTimeout(r, 100)); // NOSONAR S9382: polling for the answer, in order on purpose
   ws?.removeEventListener("message", listener);
   return seen.find((m) => m.t === "refused" || m.t === "ack") ?? null;
 });

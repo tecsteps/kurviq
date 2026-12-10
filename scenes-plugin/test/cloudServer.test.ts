@@ -339,7 +339,10 @@ describe("edge signatures", () => {
   it("carries the user to the server", async () => {
     const signed = await signEdge("secret", { method: "GET", path: "/api/scenes?x=1", user, ip: "1.2.3.4" });
     const id = await verifyEdge("secret", { method: "GET", path: "/api/scenes?x=1", header: headers(signed) });
-    expect(id).toEqual({ user, ip: "1.2.3.4" });
+    expect(id).toEqual({ user: { ...user, verified: false }, ip: "1.2.3.4" });
+    // whether Google verified the address travels too (invitations bind only then)
+    const verified = await signEdge("secret", { method: "GET", path: "/api/scenes", user: { ...user, verified: true }, ip: "" });
+    expect((await verifyEdge("secret", { method: "GET", path: "/api/scenes", header: headers(verified) }))?.user?.verified).toBe(true);
   });
 
   it("refuses another path, method, secret, or an old signature", async () => {

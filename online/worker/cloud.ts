@@ -74,7 +74,7 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
   if (revoked) {
     return null;
   }
-  return { sub: session.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatarUrl };
+  return { sub: session.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatarUrl, verified: session.user.verified === true };
 };
 
 /** headers that never travel to the server (the session cookie, the user's own claims) */

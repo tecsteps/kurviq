@@ -2,6 +2,8 @@
 // ../migrations). The rooms (./room/room.ts) are the only writers of a scene's
 // content; these functions do one statement or one transaction each.
 
+import { BatchRefused } from "./room/core";
+
 import type { Sql } from "./db";
 import type { EdgeUser } from "./edge";
 import type { Accepted, Doc, El, SceneState } from "./room/core";
@@ -40,12 +42,16 @@ export const userOf = async (sql: Sql, user: EdgeUser): Promise<UserRow> => {
   if (cached?.seen === seen) {
     return cached.row;
   }
+  const verified = user.verified === true;
   const [row] = await sql<UserRow[]>`
-    insert into users (google_sub, email, name, avatar) values (${user.sub}, ${user.email}, ${user.name}, ${user.avatar})
-    on conflict (google_sub) do update set email = excluded.email, name = excluded.name, avatar = excluded.avatar
+    insert into users (google_sub, email, email_verified, name, avatar) values (${user.sub}, ${user.email}, ${verified}, ${user.name}, ${user.avatar})
+    on conflict (google_sub) do update set email = excluded.email, email_verified = excluded.email_verified, name = excluded.name, avatar = excluded.avatar
     returning id, email, name, avatar`;
-  // pending invitations to this address become this account's
-  await sql`update scene_members set user_id = ${row.id} where user_id is null and lower(email) = ${row.email.toLowerCase()}`;
+  // pending invitations to this address become this account's: only when Google verified the address
+  if (verified) {
+    await sql`update scene_members set user_id = ${row.id} where user_id is null and lower(email) = ${row.email.toLowerCase()}`;
+  }
+  await acceptInvites(sql, row.id);
   userCache.set(user.sub, { row, seen });
   if (userCache.size > 10_000) {
     userCache.delete(userCache.keys().next().value!);
@@ -54,6 +60,23 @@ export const userOf = async (sql: Sql, user: EdgeUser): Promise<UserRow> => {
 };
 
 export const forgetUserCache = () => userCache.clear();
+
+/** the person's own sign-in has seen their invitations: from now on the owner sees their name and picture (../sharing.ts) */
+export const acceptInvites = async (sql: Sql, userId: string) => {
+  await sql`update scene_members set accepted_at = now() where user_id = ${userId} and accepted_at is null`;
+};
+
+/**
+ * The account an invitation to `email` belongs to right now: the one whose
+ * current sign-in address it is, verified by Google; null when there is none,
+ * or more than one (an address that moved between accounts: it binds when its
+ * owner signs in next).
+ */
+export const inviteeOf = async (sql: Sql, email: string): Promise<string | null> => {
+  const rows = await sql<{ id: string }[]>`
+    select id from users where lower(email) = ${email.toLowerCase()} and email_verified and deleted_at is null limit 2`;
+  return rows.length === 1 ? rows[0].id : null;
+};
 
 export const sceneById = async (sql: Sql, id: string): Promise<SceneRow | null> => {
   if (!/^[0-9a-f-]{36}$/.test(id)) {
@@ -130,8 +153,12 @@ export const commitBatch = (
 ): Promise<number> =>
   sql.begin(async (tx) => {
     const [row] = await tx<{ seq: number }[]>`
-      update scenes set seq = seq + 1, updated_at = now() where id = ${sceneId} and seq = ${expected} returning seq`;
+      update scenes set seq = seq + 1, updated_at = now() where id = ${sceneId} and seq = ${expected} and trashed_at is null returning seq`;
     if (!row) {
+      const [scene] = await tx<{ trashed: boolean }[]>`select trashed_at is not null as trashed from scenes where id = ${sceneId}`;
+      if (!scene || scene.trashed) {
+        throw new BatchRefused("This scene is in the trash"); // nothing lands in a trashed (or deleted) scene
+      }
       throw new Error(`scene ${sceneId}: seq is not ${expected} any more`);
     }
     const seq = row.seq;

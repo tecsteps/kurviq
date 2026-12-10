@@ -5,7 +5,8 @@
 // signature is refused, whoever sent it. The same signing code runs in the
 // Worker (online/worker/cloud.ts), so it uses Web Crypto only.
 
-export type EdgeUser = { sub: string; email: string; name: string | null; avatar: string | null };
+/** verified: Google verified the address (the ID token's email_verified); invitations bind only then */
+export type EdgeUser = { sub: string; email: string; name: string | null; avatar: string | null; verified?: boolean };
 
 export type EdgeIdentity = {
   /** null: signed out (public reads only) */
@@ -63,6 +64,7 @@ const decodeUser = (value: string): EdgeUser | null => {
     email: raw.email,
     name: typeof raw.name === "string" ? raw.name.slice(0, 200) : null,
     avatar: typeof raw.avatar === "string" && raw.avatar.startsWith("https://") ? raw.avatar.slice(0, 500) : null,
+    verified: raw.verified === true,
   };
 };
 

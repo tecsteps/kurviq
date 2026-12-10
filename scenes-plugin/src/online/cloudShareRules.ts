@@ -16,9 +16,9 @@ export const LINK_LABELS: Record<LinkAccess, string> = {
 };
 
 /** what a role may do in the dialog (the server decides; this only hides what it would refuse) */
-export const sharingRights = (role: CloudRole) => ({
-  /** add people (Write: Read-only and Comment only) */
-  add: role === "owner" || role === "write",
+export const sharingRights = (role: CloudRole, canAdd = true) => ({
+  /** add people (Write by their own entry: Read-only and Comment only) */
+  add: canAdd && (role === "owner" || role === "write"),
   /** add people who may edit, change or remove anyone, the switches */
   manage: role === "owner",
   roles: (role === "owner" ? ["read", "comment", "write"] : ["read", "comment"]) as MemberRole[],
@@ -28,17 +28,51 @@ export const sharingRights = (role: CloudRole) => ({
 export const cloudSceneLink = (origin: string, sceneId: string, name: string, { present = false } = {}) =>
   `${origin}/s/${sceneId}/${encodeURIComponent(name)}${present ? "?present" : ""}`;
 
+/** someone added, as the dialog lists them (addedBy: only the owner gets it) */
+export type MemberLine = { email: string; pending: boolean; addedBy?: string | null };
+
+/**
+ * The line under someone's name: their address, whether they haven't
+ * accepted yet, and (for the owner) who added them when it wasn't the owner,
+ * so additions by an editor stay visible after that editor is removed.
+ */
+export const memberNote = (member: MemberLine, ownerEmail: string) => {
+  const parts = [member.email];
+  if (member.pending) {
+    parts.push("invited, not signed in yet");
+  }
+  if (member.addedBy && member.addedBy.toLowerCase() !== ownerEmail.toLowerCase()) {
+    parts.push(`added by ${member.addedBy}`);
+  }
+  return parts.join(" · ");
+};
+
 export const shareSuffix = "/share";
 
-const CLOUD_LINK_SHARE_RE = /^\/s\/[0-9a-f-]{36}\/[^/]*\/share\/?$/;
+const SCENE_ID_RE = /^[0-9a-f-]{36}$/;
+
+/** the path without slashes at its end (no regex: nothing to backtrack) */
+const withoutTrailingSlashes = (pathname: string) => {
+  let end = pathname.length;
+  while (end > 0 && pathname[end - 1] === "/") {
+    end--;
+  }
+  return pathname.slice(0, end);
+};
+
+/** /s/<sceneId>/<name>/share: a cloud scene's link with its share dialog */
+const isCloudLinkShare = (trimmed: string) => {
+  const parts = trimmed.split("/");
+  return parts.length === 5 && parts[0] === "" && parts[1] === "s" && SCENE_ID_RE.test(parts[2]) && parts[4] === "share";
+};
 
 /** the path ends in the share dialog's /share (a scene name never holds a "/") */
 export const isShareSuffix = (pathname: string, cloud: boolean) => {
-  const trimmed = pathname.replace(/\/+$/, "");
+  const trimmed = withoutTrailingSlashes(pathname);
   if (!trimmed.endsWith(shareSuffix) || trimmed.length <= shareSuffix.length + 1) {
     return false;
   }
-  return cloud || CLOUD_LINK_SHARE_RE.test(trimmed);
+  return cloud || isCloudLinkShare(trimmed);
 };
 
 /** the scene's path without /share, and whether it was there; cloud: this tab's scenes are in Kurviq cloud */
@@ -46,12 +80,15 @@ export const splitShare = (pathname: string, cloud: boolean) => {
   if (!isShareSuffix(pathname, cloud)) {
     return { path: pathname, share: false };
   }
-  const trimmed = pathname.replace(/\/+$/, "");
+  const trimmed = withoutTrailingSlashes(pathname);
   return { path: trimmed.slice(0, -shareSuffix.length), share: true };
 };
 
 /** a cloud scene shared with this account, as the scene list shows it (its id where Drive's list has a file id) */
 export type SharedCloudEntry = { fileId: string; name: string; owner: string; canEdit: boolean; unread: number };
+
+/** the owner's name, with the unread threads when there are any */
+const ownerLine = (owner: string, unread: number) => (unread ? `${owner} · ${unread} unread` : owner);
 
 /** "Shared with me": the cloud scenes others shared with this account, with their unread comment threads */
 export const sharedCloudEntries = (
@@ -61,7 +98,7 @@ export const sharedCloudEntries = (
   scenes.map((scene) => ({
     fileId: scene.id,
     name: scene.name,
-    owner: `${scene.owner.name ?? scene.owner.email}${unread[scene.id] ? ` · ${unread[scene.id]} unread` : ""}`,
+    owner: ownerLine(scene.owner.name ?? scene.owner.email, unread[scene.id] ?? 0),
     canEdit: scene.role === "write",
     unread: unread[scene.id] ?? 0,
   }));

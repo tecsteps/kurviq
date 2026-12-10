@@ -7,14 +7,18 @@
 import { describe, expect, it } from "vitest";
 
 import { authorKey } from "../../scenes-mcp/sceneComments.mjs";
-import { ACTION_NAMES, ACTIONS, addAction, allowed, effectiveRole, messageAction, refusalOf } from "../../online/server/src/access";
-import { updateAction } from "../../online/server/src/live";
-import { cleanEmail, readsOf, unreadThreads } from "../../online/server/src/sharing";
+import { EventEmitter } from "node:events";
+
+import { ACTION_NAMES, ACTIONS, addAction, allowed, effectiveRole, entryRole, messageAction, refusalOf } from "../../online/server/src/access";
+import { attachSocket, updateAction } from "../../online/server/src/live";
+import { AccountLimits, LIMITS } from "../../online/server/src/rateLimit";
+import { cleanEmail, memberView, readsOf, unreadThreads } from "../../online/server/src/sharing";
+import { emailVerified, refreshedUser } from "../../online/worker/auth";
 import { linkReadable, publicKey } from "../../online/server/src/publicSnapshot";
 import { fileKeyAllowed } from "../../online/worker/blobs";
 import { Room } from "../../online/server/src/room/room";
 import { cloudSceneSpace, isCloudSceneId, isCloudSpace, ownSpaceTarget, pickSpace, sharedCloudIdOf } from "../src/spaces";
-import { cloudSceneLink, isShareSuffix, sharedCloudEntries, sharingRights, splitShare } from "../src/online/cloudShareRules";
+import { cloudSceneLink, isShareSuffix, memberNote, sharedCloudEntries, sharingRights, splitShare } from "../src/online/cloudShareRules";
 import { cloudPublicVersion, readCloudPublic } from "../src/online/cloudPublic";
 import { cloudReadsOf } from "../src/comments/cloudReads";
 import { mergeSeen } from "../src/comments/listRules";
@@ -24,6 +28,7 @@ import matrixFile from "../../online/server/test/permissionMatrix.json";
 
 import type { Action, Actor, LinkAccess, Role, RoleFacts } from "../../online/server/src/access";
 import type { Conn, RoomStore } from "../../online/server/src/room/room";
+import type { El, SceneState } from "../../online/server/src/room/core";
 import type { SceneRow } from "../../online/server/src/store";
 
 const OWNER = "u-owner";
@@ -46,6 +51,8 @@ const FACTS: Record<string, (RoleFacts & { expired?: boolean }) | "expired"> = {
   // the owner switched the people added off: the entry is still there
   "members-off": { ownerId: OWNER, linkAccess: "none", membersEnabled: false, trashed: false, userId: ME, memberRole: "write" },
   expired: "expired",
+  // added as Can view, the link gives Can edit: adding people needs Can edit by their own entry
+  "read-link-write": { ownerId: OWNER, linkAccess: "write", membersEnabled: true, trashed: false, userId: ME, memberRole: "read" },
 };
 
 const actorOf = (name: string): Actor | null => {
@@ -53,7 +60,7 @@ const actorOf = (name: string): Actor | null => {
   if (facts === "expired") {
     return null;
   }
-  return { role: effectiveRole(facts), signedIn: facts.userId !== null, link: facts.linkAccess };
+  return { role: effectiveRole(facts), signedIn: facts.userId !== null, link: facts.linkAccess, entry: entryRole(facts) };
 };
 
 const { actors, matrix } = matrixFile as { actors: string[]; matrix: Record<string, string> };
@@ -310,3 +317,267 @@ describe("the cloud home of a shared scene's space", () => {
 /** every action is in the module's own list (no unnamed one) */
 const _typed: Action[] = ACTION_NAMES;
 void _typed;
+
+// -----------------------------------------------------------------------------
+// security review of phase 4: removal, trash and link access always win
+// -----------------------------------------------------------------------------
+
+const rect = (id: string, x = 0, version = 1): El => ({ id, type: "rectangle", x, y: 0, width: 10, height: 10, version, versionNonce: version, index: `a${id}`, strokeColor: "#000" });
+
+/** a scene in memory whose access the test changes (as the database would) */
+const accessStore = (initial: Record<string, Role | null>, elements: El[] = [rect("a")]) => {
+  const state: SceneState = { seq: 1, elements: new Map(elements.map((e) => [e.id, e])), doc: { appState: { viewBackgroundColor: "#fff" } } };
+  const roles = new Map(Object.entries(initial));
+  const facts = { trashed: false, reads: 0 };
+  let onAccess: (() => void) | null = null;
+  const commits: string[] = [];
+  const store: RoomStore = {
+    load: async () => ({ seq: state.seq, elements: new Map(state.elements), doc: state.doc }),
+    commit: async ({ batchId }) => {
+      commits.push(batchId);
+      state.seq += 1;
+      return state.seq;
+    },
+    seqOfBatch: async () => null,
+    changedSince: async () => [],
+    access: async (userId) => {
+      facts.reads++;
+      const answer = { role: userId ? (roles.get(userId) ?? null) : null, trashed: facts.trashed };
+      const hook = onAccess;
+      onAccess = null;
+      hook?.(); // something changes while the access is read
+      return answer;
+    },
+  };
+  return { store, roles, facts, commits, whileReading: (fn: () => void) => (onAccess = fn) };
+};
+
+const tab = (id: string, role: Role) => {
+  const sent: any[] = [];
+  const closed: number[] = [];
+  let open = true;
+  const c: Conn = {
+    id,
+    person: { id, userId: `u-${id}`, name: id, avatar: null, color: "#000", role },
+    email: `${id}@example.com`,
+    send: (m) => sent.push(m),
+    close: (code) => {
+      closed.push(code);
+      open = false;
+    },
+    isOpen: () => open,
+  };
+  return { c, sent, closed };
+};
+
+describe("the room reads access again (security review)", () => {
+  it("a socket opened before its removal can't join: the room asks the database at the hello", async () => {
+    const { store, roles } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    roles.set("u-m", null); // removed after the socket opened, before its hello
+    const m = tab("m", "write");
+    await room.join(m.c, null);
+    expect(m.closed).toEqual([4403]);
+    expect(room.conns.size).toBe(0);
+    expect(m.sent.some((x) => x.t === "init")).toBe(false);
+  });
+  it("joins with the role it has now, not the one it opened with", async () => {
+    const { store, roles } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    roles.set("u-m", "comment");
+    const m = tab("m", "write");
+    await room.join(m.c, null);
+    expect(m.c.person.role).toBe("comment");
+    expect(m.sent.find((x) => x.t === "init")?.you.role).toBe("comment");
+  });
+  it("a removal while the join reads the access is read again before the tab is in", async () => {
+    const { store, roles, whileReading } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    const m = tab("m", "write");
+    whileReading(() => {
+      roles.set("u-m", null);
+      room.setRole("u-m", null); // ../api.ts refreshRoles: the joining tab is among the room's users
+    });
+    expect(room.userIds().has("u-m")).toBe(false);
+    await room.join(m.c, null);
+    expect(m.closed).toEqual([4403]);
+    expect(room.conns.size).toBe(0);
+  });
+  it("lists joining tabs for refreshRoles", async () => {
+    const { store, whileReading } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    let seen: string[] = [];
+    whileReading(() => (seen = [...room.userIds()]));
+    await room.join(tab("m", "write").c, null);
+    expect(seen).toEqual(["u-m"]);
+  });
+  it("a dropped room (trashed, deleted) takes nobody any more", async () => {
+    const { store } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    room.closeAll(4410, "This scene was moved to the trash");
+    const m = tab("m", "write");
+    await room.join(m.c, null);
+    expect(m.closed).toEqual([4410]);
+    expect(room.conns.size).toBe(0);
+    expect(room.idle).toBe(true);
+  });
+  it("a batch queued before a removal lands after it: refused", async () => {
+    const { store, roles, commits } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    const slow = room.submit({ id: "first", elements: [{ el: rect("a", 5, 2), base: 1, fields: ["x"] }] }, { by: "u-m", role: "write", email: null });
+    const queued = room.submit({ id: "queued", elements: [{ el: rect("a", 9, 3), base: 2, fields: ["x"] }] }, { by: "u-m", role: "write", email: null });
+    roles.set("u-m", null);
+    await slow.catch(() => {});
+    await expect(queued).rejects.toThrow("You no longer have access to this scene");
+    expect(commits).not.toContain("queued");
+  });
+  it("a whole save checked with Can edit lands as what the role is now (made Can comment: its element changes are refused)", async () => {
+    const { store, roles, commits } = accessStore({ "u-m": "write" });
+    const room = new Room("s", store);
+    roles.set("u-m", "comment");
+    await expect(room.submit({ id: "w", elements: [{ el: rect("a", 50, 2), base: 1, fields: ["x"] }] }, { by: "u-m", role: "write", email: "m@example.com" })).rejects.toThrow();
+    expect(commits).toEqual([]);
+  });
+  it("nothing lands in a trashed scene, not even the owner's", async () => {
+    const { store, facts, commits } = accessStore({ "u-o": "owner" });
+    const room = new Room("s", store);
+    facts.trashed = true;
+    await expect(room.submit({ id: "t", elements: [{ el: rect("a", 5, 2), base: 1, fields: ["x"] }] }, { by: "u-o", role: "owner", email: null })).rejects.toThrow("This scene is in the trash");
+    expect(commits).toEqual([]);
+  });
+  it("a commenter can't smuggle element or setting changes: not in a batch, not in a whole save", async () => {
+    const { store, commits } = accessStore({ "u-c": "comment" });
+    const room = new Room("s", store);
+    const who = { by: "u-c", role: "comment" as Role, email: "c@example.com" };
+    await expect(room.submit({ id: "s1", doc: { appState: { viewBackgroundColor: "#000" } } }, who)).rejects.toThrow();
+    await expect(room.submit({ id: "s2", elements: [{ el: rect("a", 70, 2), base: 1, fields: ["x"] }] }, who)).rejects.toThrow();
+    // a whole save of a commenter: only its comments are taken (the element and the background stay)
+    const result = await room.submitWhole({ elements: [rect("a", 99, 5)], appState: { viewBackgroundColor: "#000" }, kurviqComments: [] }, "s3", undefined, who);
+    expect(result.accepted?.elements ?? []).toEqual([]);
+    expect(Object.keys(result.accepted?.doc ?? {})).not.toContain("appState");
+    expect(commits).toEqual([]);
+    expect(updateAction({ id: "x", doc: { appState: {}, kurviqComments: [] } })).toBe("msg.update");
+  });
+});
+
+/** a WebSocket as the ws package has it, enough for attachSocket */
+class FakeSocket extends EventEmitter {
+  readonly OPEN = 1;
+  readyState = 1;
+  readonly sent: any[] = [];
+  readonly closed: number[] = [];
+  send(text: string) {
+    this.sent.push(JSON.parse(text));
+  }
+  close(code: number) {
+    this.closed.push(code);
+    this.readyState = 3;
+    this.emit("close");
+  }
+  say(message: unknown) {
+    this.emit("message", Buffer.from(JSON.stringify(message)), false);
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+describe("a socket before its hello (security review)", () => {
+  const user = { id: "u-m", email: "m@example.com", name: "M", avatar: null };
+  it("gets no answer before it joined, not even a pong, and is closed without a hello", async () => {
+    const { store } = accessStore({ "u-m": "write" });
+    const ws = new FakeSocket();
+    attachSocket(() => new Room("s", store), ws as any, user, "write", 30);
+    ws.say({ t: "ping" });
+    ws.say({ t: "update", batch: { id: "b", elements: [{ el: rect("a", 5, 2), base: 1, fields: ["x"] }] } });
+    await settle();
+    expect(ws.sent).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(ws.closed).toEqual([4408]);
+  });
+  it("joins the room open at its hello (not one dropped since it opened), with its access read then", async () => {
+    const { store, roles } = accessStore({ "u-m": "write" });
+    let current = new Room("s", store);
+    const first = current;
+    const ws = new FakeSocket();
+    attachSocket(() => current, ws as any, user, "write", 1_000);
+    first.closeAll(4410, "This scene was moved to the trash"); // dropped before the hello
+    current = new Room("s", store);
+    await settle();
+    ws.say({ t: "hello", v: 1 });
+    await settle();
+    expect(first.conns.size).toBe(0);
+    expect(current.conns.size).toBe(1);
+    ws.say({ t: "ping" });
+    await settle();
+    expect(ws.sent.at(-1)).toEqual({ t: "pong" });
+    // removed while the socket waited: its hello is refused
+    roles.set("u-m", null);
+    const late = new FakeSocket();
+    attachSocket(() => current, late as any, user, "write", 1_000);
+    late.say({ t: "hello", v: 1 });
+    await settle();
+    expect(late.closed).toEqual([4403]);
+    expect(late.sent.some((m) => m.t === "init")).toBe(false);
+  });
+});
+
+describe("adding people (security review)", () => {
+  const base: RoleFacts = { ownerId: OWNER, linkAccess: "write", membersEnabled: true, trashed: false, userId: ME, memberRole: null };
+  it("needs Can edit by one's own entry: a role through the link can't add (and so keep access once the link is off)", () => {
+    const linkOnly = { role: effectiveRole(base), signedIn: true, link: base.linkAccess, entry: entryRole(base) };
+    expect(linkOnly.role).toBe("write");
+    expect(allowed(linkOnly, "members.addLimited")).toBe(false);
+    expect(refusalOf("write", "members.addLimited").message).toContain("added with edit access");
+    const added = { ...base, memberRole: "write" as Role, linkAccess: "none" as LinkAccess };
+    expect(allowed({ role: effectiveRole(added), signedIn: true, entry: entryRole(added) }, "members.addLimited")).toBe(true);
+    expect(entryRole({ ...added, membersEnabled: false })).toBeNull();
+    expect(entryRole({ ...base, userId: OWNER })).toBe("owner");
+  });
+  it("shows name and picture only once the person accepted by their own sign-in; who added whom to the owner", () => {
+    const row = { email: "a@example.com", role: "read" as Role, accepted: false, name: "Anna Real", avatar: "https://x/a.png", added_by: "editor@example.com", created_at: new Date() };
+    expect(memberView(row, true)).toEqual({ email: "a@example.com", role: "read", name: null, avatar: null, pending: true, addedBy: "editor@example.com" });
+    expect(memberView({ ...row, accepted: true }, false)).toEqual({ email: "a@example.com", role: "read", name: "Anna Real", avatar: "https://x/a.png", pending: false });
+    expect(memberNote({ email: "a@example.com", pending: true, addedBy: "editor@example.com" }, "owner@example.com")).toBe("a@example.com · invited, not signed in yet · added by editor@example.com");
+    expect(memberNote({ email: "a@example.com", pending: false, addedBy: "owner@example.com" }, "Owner@example.com")).toBe("a@example.com");
+    expect(sharingRights("write", false).add).toBe(false);
+  });
+  it("limits adds, sharing changes and new scenes per account", () => {
+    let now = 0;
+    const limits = new AccountLimits(() => now);
+    for (let i = 0; i < LIMITS.addMember.burst; i++) {
+      expect(limits.take("addMember", "u1")).toBe(true);
+    }
+    expect(limits.take("addMember", "u1")).toBe(false);
+    expect(limits.take("addMember", "u2")).toBe(true); // per account
+    expect(limits.take("sharing", "u1")).toBe(true); // per kind
+    expect(() => limits.check("addMember", "u1")).toThrow("Too many");
+    now += 2_000;
+    expect(limits.take("addMember", "u1")).toBe(true);
+  });
+  it("binds invitations only to addresses Google verified", () => {
+    const idToken = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;
+    expect(emailVerified({ email_verified: true })).toBe(true);
+    expect(emailVerified({ email_verified: "true" })).toBe(true);
+    expect(emailVerified({ email_verified: false })).toBe(false);
+    expect(emailVerified({})).toBe(false);
+    const user = { email: "a@example.com", name: null, avatarUrl: null };
+    expect(refreshedUser(user, idToken({ email: "A@example.com", email_verified: true })).verified).toBe(true);
+    expect(refreshedUser({ ...user, verified: true }, idToken({ email: "a@example.com", email_verified: false })).verified).toBe(false);
+    expect(refreshedUser(user, idToken({ email: "other@example.com", email_verified: true }))).toBe(user);
+    expect(refreshedUser(user, undefined)).toBe(user);
+  });
+});
+
+describe("share paths without backtracking regexes", () => {
+  it("finds /share at the end however many slashes follow, and a cloud link's /share anywhere", () => {
+    const id = "0f8e2a6c-1b2d-4c3e-8f9a-0b1c2d3e4f5a";
+    expect(splitShare("/Plan/share///", true)).toEqual({ path: "/Plan", share: true });
+    expect(isShareSuffix(`/s/${id}/Plan/share/`, false)).toBe(true);
+    expect(isShareSuffix(`/s/${id}/a/b/share`, false)).toBe(false);
+    expect(isShareSuffix(`/s/not-an-id/Plan/share`, false)).toBe(false);
+    const long = `/${"/".repeat(50_000)}x`;
+    const started = performance.now();
+    expect(isShareSuffix(long, false)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+});

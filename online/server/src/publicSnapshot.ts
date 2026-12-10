@@ -79,7 +79,7 @@ export class PublicSnapshots {
     const scene = await sceneById(sql, sceneId);
     if (!scene || !linkReadable(scene)) {
       await blobs.remove(publicKey(sceneId));
-      if (scene && scene.public_seq !== null && scene.public_seq !== undefined) {
+      if (scene?.public_seq !== null && scene?.public_seq !== undefined) {
         await sql`update scenes set public_seq = null where id = ${sceneId}`;
       }
       return null;

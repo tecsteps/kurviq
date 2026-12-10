@@ -154,8 +154,9 @@ if (process.argv.includes("--backup")) {
         refuse(403, "Sign in to join live"); // guests get the public snapshot, not a socket
         return;
       }
-      const room = rooms.get(match[1]);
-      wss.handleUpgrade(req, socket, head, (ws) => attachSocket(ctx, room, ws, user, role));
+      const sceneId = match[1];
+      // the room is looked up at the tab's hello (the one open then), which reads its access again
+      wss.handleUpgrade(req, socket, head, (ws) => attachSocket(() => rooms.get(sceneId), ws, user, role));
     } catch (error) {
       refuse(error instanceof HttpError ? error.status : 500, error instanceof HttpError ? "Refused" : "Error");
     }

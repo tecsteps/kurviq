@@ -8,9 +8,10 @@ import { currentSpace } from "../storage";
 import type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
 
 export type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
-export { LINK_LABELS, ROLE_LABELS, cloudSceneLink, sharedCloudEntries, sharingRights } from "./cloudShareRules";
+export { LINK_LABELS, ROLE_LABELS, cloudSceneLink, memberNote, sharedCloudEntries, sharingRights } from "./cloudShareRules";
 
-export type CloudMember = { email: string; role: MemberRole; name: string | null; avatar: string | null; pending: boolean };
+/** pending: not accepted by their own sign-in yet (no name or picture before); addedBy: who added them (the owner only gets it) */
+export type CloudMember = { email: string; role: MemberRole; name: string | null; avatar: string | null; pending: boolean; addedBy?: string | null };
 
 export type CloudSharing = {
   id: string;
@@ -22,7 +23,9 @@ export type CloudSharing = {
   /** false: the people added have no access (switched off by the owner) */
   membersEnabled: boolean;
   owner: { email: string; name: string | null; avatar: string | null };
-  /** only for those who may add people (Write, the owner) */
+  /** may add people: the owner, or Can edit by their own entry (a role through the link may not) */
+  canAdd?: boolean;
+  /** only for those who may add people */
   members: CloudMember[];
 };
 

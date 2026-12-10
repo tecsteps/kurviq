@@ -12,7 +12,7 @@ import { useDialogFocus } from "../dialogFocus";
 import { cloudHome } from "../homes/cloud";
 import { useCopy } from "../useCopy";
 import { cloudShare } from "./cloudShareRoute";
-import { LINK_LABELS, ROLE_LABELS, cloudSceneLink, cloudSharing, sharingRights } from "./cloudSharing";
+import { LINK_LABELS, ROLE_LABELS, cloudSceneLink, cloudSharing, memberNote, sharingRights } from "./cloudSharing";
 import { connection } from "./drive";
 
 import type { CloudMember, CloudSharing, LinkAccess, MemberRole } from "./cloudSharing";
@@ -33,12 +33,14 @@ const CopyButton = ({ link, label, primary = false }: { link: string | null; lab
 
 const MemberRow = ({
   member,
+  ownerEmail,
   manage,
   busy,
   onRole,
   onRemove,
 }: {
   member: CloudMember;
+  ownerEmail: string;
   manage: boolean;
   busy: boolean;
   onRole: (role: MemberRole) => void;
@@ -50,7 +52,7 @@ const MemberRow = ({
     </span>
     <span className="kq-share__who">
       <span className="kq-share__name">{member.name ?? member.email}</span>
-      <span className="kq-muted">{member.pending ? `${member.email} · invited, not signed in yet` : member.email}</span>
+      <span className="kq-muted">{memberNote(member, ownerEmail)}</span>
     </span>
     {manage ? (
       <>
@@ -173,7 +175,7 @@ export const CloudShareDialog = ({ name }: { name: string }) => {
     }
   };
 
-  const rights = sharingRights(sharing?.role ?? "read");
+  const rights = sharingRights(sharing?.role ?? "read", sharing?.canAdd !== false);
   const link = sceneId ? cloudSceneLink(window.location.origin, sceneId, sharing?.name ?? name) : null;
   const others = sharing?.members.filter((member) => member.email !== me) ?? [];
 
@@ -208,6 +210,7 @@ export const CloudShareDialog = ({ name }: { name: string }) => {
                 <MemberRow
                   key={member.email}
                   member={member}
+                  ownerEmail={sharing.owner.email}
                   manage={rights.manage}
                   busy={busy}
                   onRole={(role) => void run(() => cloudSharing.add(sceneId, member.email, role))}
