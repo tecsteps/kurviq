@@ -39,8 +39,8 @@ const openWith = (key: Buffer, userId: string, iv: Buffer, data: Buffer) => {
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAAD(aad(userId));
-    decipher.setAuthTag(data.subarray(data.length - 16));
-    return Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString("utf8");
+    decipher.setAuthTag(data.subarray(-16));
+    return Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]).toString("utf8");
   } catch {
     return null;
   }

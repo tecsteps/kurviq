@@ -17,7 +17,8 @@ export const SCENE_PROPERTY = "kurviqScene";
 
 export const backupFileName = (sceneName: string) => `${sceneName}.excalidraw`;
 
-export const md5Hex = (text: string | Uint8Array) => createHash("md5").update(text).digest("hex");
+/** the MD5 Google Drive gives a file (md5Checksum): only compared with it, never used for security */
+export const md5Hex = (text: string | Uint8Array) => createHash("md5").update(text).digest("hex"); // NOSONAR S4790: compared with Google Drive's md5Checksum, not used for security
 
 // -----------------------------------------------------------------------------
 // what a scene's backup file needs
@@ -37,7 +38,7 @@ export type BackupPlan =
 export const planBackup = (scene: BackupScene, file: BackupFile | null): BackupPlan => {
   if (scene.trashed) {
     // a scene in the trash: its file goes to Drive's bin (never made for a scene that never had one)
-    return file && !file.pushedTrashed ? { kind: "meta", name: scene.name, trashed: true } : { kind: "none" };
+    return file?.pushedTrashed === false ? { kind: "meta", name: scene.name, trashed: true } : { kind: "none" };
   }
   if (!file || file.pushedSeq !== scene.seq) {
     return { kind: "content" };
@@ -87,7 +88,7 @@ export class DriveProblem extends Error {
 
 const reasonsOf = (body: unknown): string[] => {
   const errors = (body as { error?: { errors?: { reason?: unknown }[] } } | null)?.error?.errors;
-  return Array.isArray(errors) ? errors.map((error) => String(error?.reason ?? "")) : [];
+  return Array.isArray(errors) ? errors.map((error) => (typeof error?.reason === "string" ? error.reason : "")) : [];
 };
 
 const messageOf = (body: unknown, status: number) => {

@@ -161,7 +161,8 @@ const noteProblem = async (deps: BackupDeps, account: BackupAccount & { sealed: 
     again = await deps.db.recordProblem(account.userId, error, account.sealed);
   }
   const where = scene ? ` scene ${scene.id}` : "";
-  console.warn(`[drive-backup] ${error.kind}${where}: ${logSafe(error.message, 300)}${again ? ` (again at ${again.toISOString()})` : after}`);
+  const next = again ? ` (again at ${again.toISOString()})` : after;
+  console.warn(`[drive-backup] ${error.kind}${where}: ${logSafe(error.message, 300)}${next}`);
   return again ? { again } : undefined;
 };
 

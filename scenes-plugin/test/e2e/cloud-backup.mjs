@@ -97,8 +97,10 @@ const drive = async (path) => {
 };
 const folderId = (st) => decodeURIComponent((st?.folderUrl ?? "").split("/").pop());
 /** the backup files in the folder (also those in the bin) */
-const backupFiles = async (folder) =>
-  (await drive(`/files?q=${encodeURIComponent(`'${folder}' in parents`)}&fields=${encodeURIComponent("files(id,name,trashed,md5Checksum,appProperties)")}`)).files ?? [];
+const backupFiles = async (folder) => {
+  const query = encodeURIComponent(`'${folder}' in parents`);
+  return (await drive(`/files?q=${query}&fields=${encodeURIComponent("files(id,name,trashed,md5Checksum,appProperties)")}`)).files ?? [];
+};
 const fileOfScene = async (folder, sceneId) => (await backupFiles(folder)).find((file) => file.appProperties?.kurviqScene === sceneId) ?? null;
 const sceneText = async (id) => (await call("GET", `/api/scenes/${id}`)).text;
 /** JSON with its object keys sorted (the open room keeps a scene's keys as sent, Postgres's jsonb as it sorts them) */
