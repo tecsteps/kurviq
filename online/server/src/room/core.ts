@@ -72,7 +72,8 @@ export const LIMITS = {
   idLength: 100,
 };
 
-const APP_STATE_KEYS = new Set([
+/** the scene settings (appState keys) a scene keeps */
+export const APP_STATE_KEYS = new Set([
   "viewBackgroundColor",
   "gridSize",
   "gridStep",
@@ -95,7 +96,7 @@ export const sameElement = (a: El | undefined, b: El | undefined) =>
 const sameAsStored = (stored: El | undefined, el: El) =>
   !!stored && sameElement(stored, el) && (stored.index ?? null) === (el.index ?? null) && !!stored.isDeleted === !!el.isDeleted;
 
-const isEl = (value: unknown): value is El => {
+export const isEl = (value: unknown): value is El => {
   if (!value || typeof value !== "object") {
     return false;
   }

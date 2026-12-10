@@ -9,7 +9,7 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 |---|---|---|
 | 0 Server groundwork | **done** 2026-12-10 (exit: kurviq.com/api/health from Hetzner, restore drill green) | 5e7ea6d |
 | 1 Cloud home, one person | **done** 2026-12-10 (local QA, crash + offline + toggle; prod use after phase 2) | 09b6e33 |
-| 2 Import from Drive | – | |
+| 2 Import from Drive | in progress | |
 | 3 Live collaboration | – | |
 | 4 Sharing and comments | – | |
 | 5 Drive backup | – | |
@@ -34,6 +34,7 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 - D6: the external monitor is a scheduled GitHub Actions workflow (`health-monitor.yml`, every 5 min, failures mailed by GitHub): no new account or third party.
 - D7: on kurviq.com, accounts with Kurviq cloud move into their cloud space only from phase 2 on (`CLOUD_SWITCH` in `online/ui.tsx`: dev and fake-Google builds now). Reason: the concept has Fabian import his Drive folder first; moving him earlier would show him an empty space. Phase 2 (import) flips it.
 - D8: `server-release` protection: GitHub's classic push restriction can't list the Actions app (the list stays empty and blocks everyone, also the release job; 90c5b6d's release failed with GH006). Removing the restriction was refused by Claude Code's auto-mode guard, Fabian approved removing it (2026-12-10): done.
+- D9: the Drive import (phase 2) runs in the browser, not as a server job: the tab already holds the user's Drive token (drive.file), the server gets none before phase 5 (sealed tokens). The tab lists and reads the Drive files and sends each one to `POST /api/scenes/import`; the server makes the scene (op kind `import`) and records `drive_files` (drive file id unique, md5, owner). The concept's rules stay: only the Drive owner imports a file as the scene, others get "make my own copy"; same md5 again = no-op; changed in Drive = per-element merge into the cloud scene after a History point; Drive files are never written.
 - D5: the cloud home keeps the controller's merge engine: versions are seq strings, `load(name, version)` = the scene at that seq (element_versions), so offline edits merge like Drive's. Comments stay in the doc (kurviqComments, merged by id).
 
 ## Log
@@ -68,6 +69,14 @@ Resume here after a context reset: read this log top to bottom, then `git log --
   - local ↔ cloud toggle with an image: "keep only in this browser" (cloud scene to the trash, label "Only in this browser, not synced") and back ("put in Kurviq cloud"): all 11 elements and the image on the server.
   - not done in phase 1 (by D5, logged): no separate IndexedDB batch queue and no reconnect-by-seq: the home keeps the controller's merge engine (the browser's copy + base version), which the crash and offline checks show is enough for one person; live batches come with phase 3 (live collaboration). Snapshots: History lists one version per hour from the op log; named snapshots are not built (not needed for the exit).
   - the "full day of work" part of the exit is Fabian's, after the import (phase 2), when kurviq.com moves owners into their cloud space.
+- Phase 2 (import, D9) built (agent) and checked:
+  - server `POST /api/scenes/import` (online/server/src/importApi.ts, rules in importRules.ts): imported / unchanged (same md5) / merged / copied; 409 notOwner, trashed, changed (md5 differs from Google's). The owner and md5 come from Google itself (googleDrive.ts: the tab's short-lived access token in `X-Google-Token`, used for this one call, never stored or logged; `GOOGLE_API_BASE`), never from what the browser claims (a fix asked for after the first version trusted `ownerEmail`). `GET /api/scenes/imports` = the report. Migration 002 (additive): `drive_files.drive_state` (per element: Drive version stamp → cloud version at import).
+  - merge on re-import: only elements whose Drive stamp changed are sent (as live batches based on their import version; if the cloud changed them too, only the fields Drive changed); new Drive elements added; elements removed in Drive go only if unchanged in the cloud; settings only if changed in Drive; comments and fonts merged by id. No extra History point: the version before the merge stays readable (`?version=`).
+  - UI: "Import from Google Drive…" in the scene list of cloud spaces; dialog `?dialog=import`, report `?dialog=import&view=report` (reload, back/forward work); per file owner, modified, state, "Make my own copy"; progress; report with Drive access per file (display only, inviting is phase 4). Drive is only read.
+  - `freeName` moved to scenes-mcp/sceneName.mjs (shared by server and app).
+  - tests: vitest 737/737; smoke all good (incl. import cases with real fake-Google tokens); e2e cloud-import 31/31, cloud-home 15/15.
+  - not built: the Picker ("Pick more…"); the list = Kurviq folder + all .excalidraw files Kurviq can see. Follow-up, not needed for the exit.
+  - still to do for the exit: the rehearsal with Fabian's real folder on a throwaway server (needs his sign-in), then production import (flag owner) and flipping `CLOUD_SWITCH`.
 
 ## Open questions for Fabian
 

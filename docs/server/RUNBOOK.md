@@ -41,6 +41,7 @@ config; no `docker system prune`). Phase 6 moves Kurviq to its own CX23
 |---|---|
 | `/opt/kurviq/.env` (mode 600, by hand) | `POSTGRES_PASSWORD`, `KURVIQ_APP_DB_PASSWORD`, `EDGE_SECRET`, `BLOB_ORIGIN=https://kurviq.com`, `BACKUP_AGE_RECIPIENT` (public key), `TUNNEL_TOKEN`, `KURVIQ_BACKUPS=on` |
 | Worker secrets (`wrangler secret put`) | `EDGE_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `CLOUD_OWNERS` (emails, comma separated) |
+| `/opt/kurviq/.env`, optional (not secret) | `GOOGLE_API_BASE`: where the Drive import asks Google who owns a file (default `https://www.googleapis.com`, right for production; local tests: `http://localhost:8790/fake-google`). The import sends the user's Google access token per request (`X-Google-Token`); it is never stored or logged |
 | GitHub secret | `KURVIQ_BACKUP_AGE_IDENTITY` (restore drill) |
 | password manager | the age identity (`AGE-SECRET-KEY-…`): **without it no backup can be read** |
 | repo `.env` (local, never committed) | copies of all of the above as `KURVIQ_*` |
@@ -121,8 +122,8 @@ Only with a verified backup from the last hour, and after telling the owner.
 initdb -D /tmp/kq-pg -U kurviq --auth=trust && pg_ctl -D /tmp/kq-pg -o "-p 55432" start && createdb -h 127.0.0.1 -p 55432 -U kurviq kurviq
 cd online/server && npm ci && node build.mjs
 DATABASE_URL=postgres://kurviq@127.0.0.1:55432/kurviq EDGE_SECRET=test-secret-123 KURVIQ_APP_DB_PASSWORD=app node dist/server.mjs --migrate
-DATABASE_URL=postgres://kurviq_app:app@127.0.0.1:55432/kurviq EDGE_SECRET=test-secret-123 PORT=18080 node dist/server.mjs
-EDGE_SECRET=test-secret-123 node online/server/test/smoke.mjs          # the server alone
+GOOGLE_API_BASE=http://localhost:8790/fake-google DATABASE_URL=postgres://kurviq_app:app@127.0.0.1:55432/kurviq EDGE_SECRET=test-secret-123 PORT=18080 node dist/server.mjs
+EDGE_SECRET=test-secret-123 node online/server/test/smoke.mjs          # the server alone (the import cases need wrangler dev with the fake Google on :8790)
 # the Worker in front (fake Google): online/test/cloud-proxy.mjs (its header says how)
 ```
 

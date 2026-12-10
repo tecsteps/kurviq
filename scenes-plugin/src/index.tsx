@@ -77,6 +77,8 @@ import {
   startDrive,
 } from "./online/ui";
 
+import { ImportDialogHost, importAvailable, showImport } from "./online/importUI";
+
 import type { Activity, SceneListItem, ScenesState, SyncStatus } from "./controller";
 import type { HomeHistoryEntry } from "./homes/types";
 
@@ -927,6 +929,18 @@ const SceneSwitcher = ({
           </button>
         </QuickTip>
       )}
+      {importAvailable() && (
+        <button
+          type="button"
+          className="scenes-switcher__manage"
+          onClick={() => {
+            onClose();
+            showImport("files");
+          }}
+        >
+          <span className="scenes-switcher__manage-icon">{DriveIcon}</span> Import from Google Drive…
+        </button>
+      )}
       <button type="button" className="scenes-switcher__manage" onClick={onDrive}>
         <span className="scenes-switcher__manage-icon">{DriveIcon}</span> Google Drive…
       </button>
@@ -1735,6 +1749,7 @@ export const ScenesSidebar = () => {
       <PublicSceneOverlay />
       <AddFontOverlay />
       <DriveDialogs />
+      {IS_ONLINE && <ImportDialogHost />}
       {IS_ONLINE && <DriveNewHost />}
       <ReadOnlyGuard />
       {!IS_RENDERER && <PenBar />}

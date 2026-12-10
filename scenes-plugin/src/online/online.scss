@@ -751,3 +751,69 @@
 .excalidraw.theme--dark .scenes-switcher__unseen {
   color: var(--color-gray-40, #ced4da);
 }
+
+// "Import from Google Drive" (importUI.tsx): the files, then the report
+.excalidraw .kq-import {
+  width: min(42rem, 100%);
+
+  .kq-import__list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    max-height: 50vh;
+    overflow: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .kq-import__file {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.15rem 0.75rem;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--default-border-color);
+    border-radius: var(--border-radius-md);
+  }
+
+  .kq-import__pick,
+  .kq-import__copy {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+  }
+
+  .kq-import__name {
+    font-weight: 600;
+  }
+
+  .kq-import__meta,
+  .kq-import__detail,
+  .kq-import__access {
+    grid-column: 1;
+    color: var(--color-gray-50);
+    font-size: 0.75rem;
+  }
+
+  .kq-import__state {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: var(--color-surface-low, var(--default-bg-color));
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+
+  .kq-import__state--failed,
+  .kq-import__error {
+    color: var(--color-danger, #c92a2a);
+  }
+
+  .kq-import__progress,
+  .kq-import__summary {
+    font-weight: 600;
+  }
+}

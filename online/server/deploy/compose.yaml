@@ -7,6 +7,8 @@ x-env: &env
   DATABASE_URL: postgres://kurviq_app:${KURVIQ_APP_DB_PASSWORD}@db:5432/kurviq
   EDGE_SECRET: ${EDGE_SECRET}
   BLOB_ORIGIN: ${BLOB_ORIGIN:-https://kurviq.com}
+  # Google's APIs (the Drive import asks Drive who owns a file); the default is right for production
+  GOOGLE_API_BASE: ${GOOGLE_API_BASE:-https://www.googleapis.com}
   KURVIQ_BUILD: ${KURVIQ_BUILD:-unknown}
   KURVIQ_BACKUPS: ${KURVIQ_BACKUPS:-on}
   KURVIQ_DISK_PATH: /data

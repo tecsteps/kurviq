@@ -1,6 +1,8 @@
 // End-to-end smoke test of a running server (no Worker): signs requests like
 // the Worker does, then creates, saves, loads, conflicts and joins a room
-// with two sockets. Usage:
+// with two sockets; the Drive import against the fake Google of `wrangler dev`
+// (FAKE_GOOGLE, default http://localhost:8790/fake-google; skipped when it
+// isn't running; the server needs GOOGLE_API_BASE pointing there). Usage:
 //   EDGE_SECRET=… SERVER=http://localhost:18080 node online/server/test/smoke.mjs
 import assert from "node:assert/strict";
 import WebSocket from "ws";
@@ -131,5 +133,119 @@ await new Promise((r) => setTimeout(r, 200));
 assert.equal(t1.ws.readyState, WebSocket.CLOSED);
 const forever = await api("DELETE", `/api/scenes/${id}?forever=1`, userA);
 assert.equal(forever.status, 200);
+
+// the Drive import (phase 2): the browser sends each Drive file with the user's Google token; the server asks
+// Google (the fake one of `wrangler dev`, GOOGLE_API_BASE of the server) who owns it and what its md5 is
+const FAKE = process.env.FAKE_GOOGLE ?? "http://localhost:8790/fake-google";
+const fakeUp = await fetch(`${FAKE}/admin`).then((r) => r.ok, () => false);
+if (fakeUp) {
+  await importCases();
+} else {
+  console.log(`smoke: the import cases need the fake Google at ${FAKE} (skipped)`);
+}
+
+async function importCases() {
+  const fakeAdmin = (path, body) => fetch(`${FAKE}/admin/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+  /** a Google access token of the fake for the user (its OAuth code flow) */
+  const tokenOf = async (user) => {
+    const redirect = "http://localhost/smoke";
+    const params = new URLSearchParams({ client_id: "smoke", redirect_uri: redirect, response_type: "code", scope: "openid email https://www.googleapis.com/auth/drive.file", state: "s", email: user.email });
+    const approved = await fetch(`${FAKE}/oauth/approve?${params}`, { redirect: "manual" });
+    const code = new URL(approved.headers.get("location")).searchParams.get("code");
+    const form = new URLSearchParams({ grant_type: "authorization_code", code, client_id: "smoke", client_secret: "fake-secret", redirect_uri: redirect });
+    return (await (await fetch(`${FAKE}/oauth/token`, { method: "POST", body: form })).json()).access_token;
+  };
+  /** a scene file in the user's Drive that Kurviq may open (fileId: a new version of that file) */
+  const driveWrite = async (user, name, content, fileId) => {
+    const file = await fakeAdmin("write", { email: user.email, name: `${name}.excalidraw`, mimeType: "application/vnd.excalidraw+json", content, ...(fileId ? { fileId } : {}) });
+    await fakeAdmin("grant", { email: user.email, fileId: file.id });
+    return file;
+  };
+  const [tokenA, tokenB] = [await tokenOf(userA), await tokenOf(userB)];
+  const importAs = async (user, token, body) => {
+    const path = "/api/scenes/import";
+    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, user)), "content-type": "application/json", ...(token ? { "x-google-token": token } : {}) }, body: JSON.stringify(body) }); // NOSONAR S7044: test client of the local server under test
+    return { status: res.status, body: await res.json() };
+  };
+
+  const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const comment = { id: "comment1", thread: "comment1", text: "imported comment", at: Date.now(), u: Date.now(), by: { name: "Anna", key: "0123456789abcdef" }, pin: { x: 1, y: 2 } };
+  const driveFile = (elements, extra = {}) => JSON.stringify({ type: "excalidraw", version: 2, elements, appState: { viewBackgroundColor: "#fff", kurviqPresentation: true }, files: {}, ...extra });
+  const imageEl = { ...rect("img1", 100), type: "image", fileId: "imgfile1", status: "saved", scale: [1, 1] };
+  const first = driveFile([rect("d1", 0), rect("d2", 20), imageEl], { kurviqComments: [comment], files: { imgfile1: { id: "imgfile1", mimeType: "image/png", dataURL: PNG, created: 1 } } });
+  const plan = await driveWrite(userA, "Imported plan", first);
+  const imp = (user, token, body = {}) => importAs(user, token, { driveFileId: plan.id, name: "Imported plan", md5: plan.md5Checksum, json: first, ...body });
+
+  // no token, or content that isn't Google's current one: refused
+  assert.equal((await imp(userA, null)).status, 401);
+  const stale = await imp(userA, tokenA, { md5: "0".repeat(32) });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.changed, true);
+
+  const imported = await imp(userA, tokenA);
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  assert.equal(imported.body.status, "imported");
+  const importedId = imported.body.id;
+  let content = await api("GET", `/api/scenes/${importedId}`, userA);
+  assert.equal(content.body.elements.length, 3);
+  assert.equal(content.body.kurviqComments.length, 1);
+  assert.equal(content.body.appState.kurviqPresentation, true);
+  assert.ok(content.body.files.imgfile1?.dataURL.startsWith("data:image/png"));
+  // the same file again: nothing happens
+  const same = await imp(userA, tokenA);
+  assert.equal(same.body.status, "unchanged");
+  assert.equal(same.body.id, importedId);
+
+  // B can't read A's file in Drive: refused; once shared with B, only a copy, whatever B claims
+  assert.equal((await imp(userB, tokenB)).status, 403);
+  await fakeAdmin("share", { fileId: plan.id, email: userB.email, role: "writer" });
+  await fakeAdmin("grant", { email: userB.email, fileId: plan.id });
+  const notOwner = await imp(userB, tokenB, { ownerEmail: userB.email });
+  assert.equal(notOwner.status, 409);
+  assert.equal(notOwner.body.notOwner, true);
+  assert.equal(notOwner.body.owner, userA.email.toLowerCase());
+  const copied = await imp(userB, tokenB, { copy: true });
+  assert.equal(copied.body.status, "copied");
+  assert.notEqual(copied.body.id, importedId);
+  assert.equal((await api("GET", `/api/scenes/${copied.body.id}`, userB)).body.elements.length, 3);
+
+  // a name the user has already: a free one
+  const second = driveFile([rect("e1", 0)]);
+  const plan2 = await driveWrite(userA, "Imported plan", second);
+  const clash = await importAs(userA, tokenA, { driveFileId: plan2.id, name: "Imported plan.excalidraw", md5: plan2.md5Checksum, json: second });
+  assert.equal(clash.body.status, "imported");
+  assert.equal(clash.body.name, "Imported plan (2)");
+
+  // changed in the cloud (d1's colour) and in Drive (d1 moved, d2 removed, d3 new): merged per element
+  const cloudEdit = JSON.parse(JSON.stringify(content.body));
+  cloudEdit.elements = cloudEdit.elements.map((el) => (el.id === "d1" ? { ...el, strokeColor: "#f00", version: el.version + 1 } : el));
+  const edited = await api("PUT", `/api/scenes/${importedId}`, userA, { json: JSON.stringify(cloudEdit), base: content.version, batch: `edit-${Date.now()}` });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  const later = driveFile([{ ...rect("d1", 0), x: 50, version: 2, versionNonce: 99 }, rect("d3", 40), imageEl], { kurviqComments: [comment, { ...comment, id: "comment2", thread: "comment2", text: "later" }] });
+  const changed = await driveWrite(userA, "Imported plan", later, plan.id);
+  const merged = await imp(userA, tokenA, { md5: changed.md5Checksum, json: later });
+  assert.equal(merged.body.status, "merged", JSON.stringify(merged.body));
+  content = await api("GET", `/api/scenes/${importedId}`, userA);
+  const byId = Object.fromEntries(content.body.elements.map((el) => [el.id, el]));
+  assert.equal(byId.d1.x, 50);
+  assert.equal(byId.d1.strokeColor, "#f00");
+  assert.equal(byId.d2, undefined);
+  assert.ok(byId.d3);
+  assert.equal(content.body.kurviqComments.length, 2);
+  // the version before the merge is kept (History)
+  assert.equal((await api("GET", `/api/scenes/${importedId}?version=${edited.body.version}`, userA)).body.elements.length, 3);
+  // after the scene was deleted for good: imported anew
+  assert.equal((await api("DELETE", `/api/scenes/${importedId}?forever=1`, userA)).status, 200);
+  const anew = await imp(userA, tokenA, { md5: changed.md5Checksum, json: later });
+  assert.equal(anew.body.status, "imported");
+  assert.notEqual(anew.body.id, importedId);
+  // the report
+  const report = await api("GET", "/api/scenes/imports", userA);
+  assert.deepEqual(report.body.imports.slice(0, 5).map((row) => row.detail), ["imported", "merged", "imported", "unchanged", "imported"]);
+  assert.ok(report.body.files.some((file) => file.driveFileId === plan.id && file.md5 === changed.md5Checksum));
+  assert.equal((await api("GET", "/api/scenes/imports", userB)).body.imports[1].detail, "notOwner");
+  console.log("smoke: import cases good");
+}
+
 console.log("smoke: all good");
 process.exit(0);

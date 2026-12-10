@@ -20,6 +20,8 @@ export type Config = {
   role: "app" | "jobs";
   /** the commit the image is built from */
   build: string;
+  /** Google's APIs (the Drive import asks Drive who owns a file); locally the fake Google, e.g. http://localhost:8790/fake-google */
+  googleApiBase: string;
 };
 
 export const loadConfig = (): Config => ({
@@ -29,4 +31,5 @@ export const loadConfig = (): Config => ({
   blobOrigin: process.env.BLOB_ORIGIN || null,
   role: process.env.KURVIQ_ROLE === "jobs" ? "jobs" : "app",
   build: process.env.KURVIQ_BUILD ?? "dev",
+  googleApiBase: process.env.GOOGLE_API_BASE || "https://www.googleapis.com",
 });

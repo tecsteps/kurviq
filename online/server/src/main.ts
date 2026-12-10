@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 
 import { handleApi, sceneFor } from "./api";
+import { handleImport } from "./importApi";
 import { backupOnce, runBackups } from "./backup";
 import { loadConfig } from "./config";
 import { connect, ensureAppRole, migrate } from "./db";
@@ -75,7 +76,7 @@ if (process.argv.includes("--backup")) {
   process.on("SIGINT", shutdown);
 } else {
   const rooms = new Rooms((sceneId) => roomStoreOf(sql, sceneId));
-  const ctx: Ctx = { sql, rooms, blobs };
+  const ctx: Ctx = { sql, rooms, blobs, googleApiBase: config.googleApiBase };
   const startedAt = Date.now();
 
   const identityOf = async (req: import("node:http").IncomingMessage) =>
@@ -100,7 +101,7 @@ if (process.argv.includes("--backup")) {
       if (!id) {
         throw new HttpError(401, "Requests come through kurviq.com only");
       }
-      if (!(await handleApi(ctx, id, req, res, url))) {
+      if (!(await handleImport(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
         throw new HttpError(404, "Not found");
       }
     } catch (error) {

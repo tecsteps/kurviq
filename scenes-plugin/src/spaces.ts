@@ -12,7 +12,7 @@
 //                   written through Kurviq's server with the owner's sign-in)
 // Pure helpers only (no storage access), so they can be tested.
 
-import { isSceneName } from "../../scenes-mcp/sceneName.mjs";
+import { freeName } from "../../scenes-mcp/sceneName.mjs";
 
 import type { SceneMeta, ScenesMeta } from "./storage";
 
@@ -119,20 +119,8 @@ export const asLocalOnly = (meta: SceneMeta): SceneMeta => {
   return copy;
 };
 
-/** a name not taken yet: "Plan", "Plan (2)", "Plan (3)", … (valid, max 100 characters) */
-export const freeName = (name: string, taken: (name: string) => boolean) => {
-  const base = isSceneName(name) ? name : "Untitled";
-  if (!taken(base)) {
-    return base;
-  }
-  for (let n = 2; ; n++) {
-    const suffix = ` (${n})`;
-    const candidate = `${base.slice(0, 100 - suffix.length).trimEnd()}${suffix}`;
-    if (!taken(candidate)) {
-      return candidate;
-    }
-  }
-};
+/** a name not taken yet: "Plan", "Plan (2)", … (shared with the server, ../../scenes-mcp/sceneName.mjs) */
+export { freeName };
 
 /**
  * The metadata of `target` with the scenes of `source` added. Scenes whose

@@ -52,9 +52,10 @@ import type { Rooms } from "./room/rooms";
 import type { SceneFile } from "./scenesJson";
 import type { LinkAccess, Role, SceneRow, UserRow } from "./store";
 
-export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore };
+/** googleApiBase: where Google's APIs are (the Drive import checks a file there, ./googleDrive.ts) */
+export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore; googleApiBase: string; fetch?: typeof fetch };
 
-const MAX_SCENE_BYTES = 30 * 1024 * 1024;
+export const MAX_SCENE_BYTES = 30 * 1024 * 1024;
 
 const versionOf = String;
 
@@ -65,7 +66,7 @@ const parseVersion = (value: unknown): number | null => {
   return Number(value);
 };
 
-const requireUser = async (ctx: Ctx, id: EdgeIdentity): Promise<UserRow> => {
+export const requireUser = async (ctx: Ctx, id: EdgeIdentity): Promise<UserRow> => {
   if (!id.user) {
     throw new HttpError(401, "Sign in to use Kurviq cloud scenes", { notConnected: true });
   }
@@ -120,7 +121,7 @@ const listed = (row: SceneRow & { role: Role; owner_email: string; owner_name: s
 /** what one account may keep (images, scenes); checked before anything is added */
 export const QUOTA = { sceneImageBytes: 50 * 1024 * 1024, userImageBytes: 1024 * 1024 * 1024, scenes: 2_000 };
 
-const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number) => {
+export const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number) => {
   const [row] = await ctx.sql<{ bytes: number }[]>`select bytes from scenes where id = ${scene.id}`;
   if ((row?.bytes ?? 0) + adding > QUOTA.sceneImageBytes) {
     throw new HttpError(413, `A scene can hold at most ${QUOTA.sceneImageBytes / 1024 / 1024} MB of images`);
@@ -134,32 +135,46 @@ const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number) => {
 type SaveTarget = { scene: SceneRow; user: UserRow; role: Role };
 type SaveContent = { text: string; batchId: string; base: string | undefined; kind: "user" | "agent" | "import" | "restore" };
 
-const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { text, batchId, base, kind }: SaveContent) => {
-  let parsed: ReturnType<typeof parseSceneJson>;
+/** a scene file's parts (400 when it isn't one) */
+export const parsedScene = (text: string) => {
   try {
-    parsed = parseSceneJson(text);
+    return parseSceneJson(text);
   } catch {
     throw new HttpError(400, "This is not a scene file");
   }
-  if (atLeast(role, "write")) {
-    for (const file of parsed.files) {
-      const image = imageOfDataUrl(file.dataURL);
-      if (image && !(await fileOf(ctx.sql, scene.id, file.id))) { // NOSONAR S9382: one image at a time (quota, memory)
-        await checkImageQuota(ctx, scene, image.bytes.length); // NOSONAR S9382: one at a time (quota, memory)
-        await storeImage(ctx, scene.id, file.id, image.mime, image.bytes, user.id); // NOSONAR S9382: one at a time
-      }
+};
+
+/** the images of a scene file the scene doesn't have yet: checked against the quotas, stored */
+export const storeSceneImages = async (ctx: Ctx, scene: SceneRow, user: UserRow, files: SceneFile[]) => {
+  for (const file of files) {
+    const image = imageOfDataUrl(file.dataURL);
+    if (image && !(await fileOf(ctx.sql, scene.id, file.id))) { // NOSONAR S9382: one image at a time (quota, memory)
+      await checkImageQuota(ctx, scene, image.bytes.length); // NOSONAR S9382: one at a time (quota, memory)
+      await storeImage(ctx, scene.id, file.id, image.mime, image.bytes, user.id); // NOSONAR S9382: one at a time
     }
+  }
+};
+
+/** a room's refusal (422) or a stale base (409) as the HTTP error it is */
+export const submitError = (error: unknown) => {
+  if (error instanceof BatchRefused) {
+    return new HttpError(422, error.reason);
+  }
+  if (error instanceof StaleBase) {
+    return new HttpError(409, "The scene changed in the meantime", { remoteVersion: versionOf(error.seq) });
+  }
+  return error;
+};
+
+export const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { text, batchId, base, kind }: SaveContent) => {
+  const parsed = parsedScene(text);
+  if (atLeast(role, "write")) {
+    await storeSceneImages(ctx, scene, user, parsed.files);
   }
   try {
     return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind });
   } catch (error) {
-    if (error instanceof BatchRefused) {
-      throw new HttpError(422, error.reason);
-    }
-    if (error instanceof StaleBase) {
-      throw new HttpError(409, "The scene changed in the meantime", { remoteVersion: versionOf(error.seq) });
-    }
-    throw error;
+    throw submitError(error);
   }
 };
 
@@ -177,7 +192,7 @@ export const refreshRoles = async (ctx: Ctx, sceneId: string) => {
 };
 
 /** a unique name clash from the database (two renames at once): 409 */
-const nameClash = (error: unknown, name: string) => {
+export const nameClash = (error: unknown, name: string) => {
   if ((error as { code?: string }).code === "23505") {
     return new HttpError(409, `A scene named "${name}" already exists`, { exists: true });
   }

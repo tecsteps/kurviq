@@ -1445,6 +1445,57 @@ export const sharedWithMe = (): Promise<SharedWithMe[]> => {
 };
 
 // -----------------------------------------------------------------------------
+// the import into Kurviq cloud (phase 2): every scene file Kurviq can see in
+// Drive, read only (./driveImport.ts)
+// -----------------------------------------------------------------------------
+
+/** a .excalidraw file in Drive the user may import */
+export type DriveSceneFile = { fileId: string; name: string; md5: string; modifiedTime: string | null; ownerEmail: string | null; ownerName: string };
+
+const IMPORT_FIELDS = "id,name,md5Checksum,modifiedTime,owners(displayName,emailAddress)";
+
+/**
+ * The scene files Kurviq can see in the user's Drive (drive.file: those it
+ * created, i.e. the Kurviq folder, and those others shared that the user
+ * opened with Kurviq), newest first. Nothing is written.
+ */
+export const driveSceneFiles = async (): Promise<DriveSceneFile[]> => {
+  const folder = await folderId();
+  const [own, scenes] = await Promise.all([
+    listAll(`${q(folder)} in parents and trashed=false`, IMPORT_FIELDS, "The scenes in Google Drive could not be listed"),
+    listAll(`mimeType=${q(SCENE_MIME)} and trashed=false`, IMPORT_FIELDS, "The scenes in Google Drive could not be listed"),
+  ]);
+  const byId = new Map<string, DriveSceneFile>();
+  for (const file of [...own, ...scenes]) {
+    const name = sceneNameOf(file);
+    if (name && file.md5Checksum && !byId.has(file.id)) {
+      byId.set(file.id, {
+        fileId: file.id,
+        name,
+        md5: file.md5Checksum,
+        modifiedTime: file.modifiedTime ?? null,
+        ownerEmail: file.owners?.[0]?.emailAddress ?? null,
+        ownerName: ownerName(file),
+      });
+    }
+  }
+  return [...byId.values()].sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
+};
+
+/** a Drive file's content as it is now (and its MD5 then) */
+export const readDriveFile = async (fileId: string): Promise<{ json: string; md5: string | null }> => {
+  const meta = await drive(`/files/${fileId}?fields=md5Checksum&supportsAllDrives=true`);
+  if (meta.status !== 200) {
+    fail(meta, "The file could not be read in Google Drive");
+  }
+  const res = await download(fileId);
+  if (res.status !== 200) {
+    fail(res, "The file could not be read in Google Drive");
+  }
+  return { json: res.text, md5: meta.data?.md5Checksum ?? null };
+};
+
+// -----------------------------------------------------------------------------
 // shared folders (docs/folders/CONCEPT.md): a Kurviq folder its owner shared in
 // Google Drive. Nothing about it is kept on Kurviq's server: the person it is
 // shared with picks the folder (or its scenes) once in Google's Picker, and
