@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useDialogFocus } from "../dialogFocus";
 import { currentSpace } from "../storage";
-import { isCloudSpace, spaceAccountOf } from "../spaces";
+import { isCloudSpace, sharedCloudIdOf, spaceAccountOf } from "../spaces";
 
 import { connectGoogle, connection, driveSceneFiles, getToken, listPermissions, readDriveFile } from "./drive";
 import { fileStateOf, importApi, importViewOf, preselected, runImports, searchWithImportView } from "./driveImport";
@@ -44,7 +44,7 @@ export const showImport = (view: ImportView | null) => {
 };
 
 /** the import is offered in Kurviq cloud spaces */
-export const importAvailable = () => isCloudSpace(currentSpace);
+export const importAvailable = () => isCloudSpace(currentSpace) && !sharedCloudIdOf(currentSpace);
 
 // -----------------------------------------------------------------------------
 // the dialog

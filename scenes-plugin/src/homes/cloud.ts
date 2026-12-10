@@ -66,7 +66,17 @@ const VERSION_RE = /^\d{1,15}$/;
  * (another tab switched accounts), so this tab never writes into that
  * account's cloud.
  */
-export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), account: () => string | null = () => null) => {
+/** why a reader's tab saves nothing (the bar above the canvas) */
+export const READ_ONLY_TEXT = "you have read-only access to this scene";
+/** a shared scene's space whose scene this account may not open (any more) */
+export const NO_ACCESS_TEXT = "You no longer have access to this scene";
+
+/**
+ * sharedScene: in the space of a cloud scene someone shared ("k:<id>",
+ * ../spaces.ts), its id: the home holds that one scene (by its name), makes
+ * none, and is read only for a Read-only member. Else the account's own.
+ */
+export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), account: () => string | null = () => null, sharedScene: () => string | null = () => null) => {
   const ids = new Map<string, string>();
   /** per scene id: the images the server is known to have */
   const knownFiles = new Map<string, Set<string>>();
@@ -78,6 +88,8 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     knownFiles.set(id, known);
   };
   const scenes = new Map<string, CloudScene>();
+  /** the cloud scenes others shared with this account ("Shared with me") */
+  let shared: CloudScene[] = [];
   const status: HomeStatus = { online: null, lastFetchAt: null, lastError: null, readOnly: null };
 
   /** one request; errors as HomeErrors (offline: not reachable, try later) */
@@ -120,16 +132,46 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
   const remember = (list: CloudScene[]) => {
     ids.clear();
     scenes.clear();
+    const only = sharedScene();
+    shared = list.filter((scene) => scene.shared);
     for (const scene of list) {
-      if (!scene.shared) {
+      if (only ? scene.id === only : !scene.shared) {
         ids.set(scene.name, scene.id);
         scenes.set(scene.name, scene);
       }
     }
   };
 
+  /** the shared scene of this space, opened through its link (not added by email): the server names it on its own */
+  const sceneById = async (id: string): Promise<CloudScene | null> => {
+    try {
+      const res = await call(`${API}/${id}/members`);
+      const info = (await res.json()) as Pick<CloudScene, "id" | "name" | "version" | "updatedAt" | "role" | "linkAccess" | "owner">;
+      return { ...info, shared: true };
+    } catch (error) {
+      if ((error as HomeError).status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  };
+
   const refresh = async () => {
-    remember((await json<{ scenes: CloudScene[] }>(API)).scenes);
+    const list = (await json<{ scenes: CloudScene[] }>(API)).scenes;
+    const only = sharedScene();
+    if (only && !list.some((scene) => scene.id === only)) {
+      // open to this account through the link: its version comes with its first load
+      const linked = await sceneById(only);
+      if (!linked) {
+        // removed, or the link switched off: the scene stays as it was here, nothing is synced (and nothing deleted)
+        status.lastError = NO_ACCESS_TEXT;
+        throw homeError(NO_ACCESS_TEXT, 403);
+      }
+      list.push(linked);
+    }
+    remember(list);
+    const mine = only ? [...scenes.values()][0] : null;
+    status.readOnly = mine?.role === "read" ? READ_ONLY_TEXT : null;
     status.lastFetchAt = new Date().toISOString();
   };
 
@@ -167,6 +209,9 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
   };
 
   const create = async (name: string, content: string, source?: string) => {
+    if (sharedScene()) {
+      throw homeError("Only the shared scene opens here: new scenes go to your own scenes", 403, { readOnly: true });
+    }
     try {
       const made = await json<{ id: string; version: string }>(API, { method: "POST", body: JSON.stringify({ name, json: content, ...(source?.startsWith("agent") ? { kind: "agent" } : {}) }) });
       ids.set(name, made.id);
@@ -219,6 +264,8 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     agentVersion(name: string): Promise<{ version: string; at: string } | null>;
     /** a save under a given change id: sent again (the answer lost), the room stores it once */
     saveOnce(name: string, content: string, base: string, batch: string): Promise<{ version: string; changed: boolean }>;
+    /** the cloud scenes others shared with this account (as last listed) */
+    sharedScenes(): CloudScene[];
   } = {
     kind: "cloud",
     label: "Kurviq cloud",
@@ -294,6 +341,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     },
 
     sceneOf: (name) => scenes.get(name) ?? null,
+    sharedScenes: () => shared,
     idOf,
     forget: (name) => {
       ids.delete(name);
@@ -303,14 +351,20 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
   return home;
 };
 
-/** the app's cloud home; the controller names the space's account (forAccount) */
+/** the app's cloud home; the controller names the space's account (forAccount) or its shared scene (forScene) */
 let spaceAccount: string | null = null;
+let spaceScene: string | null = null;
 export const cloudHome = Object.assign(
-  cloudHomeOf(undefined, () => spaceAccount),
+  cloudHomeOf(undefined, () => spaceAccount, () => spaceScene),
   {
     /** the account of this tab's space (set once, when the controller picks its home) */
     forAccount(email: string | null) {
       spaceAccount = email;
+      return cloudHome;
+    },
+    /** the shared cloud scene of this tab's space ("k:<id>"), or null */
+    forScene(sceneId: string | null) {
+      spaceScene = sceneId;
       return cloudHome;
     },
   },

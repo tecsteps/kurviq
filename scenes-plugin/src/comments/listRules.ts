@@ -161,6 +161,21 @@ export const markSeen = (seen: Seen, thread: CommentThread): Seen => {
   return { since: seen.since, threads };
 };
 
+/**
+ * Threads seen on another device (Kurviq cloud keeps them per account:
+ * comment_reads): the newer time per thread wins; unchanged if nothing is newer.
+ */
+export const mergeSeen = (seen: Seen, others: Record<string, number>): Seen => {
+  let threads: Record<string, number> | null = null;
+  for (const [id, at] of Object.entries(others)) {
+    if (typeof at === "number" && Number.isFinite(at) && at > (seen.threads[id] ?? -1)) {
+      threads ??= { ...seen.threads };
+      threads[id] = at;
+    }
+  }
+  return threads ? { since: seen.since, threads } : seen;
+};
+
 /** what was stored (anything) as Seen; a fresh start (from now) when it isn't */
 export const readSeen = (raw: unknown, now: number): Seen => {
   const value = raw as Partial<Seen> | null;

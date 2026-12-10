@@ -50,6 +50,7 @@ import {
   setByline,
   setLinkAccess,
   shareLink,
+  sharedCloudId,
   sharedFileId,
   sharedFolderId,
   signOutListeners,
@@ -85,6 +86,11 @@ import { deck, isDeck } from "../deck";
 import { appVersion, isAutoReloading, reloadApp } from "./version";
 import { openPublicScene } from "../router";
 import { linkHint } from "./linkHint";
+
+import { cloudShare } from "./cloudShareRoute";
+import { cloudSceneLink } from "./cloudSharing";
+import { CloudShareDialogs } from "./cloudShareUI";
+import { cloudHome } from "../homes/cloud";
 
 import "./online.scss";
 
@@ -231,6 +237,30 @@ const moveToSpace = async (target: string, signIn: string | null) => {
     } catch {}
   }
   window.location.replace(url.toString());
+};
+
+/** the space of a cloud scene someone shared: whose, who has access, back to one's own */
+const SharedCloudCard = ({ name, email }: { name: string | null; email: string }) => {
+  const owner = name ? cloudHome.sceneOf(name)?.owner : null;
+  return (
+    <section className="kq-card">
+      <div className="kq-card__title">A scene shared with you</div>
+      <div className="kq-muted">
+        {owner ? `"${name}" belongs to ${owner.name ?? owner.email}.` : "It belongs to someone else."} Everyone in it sees your changes live.
+      </div>
+      <div className="scenes-row">
+        {name && (
+          <button type="button" className="scenes-btn" onClick={() => openShareDialog(name)}>
+            Who has access
+          </button>
+        )}
+        <button type="button" className="scenes-btn scenes-btn--primary" onClick={() => leaveSharedScene()}>
+          Back to my scenes
+        </button>
+      </div>
+      <span className="kq-muted kq-left">as {email}</span>
+    </section>
+  );
 };
 
 /** back to the user's own scenes, from a shared scene's space */
@@ -533,6 +563,9 @@ export const DrivePanel = () => {
       </section>
     );
   }
+  if (sharedCloudId) {
+    return <SharedCloudCard name={remote?.[0]?.name ?? null} email={user.email} />;
+  }
   if (!drive) {
     return (
       <section className="kq-card">
@@ -662,7 +695,7 @@ const copyLabel = (copied: string, label: string) => {
 /** a scene is shared through Drive: it must be synced there (signed in, not local only) */
 const isShareable = (item: SceneListItem) => {
   const { user, drive } = connection.getState();
-  return !!user && drive && item.name !== null && !item.localOnly;
+  return !!user && (drive || isCloudSpace(currentSpace)) && item.name !== null && !item.localOnly;
 };
 
 const LINK_ICON = (
@@ -679,7 +712,15 @@ const LINK_ICON = (
 
 // the share dialog: one at a time, for a scene by name
 const sharing = createStore<string | null>(null);
-export const openShareDialog = (name: string) => sharing.set(name);
+export const openShareDialog = (name: string) => {
+  if (!isCloudSpace(currentSpace)) {
+    sharing.set(name);
+    return;
+  }
+  // a cloud scene's dialog has its own URL (/<name>/share): the scene opens first
+  const open = scenesController.getState().current === name ? Promise.resolve() : scenesController.open(name);
+  open.then(() => cloudShare.set(name)).catch((error) => console.error("[cloud] share dialog", error));
+};
 const closeShareDialog = () => sharing.set(null);
 
 if (import.meta.env.DEV || import.meta.env.VITE_APP_GOOGLE_API_BASE) {
@@ -1276,11 +1317,42 @@ const ShareDialog = ({ name }: { name: string }) => {
 };
 
 /** in the current scene's actions: copies the scene's link */
+/** a cloud scene's link, once it is in the cloud (null: not yet) */
+const useCloudLink = (name: string | null) => {
+  const [link, setLink] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setLink(null);
+    if (name !== null && isCloudSpace(currentSpace)) {
+      cloudHome
+        .idOf(name)
+        .then((id) => alive && setLink(id ? cloudSceneLink(window.location.origin, id, name) : null))
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [name]);
+  return link;
+};
+
 export const SceneSharing = ({ item, iconOnly }: { item: SceneListItem; iconOnly?: boolean }) => {
   useConnection();
   usePubName(item.name === null ? null : item.fileId);
+  const cloudLink = useCloudLink(item.name);
   if (item.name === null || !isShareable(item)) {
     return null;
+  }
+  if (isCloudSpace(currentSpace)) {
+    return (
+      <CopyLink
+        link={cloudLink}
+        label={iconOnly ? "" : "Copy link"}
+        icon={iconOnly ? LINK_ICON : undefined}
+        className={iconOnly ? "scenes-icon-btn" : undefined}
+        tip={cloudLink ? "Copies the link to this scene (it opens for the people you share it with)" : "Not in Kurviq cloud yet: you can copy its link once it has synced"}
+      />
+    );
   }
   const name = item.name;
   const audience = item.public ? "anyone with it can view it" : "only people you share it with can open it";
@@ -1493,6 +1565,9 @@ const SignInChoice = ({ candidates, onDone }: { candidates: { name: string; tick
 export const DriveDialogs = () => {
   const current = setup.use();
   const shareName = sharing.use();
+  if (isCloudSpace(currentSpace)) {
+    return <CloudShareDialogs />;
+  }
   if (shareName) {
     return <ShareDialog key={shareName} name={shareName} />;
   }

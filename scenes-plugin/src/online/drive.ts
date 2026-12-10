@@ -23,7 +23,7 @@ import { createStore, del, get, keys, set } from "idb-keyval";
 
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 import { createStore as createValueStore } from "../externalStore";
-import { accountKey, spaceAccountOf, isCloudSpace } from "../spaces";
+import { accountKey, cloudSceneSpace, isCloudSceneId, sharedCloudIdOf, spaceAccountOf, isCloudSpace } from "../spaces";
 import { currentSpace, ownSceneList, SPACE_KEY } from "../storage";
 import { FOLDER_COUNT_PROPERTY, folderCountOf, groupSharedFolders } from "./folderAccess";
 import type { FolderGroup } from "./folderAccess";
@@ -53,9 +53,11 @@ const FILE_FIELDS = "id,name,md5Checksum,modifiedTime,headRevisionId,permissionI
 const AUTH_BASE = (import.meta.env.VITE_APP_KURVIQ_AUTH_URL || "").replace(/\/$/, "");
 const IS_LOCAL_INSTALL = AUTH_BASE !== "";
 
-/** the space of a scene someone shared: "f:<fileId>" (see ../storage.ts) */
-const fileSpace = (fileId: string) => `f:${fileId}`;
+/** the space of a scene someone shared: "f:<fileId>" (see ../storage.ts); a Kurviq cloud scene's: "k:<sceneId>" */
+const fileSpace = (fileId: string) => (isCloudSceneId(fileId) ? cloudSceneSpace(fileId) : `f:${fileId}`);
 export const sharedFileId = currentSpace.startsWith("f:") ? currentSpace.slice(2) : null;
+/** the Kurviq cloud scene someone shared that this tab shows ("k:<sceneId>"), else null */
+export const sharedCloudId = sharedCloudIdOf(currentSpace);
 /**
  * The space of a folder someone shared ("d:<folderId>"): its scenes, with
  * this person's own Drive access, which reaches only the scenes they picked
@@ -133,7 +135,7 @@ export const spaceAccount = spaceAccountOf(currentSpace);
  * those scenes are not this account's. The tab moves to the account's own
  * space (online/ui.tsx). A shared scene's space works with any account.
  */
-export const otherAccount = () => !sharedFileId && !sharedFolderId && !!state.user && accountKey(state.user.email) !== spaceAccount;
+export const otherAccount = () => !sharedFileId && !sharedFolderId && !sharedCloudId && !!state.user && accountKey(state.user.email) !== spaceAccount;
 
 export const connection = {
   subscribe: connectionStore.subscribe,
@@ -1452,7 +1454,7 @@ export const sharedWithMe = (): Promise<SharedWithMe[]> => {
 /** a .excalidraw file in Drive the user may import */
 export type DriveSceneFile = { fileId: string; name: string; md5: string; modifiedTime: string | null; ownerEmail: string | null; ownerName: string };
 
-const IMPORT_FIELDS = "id,name,md5Checksum,modifiedTime,owners(displayName,emailAddress)";
+const IMPORT_FIELDS = "id,name,md5Checksum,modifiedTime,owners(displayName,emailAddress),appProperties";
 
 /**
  * The scene files Kurviq can see in the user's Drive (drive.file: those it
@@ -1468,7 +1470,8 @@ export const driveSceneFiles = async (): Promise<DriveSceneFile[]> => {
   const byId = new Map<string, DriveSceneFile>();
   for (const file of [...own, ...scenes]) {
     const name = sceneNameOf(file);
-    if (name && file.md5Checksum && !byId.has(file.id)) {
+    // the Drive backup's own files (folder "Kurviq backup") are copies of cloud scenes: never imported back
+    if (name && file.md5Checksum && !byId.has(file.id) && file.appProperties?.kurviq !== "backup") {
       byId.set(file.id, {
         fileId: file.id,
         name,

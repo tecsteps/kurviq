@@ -19,6 +19,8 @@
 import { PUB_MAX, pubNameProblem } from "../../scenes-plugin/src/online/pubName";
 
 import { isLocalInstall } from "./auth";
+import { cloudSceneOfDriveFile } from "./cloud";
+import type { CloudEnv } from "./cloud";
 import { readJson } from "./bytes";
 import { database } from "./database";
 import type { D1 } from "./database";
@@ -64,7 +66,9 @@ const mayChange = async (env: PubEnv, token: string, fileId: string, change: "cl
 const readPubLink = async (name: string | null, url: URL, db: D1, env: PubEnv, json: PubJson) => {
   if (name) {
     const fileId = await pubFile(env, name);
-    return fileId ? json(200, { fileId }) : json(404, { error: "No such short link" });
+    // imported into a link-readable cloud scene: the link opens its public snapshot (the id of a cloud scene is a UUID)
+    const cloud = fileId ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, url.origin) : null;
+    return fileId ? json(200, { fileId: cloud?.id ?? fileId }) : json(404, { error: "No such short link" });
   }
   const fileId = url.searchParams.get("file") ?? "";
   if (!FILE_ID_RE.test(fileId)) {

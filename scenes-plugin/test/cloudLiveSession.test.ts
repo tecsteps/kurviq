@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as externalStore from "../src/externalStore";
 import * as liveDoc from "../src/online/liveDoc";
 import * as livePresence from "../src/online/livePresence";
+import * as liveRole from "../src/online/liveRole";
 
 import { runModule } from "./runModule";
 
@@ -178,6 +179,7 @@ const setup = async ({
       },
       "./liveDoc": liveDoc,
       "./livePresence": livePresence,
+      "./liveRole": liveRole,
     },
     {
       window: win,

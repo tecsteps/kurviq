@@ -22,6 +22,10 @@ export type SceneRow = {
   created_at: Date;
   trashed_at: Date | null;
   bytes: number;
+  /** false: the people added by email have no access (migration 003) */
+  members_enabled?: boolean;
+  /** the seq of the public snapshot (null: none) */
+  public_seq?: number | null;
 };
 
 /** the key that keeps names unique per owner: case and surrounding spaces don't count */
@@ -64,39 +68,8 @@ export const ownSceneByName = async (sql: Sql, ownerId: string, name: string): P
   return row ?? null;
 };
 
-/** a person's role in a scene (null: no access) */
-export const roleOf = async (sql: Sql, scene: SceneRow, userId: string | null): Promise<Role | null> => {
-  if (scene.trashed_at) {
-    return userId === scene.owner_id ? "owner" : null;
-  }
-  if (userId === scene.owner_id) {
-    return "owner";
-  }
-  let member: Role | null = null;
-  if (userId) {
-    const [row] = await sql<{ role: Role }[]>`select role from scene_members where scene_id = ${scene.id} and user_id = ${userId}`;
-    member = row?.role ?? null;
-  }
-  return higherRole(member, linkRole(scene.link_access, !!userId));
-};
-
-const RANK: Record<Role, number> = { read: 1, comment: 2, write: 3, owner: 4 };
-
-export const higherRole = (a: Role | null, b: Role | null): Role | null => {
-  if (!a) return b;
-  if (!b) return a;
-  return RANK[a] >= RANK[b] ? a : b;
-};
-
-/** what the link gives: signed out never more than read */
-export const linkRole = (link: LinkAccess, signedIn: boolean): Role | null => {
-  if (link === "none") {
-    return null;
-  }
-  return signedIn ? link : "read";
-};
-
-export const atLeast = (role: Role | null, needed: Role) => !!role && RANK[role] >= RANK[needed];
+// roles: one module decides (./access.ts); these stay importable from here
+export { atLeast, higherRole, linkRole, roleOf } from "./access";
 
 export type ListedRow = SceneRow & { role: Role; owner_email: string; owner_name: string | null };
 
@@ -109,7 +82,7 @@ export const scenesOf = (sql: Sql, userId: string): Promise<ListedRow[]> =>
     union all
     select s.*, m.role, u.email as owner_email, u.name as owner_name
       from scene_members m join scenes s on s.id = m.scene_id join users u on u.id = s.owner_id
-     where m.user_id = ${userId} and s.trashed_at is null and s.owner_id <> ${userId}
+     where m.user_id = ${userId} and s.trashed_at is null and s.owner_id <> ${userId} and s.members_enabled
      order by name`;
 
 export const trashedScenesOf = (sql: Sql, userId: string): Promise<SceneRow[]> =>

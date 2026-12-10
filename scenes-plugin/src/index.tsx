@@ -30,8 +30,9 @@ import { TemplateChangesBar } from "./templateChanges";
 import { installTitleTips } from "./titleTips";
 import { ICON_PATHS, PlaceSvg } from "./icons";
 import { QuickTip } from "./quickTip";
-import { ownSceneList } from "./storage";
-import { UNTITLED } from "./spaces";
+import { currentSpace, ownSceneList } from "./storage";
+import { isCloudSpace, UNTITLED } from "./spaces";
+import { cloudSharedWithMe } from "./online/cloudShareRoute";
 import type { HomeScene } from "./storage";
 import { GROUPS_KEY, folderGroup, isOpen, ownGroup, ownerDomain, readGroups, toggled } from "./sceneGroups";
 import type { GroupState } from "./sceneGroups";
@@ -57,6 +58,7 @@ import {
   enterFolder,
   enterSpace,
   pickerAvailable,
+  sharedCloudId,
   sharedFileId,
   sharedFolderId,
   sharedFolders,
@@ -82,6 +84,7 @@ import {
 } from "./online/ui";
 
 import { ImportDialogHost, importAvailable, showImport } from "./online/importUI";
+import { SettingsDialogHost, SettingsMenuEntry, settingsAvailable } from "./online/settingsUI";
 
 import type { Activity, SceneListItem, ScenesState, SyncStatus } from "./controller";
 import type { HomeHistoryEntry } from "./homes/types";
@@ -622,8 +625,9 @@ const SceneSwitcher = ({
   const [groups, setGroups] = useState<GroupState>(loadGroups);
   useEffect(() => {
     if (signedIn) {
-      sharedWithMe().then(
-        (found) => setOthers(found.filter((entry) => entry.fileId !== sharedFileId)),
+      // in Kurviq cloud: the cloud scenes shared with this account too (each opens in a space of its own, like Drive's)
+      Promise.all([sharedWithMe().catch((): SharedWithMe[] => []), isCloudSpace(currentSpace) ? cloudSharedWithMe() : []]).then(
+        ([found, cloud]) => setOthers([...found, ...cloud].filter((entry) => entry.fileId !== sharedFileId && entry.fileId !== sharedCloudId)),
         () => setOthers([]),
       );
       sharedFolders().then(setFolders, () => setFolders([]));
@@ -947,6 +951,7 @@ const SceneSwitcher = ({
           <span className="scenes-switcher__manage-icon">{DriveIcon}</span> Import from Google Drive…
         </button>
       )}
+      {settingsAvailable() && <SettingsMenuEntry onClose={onClose} icon={DriveIcon} />}
       <button type="button" className="scenes-switcher__manage" onClick={onDrive}>
         <span className="scenes-switcher__manage-icon">{DriveIcon}</span> Google Drive…
       </button>
@@ -1756,6 +1761,7 @@ export const ScenesSidebar = () => {
       <AddFontOverlay />
       <DriveDialogs />
       {IS_ONLINE && <ImportDialogHost />}
+      {IS_ONLINE && <SettingsDialogHost />}
       {IS_ONLINE && <DriveNewHost />}
       <ReadOnlyGuard />
       {!IS_RENDERER && <PenBar />}

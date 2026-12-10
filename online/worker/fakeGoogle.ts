@@ -36,9 +36,11 @@
 //     name = / !=, mimeType = / !=, sharedWithMe, appProperties has { key='k'
 //     and value='v' }; orderBy createdTime / name / modifiedTime [desc],
 //     pageSize, pageToken), files.get (fields, alt=media), files.create
-//     (metadata, uploadType=media|multipart), files.update PATCH (metadata,
+//     (metadata, uploadType=media|multipart|resumable), files.update PATCH (metadata,
 //     appProperties merge with null deleting, trashed, uploadType=media|
-//     multipart; checked first, then applied as a whole, like Drive),
+//     multipart|resumable; checked first, then applied as a whole, like Drive;
+//     resumable: the POST / PATCH with the metadata answers a session URL in
+//     Location, one PUT of the whole content to it does the create / update),
 //     files.delete, files.watch, channels.stop, revisions list/get
 //     (alt=media)/update/delete, permissions list/get/create/update/delete
 //     (types user, domain and anyone; expirationTime on user permissions,
@@ -106,9 +108,10 @@
 //   POST /admin/trash|untrash|delete {fileId}
 //   GET  /admin/revisions?fileId=[&content=1]
 //   POST /admin/revoke {email}          the user removed Kurviq at myaccount.google.com
-//   POST /admin/faults {count?,status?,delayMs?,path?}
+//   POST /admin/faults {count?,status?,reason?,delayMs?,path?}
 //        the next `count` (default 1) matching Drive calls: wait delayMs, then answer
-//        `status` (503, 429, 500, 403, …) or, without a status, go on normally.
+//        `status` (503, 429, 500, 403, …) or, without a status, go on normally;
+//        reason: Google's error reason in the answer (e.g. storageQuotaExceeded).
 //        path: a substring of the path after /fake-google plus its query
 //        (e.g. "/upload/", a file id, "alt=media").
 //   GET  /admin/faults, DELETE /admin/faults (clear; the answer lists faults never used)
@@ -538,8 +541,9 @@ CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, file_id TEXT, email TE
 CREATE TABLE IF NOT EXISTS picks (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, ids TEXT);
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS hints (file_id TEXT PRIMARY KEY, thumb TEXT, thumb_mime TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, email TEXT, metadata TEXT, content_type TEXT);
 `;
-const TABLES = ["users", "grants", "codes", "tokens", "files", "revisions", "blobs", "perms", "app_access", "channels", "faults", "log", "comments", "picks", "config", "hints"];
+const TABLES = ["users", "grants", "codes", "tokens", "files", "revisions", "blobs", "perms", "app_access", "channels", "faults", "log", "comments", "picks", "config", "hints", "uploads"];
 
 const titleCase = (email: string) =>
   email
@@ -762,6 +766,10 @@ export class FakeGoogle extends DurableObject<FakeEnv> {
       return null;
     }
     const status = Number(match.status);
+    if (match.reason) {
+      // a reason of Google's chosen by the test (e.g. 403 storageQuotaExceeded: the Drive is full)
+      return googleError(status, `Fault injected by the fake Google (${status} ${match.reason})`, String(match.reason), { domain: "usageLimits" });
+    }
     if (status === 429) {
       return googleError(429, "Rate Limit Exceeded", "rateLimitExceeded", { domain: "usageLimits" }, { "Retry-After": "1" });
     }
@@ -1475,7 +1483,7 @@ ${wantsDrive ? `<label><input type="checkbox" name="drive" value="1" checked> Se
     if (method === "GET" && !upload) {
       return this.getFile(url, fileId, caller, origin);
     }
-    if (method === "PATCH") {
+    if (method === "PATCH" || (method === "PUT" && upload && url.searchParams.has("upload_id"))) {
       return this.updateFile(request, url, requireUser(caller), fileId, upload, origin);
     }
     if (method === "DELETE" && !upload) {
@@ -1541,7 +1549,7 @@ ${wantsDrive ? `<label><input type="checkbox" name="drive" value="1" checked> Se
     if (path === "/files" && method === "GET" && !upload) {
       return this.listFiles(url, requireUser(caller), origin);
     }
-    if (path === "/files" && method === "POST") {
+    if (path === "/files" && (method === "POST" || (method === "PUT" && upload && url.searchParams.has("upload_id")))) {
       return this.createFile(request, url, requireUser(caller), upload, origin);
     }
     return this.driveFileCall(request, url, path, upload, caller, origin);
@@ -1649,6 +1657,9 @@ ${wantsDrive ? `<label><input type="checkbox" name="drive" value="1" checked> Se
       return { metadata: await parseJson(request), content: null as Uint8Array | null, contentType: "" };
     }
     const type = url.searchParams.get("uploadType") || "media";
+    if (type === "resumable") {
+      return this.resumableBody(request, url);
+    }
     const contentType = request.headers.get("Content-Type") || "";
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (type === "media") {
@@ -1662,6 +1673,27 @@ ${wantsDrive ? `<label><input type="checkbox" name="drive" value="1" checked> Se
       return { metadata: parsed.metadata, content: parsed.content, contentType: parsed.contentType.split(";")[0].trim() };
     }
     return fail(invalid(`uploadType=${type} is not supported by the fake Google (media, multipart)`, "uploadType"));
+  }
+
+  /** a resumable upload: the session's start answers its URL (Location); the PUT to it brings the content */
+  private async resumableBody(request: Request, url: URL) {
+    const uploadId = url.searchParams.get("upload_id");
+    if (!uploadId) {
+      const id = randomId(24);
+      const contentType = request.headers.get("X-Upload-Content-Type") || "";
+      this.run("INSERT INTO uploads (id, email, metadata, content_type) VALUES (?, ?, ?, ?)", id, "", JSON.stringify(await parseJson(request)), contentType);
+      const session = new URL(url);
+      session.searchParams.set("upload_id", id);
+      return fail(new Response(null, { status: 200, headers: { Location: session.toString() } }));
+    }
+    const upload = this.one<Row>("SELECT * FROM uploads WHERE id = ?", uploadId);
+    if (!upload || request.method !== "PUT") {
+      return fail(googleError(404, "Upload session not found", "notFound"));
+    }
+    this.run("DELETE FROM uploads WHERE id = ?", uploadId);
+    const content = new Uint8Array(await request.arrayBuffer());
+    const contentType = String(upload.content_type || request.headers.get("Content-Type") || "").split(";")[0].trim();
+    return { metadata: JSON.parse(String(upload.metadata)) as Row, content, contentType };
   }
 
   private checkParents(parents: string[], caller: User) {
@@ -2419,7 +2451,7 @@ ${wantsDrive ? `<label><input type="checkbox" name="drive" value="1" checked> Se
     let status: number | null = 503;
     if (body.status) status = Number(body.status);
     else if (body.delayMs) status = null;
-    this.run("INSERT INTO faults (remaining, status, delay_ms, path) VALUES (?, ?, ?, ?)", count, status, Number(body.delayMs ?? 0), body.path ?? null);
+    this.run("INSERT INTO faults (remaining, status, reason, delay_ms, path) VALUES (?, ?, ?, ?, ?)", count, status, typeof body.reason === "string" ? body.reason : null, Number(body.delayMs ?? 0), body.path ?? null);
     return json(200, { faults: this.all<Row>("SELECT * FROM faults ORDER BY id") });
   }
 

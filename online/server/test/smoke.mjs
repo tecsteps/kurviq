@@ -134,6 +134,46 @@ assert.equal(t1.ws.readyState, WebSocket.CLOSED);
 const forever = await api("DELETE", `/api/scenes/${id}?forever=1`, userA);
 assert.equal(forever.status, 200);
 
+// the Drive backup's setting (phase 5): off at first; on only with the Worker's grant for this user (the
+// refresh token, encrypted with a key derived from EDGE_SECRET and bound to the user and the time); off again.
+// The writes to Drive are the jobs' (scenes-plugin/test/e2e/cloud-backup.mjs).
+await backupCases();
+
+async function backupCases() {
+  const path = "/api/drive/backup";
+  const first = await api("GET", path, userA);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.backup, "off");
+  if (!first.body.available) {
+    console.log("smoke: the backup cases need DRIVE_TOKEN_KEY on the server (skipped)");
+    return;
+  }
+  /** the Worker's header (online/server/src/driveGrant.ts), sealed here the same way */
+  const grant = async (sub, token, now = Date.now()) => {
+    const purpose = "kurviq-drive-grant-v1";
+    const base = await crypto.subtle.importKey("raw", enc.encode(SECRET), "HKDF", false, ["deriveKey"]);
+    const aes = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode(purpose), info: enc.encode("aes-gcm") }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`${purpose}\n${sub}\n${now}`) }, aes, enc.encode(token));
+    return `${now}.${Buffer.from(iv).toString("base64url")}.${Buffer.from(data).toString("base64url")}`;
+  };
+  const put = async (value) => {
+    const res = await fetch(SERVER + path, { method: "PUT", headers: { ...(await headers("PUT", path, userA)), ...(value ? { "x-kurviq-drive-grant": value } : {}) } }); // NOSONAR S7044: test client of the local server under test
+    return { status: res.status, body: await res.json() };
+  };
+  assert.equal((await put(null)).status, 400);
+  assert.equal((await put(await grant(userB.sub, "1//smoke"))).status, 400, "another user's grant");
+  assert.equal((await put(await grant(userA.sub, "1//smoke", Date.now() - 300_000))).status, 400, "an old grant");
+  const on = await put(await grant(userA.sub, "1//smoke"));
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.backup, "on");
+  assert.equal(on.body.error, null);
+  assert.equal((await api("GET", path, userB)).body.backup, "off");
+  const off = await api("DELETE", path, userA);
+  assert.equal(off.body.backup, "off");
+  console.log("smoke: backup cases good");
+}
+
 // the Drive import (phase 2): the browser sends each Drive file with the user's Google token; the server asks
 // Google (the fake one of `wrangler dev`, GOOGLE_API_BASE of the server) who owns it and what its md5 is
 const FAKE = process.env.FAKE_GOOGLE ?? "http://localhost:8790/fake-google";

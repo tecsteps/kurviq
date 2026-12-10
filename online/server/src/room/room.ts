@@ -10,7 +10,7 @@ import { randomInt } from "node:crypto";
 
 import { authorKey, commenterRefusal, commentsOf } from "../../../../scenes-mcp/sceneComments.mjs";
 
-import { atLeast } from "../store";
+import { allowed, atLeast } from "../access";
 import { applyBatch, batchOfScene, BatchRefused, orderedElements } from "./core";
 
 import type { Role } from "../store";
@@ -51,6 +51,8 @@ export interface RoomStore {
   seqOfBatch(batchId: string): Promise<number | null>;
   /** ids of elements changed after `since` (null: too old, send everything) */
   changedSince(since: number): Promise<string[] | null>;
+  /** a change was committed as `seq` (the public snapshot follows, ../publicSnapshot.ts) */
+  committed?(seq: number): void;
 }
 
 export type SubmitResult = { seq: number; accepted: Accepted | null; duplicate?: boolean };
@@ -218,6 +220,7 @@ export class Room {
       this.state = draft;
     }
     this.broadcast({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc });
+    this.store.committed?.(seq);
     return { seq, accepted };
   }
 
@@ -282,7 +285,7 @@ export class Room {
     if (!conn) {
       return;
     }
-    if (kind === "preview" && !atLeast(conn.person.role, "write")) {
+    if (!allowed({ role: conn.person.role, signedIn: !!conn.person.userId }, `msg.${kind}`)) {
       return;
     }
     if (this.conns.size < 2) {

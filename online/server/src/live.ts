@@ -12,6 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 
+import { allowed, refusalOf } from "./access";
 import { logSafe } from "./http";
 import { colorOf, OLDEST_PROTOCOL } from "./room/room";
 import { BatchRefused } from "./room/core";
@@ -92,6 +93,11 @@ export const attachSocket = (ctx: Ctx, room: Room, ws: WebSocket, user: UserRow 
 
   const update = async (message: any) => {
     const batch = message.batch;
+    const action = updateAction(batch);
+    if (!allowed({ role: conn.person.role, signedIn: !!user }, action)) {
+      conn.send({ t: "refused", batch: batch?.id ?? null, reason: refusalOf(conn.person.role, action).message, retry: false });
+      return;
+    }
     try {
       await room.submit(batch, { by: user?.id ?? null, role: conn.person.role, email: conn.email, kind: message.agent === true ? "agent" : "user", origin: connId });
       // the sender learns of its batch through "applied" (or, sent twice, here)
@@ -154,6 +160,13 @@ const parseMessage = (text: string): any => {
   } catch {
     return null;
   }
+};
+
+/** an update's kind for the access check: comments only ("msg.comment"), or elements and settings ("msg.update") */
+export const updateAction = (batch: any): "msg.update" | "msg.comment" => {
+  const elements = Array.isArray(batch?.elements) ? batch.elements.length : 0;
+  const docKeys = batch?.doc && typeof batch.doc === "object" ? Object.keys(batch.doc) : [];
+  return elements === 0 && docKeys.every((key) => key === "kurviqComments") ? "msg.comment" : "msg.update";
 };
 
 /** the seq a tab says it has (null: none, or not a valid one) */

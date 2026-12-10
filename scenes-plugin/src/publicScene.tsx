@@ -21,6 +21,8 @@ import { OPENING_KEY, scenesController } from "./controller";
 import { connectGoogle, connection, enterSpace, pickFiles, readSharedScene, sharedFileId, sharedSceneVersion } from "./online/drive";
 import type { SharedSceneAnswer } from "./online/drive";
 import { registerSceneFonts } from "./fonts";
+import { cloudPublicVersion, readCloudPublic } from "./online/cloudPublic";
+import { isCloudSceneId } from "./spaces";
 import { commenterWriter, loadWithWaiting } from "./comments/mailbox";
 import { commentStore } from "./comments/store";
 import { CommentsButton } from "./comments/ui";
@@ -56,6 +58,10 @@ export const publicScene = {
   shown: shown.get,
   subscribe: shown.subscribe,
 };
+
+/** a shared scene: a Kurviq cloud scene's public snapshot (its id is a UUID), else a Google Drive file */
+const readShared = (fileId: string) => (isCloudSceneId(fileId) ? readCloudPublic(fileId) : readSharedScene(fileId));
+const sharedVersion = (fileId: string) => (isCloudSceneId(fileId) ? cloudPublicVersion(fileId) : sharedSceneVersion(fileId));
 
 const fetchScene = (name: string) =>
   fetch(`/scenes/${encodeURIComponent(name)}.excalidraw`).then((res) => {
@@ -208,7 +214,7 @@ const Viewer = ({ name: linkName, fileId, present: startPresenting, slide: start
   useEffect(() => {
     setMissing(null);
     const load = fileId
-      ? readSharedScene(fileId).then((answer) => {
+      ? readShared(fileId).then((answer) => {
           if (!("scene" in answer)) {
             throw Object.assign(new Error("Shared scene not available"), { missing: answer });
           }
@@ -308,13 +314,13 @@ const Viewer = ({ name: linkName, fileId, present: startPresenting, slide: start
       }
       busy = true;
       try {
-        const latest = await sharedSceneVersion(fileId);
+        const latest = await sharedVersion(fileId);
         if (!latest || latest === version.current) {
           step++;
           return;
         }
         step = 0;
-        const answer = await readSharedScene(fileId);
+        const answer = await readShared(fileId);
         if (stopped || !("scene" in answer)) {
           return;
         }

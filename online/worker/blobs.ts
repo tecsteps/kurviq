@@ -2,7 +2,12 @@
 // credentials; it asks here, signed with EDGE_SECRET (online/server/src/edge.ts,
 // signBlob: method, path and the SHA-256 of the body, valid 2 minutes).
 //
-//   /internal/blob/files/<key>     GET HEAD PUT DELETE   images f/<sha256>, snapshots snap/…, daily/…
+//   /internal/blob/files/<key>     GET HEAD PUT DELETE   images f/<sha256>, snapshots snap/…, daily/…,
+//                                                        public snapshots pub/<sceneId>.json (../server/src/publicSnapshot.ts)
+//
+// Only the server reaches these (signed). Guests read a public snapshot
+// through the server's /api/scenes/<id>/public (./cloud.ts), which checks
+// the scene's link access first: R2 is never served to the browser directly.
 //   /internal/blob/backups/<key>   PUT only, new keys only (db/YYYY/MM/DD/HHMM.dump.age)
 //
 // So a stolen server can't read, list or delete backups, and the bucket lock
@@ -17,7 +22,10 @@ export type BlobsEnv = {
 };
 
 const ROUTE = /^\/internal\/blob\/(files|backups)\/(.+)$/;
-const FILE_KEY = /^(?:f\/[0-9a-f]{64}|(?:snap|daily)\/[0-9a-f-]{36}\/[\w.-]{1,80})$/;
+const FILE_KEY = /^(?:f\/[0-9a-f]{64}|(?:snap|daily)\/[0-9a-f-]{36}\/[\w.-]{1,80}|pub\/[0-9a-f-]{36}\.json)$/;
+
+/** a key the server may read, write and delete in the files bucket */
+export const fileKeyAllowed = (key: string) => FILE_KEY.test(key);
 const BACKUP_KEY = /^db\/\d{4}\/\d{2}\/\d{2}\/\d{4}\.dump\.age$/;
 const MAX_BYTES = 95 * 1024 * 1024;
 /** a backup's key names its time: only keys within 15 minutes of now (so nobody can fill future slots) */
@@ -70,7 +78,7 @@ export const handleBlobs = async (request: Request, env: BlobsEnv, url: URL): Pr
     return text(404, "Not found");
   }
   const method = request.method;
-  const allowed = bucketName === "files" ? ["GET", "HEAD", "PUT", "DELETE"].includes(method) && FILE_KEY.test(key) : method === "PUT" && BACKUP_KEY.test(key) && backupKeyIsNow(key);
+  const allowed = bucketName === "files" ? ["GET", "HEAD", "PUT", "DELETE"].includes(method) && fileKeyAllowed(key) : method === "PUT" && BACKUP_KEY.test(key) && backupKeyIsNow(key);
   const signedOk = await verifyBlob(env.EDGE_SECRET, { method, path: url.pathname, header: (name) => request.headers.get(name) });
   if (!signedOk) {
     return text(401, "Not signed");

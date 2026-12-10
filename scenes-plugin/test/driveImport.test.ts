@@ -228,7 +228,7 @@ describe("asking Google who owns a file (the server's check)", () => {
       return new Response(JSON.stringify({ owners: [{ emailAddress: "a@b.c" }], md5Checksum: "ff" }), { status: 200 });
     }) as typeof fetch);
     expect(answer).toEqual({ kind: "file", owner: "a@b.c", md5: "ff", name: null });
-    expect(calls[0][0]).toBe("http://g.test/fake-google/drive/v3/files/file1?fields=owners(emailAddress)%2Cmd5Checksum%2Cname&supportsAllDrives=true");
+    expect(calls[0][0]).toBe("http://g.test/fake-google/drive/v3/files/file1?fields=owners(emailAddress)%2Cmd5Checksum%2Cname%2CappProperties&supportsAllDrives=true");
     expect((calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer tok123456789");
     expect(await askGoogle("http://g.test", "tok123456789", "f", (async () => { throw new TypeError("fetch failed"); }) as typeof fetch)).toEqual({ kind: "offline" });
   });

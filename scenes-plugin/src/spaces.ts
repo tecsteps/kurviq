@@ -10,6 +10,8 @@
 //  - "f:<fileId>"   a scene someone shared (one Drive file)
 //  - "d:<folderId>" a folder someone shared (their Kurviq folder, read and
 //                   written through Kurviq's server with the owner's sign-in)
+//  - "k:<sceneId>"  a Kurviq cloud scene someone shared (its id: a UUID),
+//                   reached at /s/<sceneId>/<name> with whoever is signed in
 // Pure helpers only (no storage access), so they can be tested.
 
 import { freeName } from "../../scenes-mcp/sceneName.mjs";
@@ -26,7 +28,17 @@ export const LEGACY_ACCOUNT_KEY = "kurviq-drive-account";
 /** key used for the scene that has not been named / saved yet */
 export const UNTITLED = "\u0000untitled";
 
-const SHARED_RE = /^[fd]:[\w-]{10,200}$/;
+const SHARED_RE = /^(?:[fd]:[\w-]{10,200}|k:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const CLOUD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** a Kurviq cloud scene's id (a UUID), as opposed to a Google Drive file id (they never have this form) */
+export const isCloudSceneId = (id: string | null | undefined): id is string => !!id && CLOUD_ID_RE.test(id);
+
+/** the space of a cloud scene someone shared ("k:<sceneId>") */
+export const cloudSceneSpace = (sceneId: string) => `k:${sceneId}`;
+
+/** the cloud scene a space is ("k:<sceneId>"), else null */
+export const sharedCloudIdOf = (space: string) => (space.startsWith("k:") && isCloudSceneId(space.slice(2)) ? space.slice(2) : null);
 const ACCOUNT_RE = /^[ac]:[^\s@/]{1,200}@[^\s@/]{1,200}$/;
 
 /** an account's id in spaces: its email, lowercased */
@@ -35,14 +47,14 @@ export const accountKey = (email: string) => email.trim().toLowerCase();
 /** the space of an account's own scenes (in Kurviq cloud: "c:", else Drive's "a:") */
 export const ownSpaceOf = (email: string, cloud = false) => `${cloud ? "c" : "a"}:${accountKey(email)}`;
 
-/** the space keeps its scenes in Kurviq cloud */
-export const isCloudSpace = (space: string) => space.startsWith("c:");
+/** the space keeps its scenes in Kurviq cloud (an account's own, or one cloud scene someone shared) */
+export const isCloudSpace = (space: string) => space.startsWith("c:") || space.startsWith("k:");
 
 /** the account a space belongs to (null: the signed-out space or a shared scene's / folder's) */
 export const spaceAccountOf = (space: string) => (ACCOUNT_RE.test(space) ? space.slice(2) : null);
 
 /** a shared scene's or folder's space (it works with whoever is signed in) */
-const isSharedSpace = (space: string) => space.startsWith("f:") || space.startsWith("d:");
+const isSharedSpace = (space: string) => space.startsWith("f:") || space.startsWith("d:") || space.startsWith("k:");
 
 /** suffix of a space's storage keys */
 export const spaceSuffix = (space: string) => (space ? `@${space}` : "");

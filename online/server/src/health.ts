@@ -1,6 +1,7 @@
 // /api/health: 200 when the server can do its job, 503 otherwise, for the
 // external monitor. Checks the database, the disk the database lives on, the
-// age of the last backup and how late the event loop runs.
+// age of the last backup, how late the event loop runs, and whether the Drive
+// backup waits on the server's own setup (a key that doesn't open the tokens).
 
 import { statfsSync } from "node:fs";
 
@@ -40,6 +41,11 @@ export const health = async ({ sql, rooms, startedAt, build }: { sql: Sql; rooms
     const since = row?.at ? row.at.getTime() : startedAt;
     if (process.env.KURVIQ_BACKUPS === "on" && Date.now() - since > BACKUP_MAX_AGE_MS) {
       problems.push("the last backup is older than 2 hours");
+    }
+    // the Drive backup can't use stored sign-ins because of Kurviq's own setup (DRIVE_TOKEN_KEY, Google client)
+    const [stuck] = await sql<{ n: number }[]>`select count(*)::int as n from drive_accounts where backup = 'own' and error_kind = 'server'`.catch(() => [{ n: 0 }]);
+    if (stuck?.n) {
+      problems.push(`the Drive backup of ${stuck.n} account(s) waits on the server's setup (DRIVE_TOKEN_KEY or the Google client; see the jobs log)`);
     }
   } catch {
     problems.push("the database does not answer");

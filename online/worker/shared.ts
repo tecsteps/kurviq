@@ -18,6 +18,8 @@
 import { BYLINE_PROPERTY, SCENE_MIME, cleanByline } from "../../scenes-plugin/src/online/driveNames";
 import { pubNameFromPath } from "../../scenes-plugin/src/online/pubName";
 
+import { cloudSceneOfDriveFile } from "./cloud";
+import type { CloudEnv } from "./cloud";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
 import { pubFile } from "./pubLinks";
@@ -125,7 +127,9 @@ export const handleSharedPage = async (
     }
     return page;
   }
-  const meta = await publicMeta(fileId, env);
+  // a short link whose Drive file was imported into a link-readable cloud scene: that scene's public snapshot (phase 4)
+  const cloud = pubName ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, url.origin) : null;
+  const meta: PublicMeta | null = cloud ? { name: cloud.name, by: "", version: null } : await publicMeta(fileId, env);
   if (meta) {
     onPublic();
   }
@@ -138,7 +142,7 @@ export const handleSharedPage = async (
     : `Shared with you on Kurviq. Sign in with Google to see it, if it was shared with you.`;
   const link = pubName ? `${url.origin}/pub/${pubName}` : `${url.origin}${url.pathname}`;
   const content = (value: string) => ({ element: (el: Element) => el.setAttribute("content", value) });
-  const publicName = `${pubName} ${fileId}`;
+  const publicName = `${pubName} ${cloud?.id ?? fileId}`;
   const rewritten = new HTMLRewriter()
     .on("title", { element: (el) => el.setInnerContent(title) })
     .on('meta[property="og:title"], meta[name="twitter:title"]', content(title))

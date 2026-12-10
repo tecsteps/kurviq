@@ -15,6 +15,7 @@
 
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 
+import { allowed, refusalOf } from "./access";
 import { HttpError, json, readBody, readJson } from "./http";
 import { fileKey } from "./r2";
 import { BatchRefused } from "./room/core";
@@ -45,6 +46,7 @@ import {
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import type { Action } from "./access";
 import type { Sql } from "./db";
 import type { EdgeIdentity } from "./edge";
 import type { BlobStore } from "./r2";
@@ -53,7 +55,8 @@ import type { SceneFile } from "./scenesJson";
 import type { LinkAccess, Role, SceneRow, UserRow } from "./store";
 
 /** googleApiBase: where Google's APIs are (the Drive import checks a file there, ./googleDrive.ts) */
-export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore; googleApiBase: string; fetch?: typeof fetch };
+/** snapshots: the public snapshots (./publicSnapshot.ts), written again when a scene's link access or trash state changes */
+export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore; googleApiBase: string; fetch?: typeof fetch; snapshots?: { refresh(sceneId: string): Promise<unknown> } };
 
 export const MAX_SCENE_BYTES = 30 * 1024 * 1024;
 
@@ -73,15 +76,16 @@ export const requireUser = async (ctx: Ctx, id: EdgeIdentity): Promise<UserRow> 
   return userOf(ctx.sql, id.user);
 };
 
-/** a scene and my role in it; 404 when I may not even know it exists */
-export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, needed: Role): Promise<{ scene: SceneRow; role: Role }> => {
+/** a scene and my role in it, if I may do `action` (./access.ts); 404 when I may not even know it exists */
+export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, action: Action): Promise<{ scene: SceneRow; role: Role }> => {
   const scene = await sceneById(ctx.sql, sceneId);
   const role = scene ? await roleOf(ctx.sql, scene, user?.id ?? null) : null;
   if (!scene || !role) {
     throw new HttpError(404, "Scene not found");
   }
-  if (!atLeast(role, needed)) {
-    throw new HttpError(403, needed === "owner" ? "Only the scene's owner can do this" : "You can't change this scene", { readOnly: needed === "write" });
+  if (!allowed({ role, signedIn: !!user, link: scene.link_access }, action)) {
+    const refusal = refusalOf(role, action);
+    throw new HttpError(refusal.status, refusal.message, refusal.readOnly ? { readOnly: true } : {});
   }
   return { scene, role };
 };
@@ -271,7 +275,7 @@ const readScene = async (call: Call) => {
     throw new HttpError(404, "No such version");
   }
   // older versions (content removed since) only for those who may change the scene
-  const { scene } = await sceneFor(ctx, sceneId, await viewerOf(call), at === null ? "read" : "write");
+  const { scene } = await sceneFor(ctx, sceneId, await viewerOf(call), at === null ? "scene.read" : "scene.readVersion");
   const state = at === null ? await ctx.rooms.get(scene.id).current() : await stateAt(ctx.sql, scene.id, at);
   if (!state || (at !== null && at > scene.seq)) {
     throw new HttpError(404, "This version is not kept any more");
@@ -284,7 +288,7 @@ const readScene = async (call: Call) => {
 /** PUT /api/scenes/<id> {json, batch, base?, kind?} */
 const saveScene = async ({ ctx, id, req, res, sceneId }: Call) => {
   const me = await requireUser(ctx, id);
-  const { scene, role } = await sceneFor(ctx, sceneId, me, "comment");
+  const { scene, role } = await sceneFor(ctx, sceneId, me, "scene.save");
   const body = await readJson<{ json?: unknown; base?: unknown; batch?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
   if (typeof body.json !== "string" || typeof body.batch !== "string") {
     throw new HttpError(400, "json and batch are needed");
@@ -296,7 +300,7 @@ const saveScene = async ({ ctx, id, req, res, sceneId }: Call) => {
 };
 
 const renameTo = async (ctx: Ctx, sceneId: string, me: UserRow, name: unknown) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "write");
+  const { scene } = await sceneFor(ctx, sceneId, me, "scene.rename");
   if (!isSceneName(name)) {
     throw new HttpError(400, "Not a valid scene name");
   }
@@ -310,16 +314,17 @@ const renameTo = async (ctx: Ctx, sceneId: string, me: UserRow, name: unknown) =
 };
 
 const changeLinkAccess = async (ctx: Ctx, sceneId: string, me: UserRow, linkAccess: unknown) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  const { scene } = await sceneFor(ctx, sceneId, me, "scene.linkAccess");
   if (!["none", "read", "comment", "write"].includes(linkAccess as string)) {
     throw new HttpError(400, "linkAccess: none, read, comment or write");
   }
   await setLinkAccess(ctx.sql, scene.id, linkAccess as LinkAccess);
   await refreshRoles(ctx, scene.id);
+  await ctx.snapshots?.refresh(scene.id);
 };
 
 const restoreFromTrash = async (ctx: Ctx, sceneId: string, me: UserRow) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  const { scene } = await sceneFor(ctx, sceneId, me, "scene.restore");
   if (!scene.trashed_at) {
     return; // not in the trash: nothing to do (a retried restore)
   }
@@ -330,6 +335,7 @@ const restoreFromTrash = async (ctx: Ctx, sceneId: string, me: UserRow) => {
   await restoreScene(ctx.sql, scene.id).catch((error) => {
     throw nameClash(error, scene.name);
   });
+  await ctx.snapshots?.refresh(scene.id);
 };
 
 /** PATCH /api/scenes/<id> {name} | {linkAccess} | {trashed: false} */
@@ -352,7 +358,7 @@ const changeScene = async ({ ctx, id, req, res, sceneId }: Call) => {
 /** DELETE /api/scenes/<id> (?forever=1, ?base=<seq>: only if the scene is still at that version) */
 const removeScene = async ({ ctx, id, res, url, sceneId }: Call) => {
   const me = await requireUser(ctx, id);
-  const { scene } = await sceneFor(ctx, sceneId, me, "owner");
+  const { scene } = await sceneFor(ctx, sceneId, me, url.searchParams.get("forever") === "1" ? "scene.delete" : "scene.trash");
   const askedBase = url.searchParams.get("base");
   const base = parseVersion(askedBase);
   if (askedBase !== null && base === null) {
@@ -367,26 +373,27 @@ const removeScene = async ({ ctx, id, res, url, sceneId }: Call) => {
     }
     ctx.rooms.drop(scene.id, "This scene was moved to the trash");
   }
+  await ctx.snapshots?.refresh(scene.id); // no public snapshot of a trashed or deleted scene
   json(res, 200, { ok: true });
 };
 
 /** GET /api/scenes/<id>/history */
 const sceneHistory = async (call: Call) => {
-  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "scene.history");
   const rows = await historyOf(call.ctx.sql, scene.id);
   json(call.res, 200, { versions: rows.map((row) => ({ version: versionOf(row.seq), at: row.at.toISOString(), author: row.by_name ?? row.by_email, agent: row.kind === "agent" })) });
 };
 
 /** GET /api/scenes/<id>/agent-version */
 const agentVersion = async (call: Call) => {
-  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "scene.agentVersion");
   const [row] = await call.ctx.sql<{ seq: number; at: Date }[]>`select seq, at from ops where scene_id = ${scene.id} and kind = 'agent' order by seq desc limit 1`;
   json(call.res, 200, { version: row ? { version: versionOf(row.seq), at: row.at.toISOString() } : null });
 };
 
 /** GET /api/scenes/<id>/changes?since=<seq> */
 const sceneChanges = async (call: Call) => {
-  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "write");
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "scene.changes");
   const since = parseVersion(call.url.searchParams.get("since")) ?? 0;
   const ops = await opsSince(call.ctx.sql, scene.id, since);
   json(call.res, 200, {
@@ -397,7 +404,7 @@ const sceneChanges = async (call: Call) => {
 
 /** GET /api/scenes/<id>/files/<fileId> */
 const readImage = async (call: Call, fileId: string) => {
-  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "read");
+  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "image.read");
   const file = await fileOf(call.ctx.sql, scene.id, fileId);
   const bytes = file && (await call.ctx.blobs.get(fileKey(file.sha256)));
   if (!file || !bytes) {
@@ -416,7 +423,7 @@ const readImage = async (call: Call, fileId: string) => {
 /** PUT /api/scenes/<id>/files/<fileId> (the bytes, their type as Content-Type) */
 const storeImageRoute = async ({ ctx, id, req, res, sceneId }: Call, fileId: string) => {
   const me = await requireUser(ctx, id);
-  const { scene } = await sceneFor(ctx, sceneId, me, "write");
+  const { scene } = await sceneFor(ctx, sceneId, me, "image.write");
   const mime = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   const bytes = new Uint8Array(await readBody(req, MAX_IMAGE_BYTES));
   if (!IMAGE_TYPES.has(mime) || !sniffMatches(mime, bytes)) {

@@ -1,0 +1,317 @@
+// Sharing a cloud scene (phase 4; concept, "Sharing" and "Comments"):
+//
+//   GET    /api/scenes/<id>/members          who has access (owner, people added, link access)
+//   POST   /api/scenes/<id>/members          {email, role}: add someone (pending until they sign in) or change their role
+//   DELETE /api/scenes/<id>/members?email=   remove someone: their open sockets are closed at once
+//   PATCH  /api/scenes/<id>/sharing          {linkAccess?, membersEnabled?}: the switches (owner)
+//   GET    /api/scenes/<id>/reads            the comment threads I have seen ({threads: {<id>: at}})
+//   PUT    /api/scenes/<id>/reads            {threads: {<id>: at}}: seen now (the newer time is kept)
+//   GET    /api/scenes/<id>/public           the public snapshot (anyone, signed out too, while link access is on)
+//   GET    /api/scenes/unread                unread comment threads per scene ({scenes: {<id>: n}})
+//   GET    /api/scenes/drive/<driveFileId>   the link-readable cloud scene imported from that Drive file (short links)
+//
+// Every check goes through ./access.ts. No invitation emails are sent
+// (open question 2): the owner copies the link.
+
+import { authorKey, threadsOf } from "../../../scenes-mcp/sceneComments.mjs";
+
+import { addAction, atLeast } from "./access";
+import { refreshRoles, requireUser, sceneFor } from "./api";
+import { HttpError, json, readJson } from "./http";
+import { linkReadable } from "./publicSnapshot";
+import { sceneById } from "./store";
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+import type { LinkAccess, Role } from "./access";
+import type { Ctx } from "./api";
+import type { EdgeIdentity } from "./edge";
+import type { PublicSnapshots } from "./publicSnapshot";
+import type { SceneRow } from "./store";
+
+/** the sharing routes need the snapshots (./publicSnapshot.ts) next to the API's context */
+export type SharingCtx = Ctx & { snapshots: PublicSnapshots };
+
+/** at most this many people per scene (pending invites included) */
+export const MAX_MEMBERS = 200;
+/** at most this many threads in one "seen" call */
+export const MAX_READS = 500;
+
+const EMAIL_RE = /^[^\s@<>(),;:"]{1,64}@[^\s@<>(),;:"]{1,190}\.[^\s@<>(),;:".]{2,63}$/;
+const THREAD_RE = /^[A-Za-z0-9_-]{6,40}$/;
+const MEMBER_ROLES: readonly Role[] = ["read", "comment", "write"];
+const LINK_ACCESS: readonly LinkAccess[] = ["none", "read", "comment", "write"];
+
+/** an address as stored and compared: trimmed, lowercased; null: not an address */
+export const cleanEmail = (value: unknown): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const email = value.trim().toLowerCase();
+  return EMAIL_RE.test(email) ? email : null;
+};
+
+const sceneAllowed = sceneFor;
+
+type MemberRow = { email: string; role: Role; user_id: string | null; name: string | null; avatar: string | null; created_at: Date };
+
+const membersOf = (ctx: Ctx, sceneId: string) =>
+  ctx.sql<MemberRow[]>`
+    select m.email, m.role, m.user_id, u.name, u.avatar, m.created_at
+      from scene_members m left join users u on u.id = m.user_id
+     where m.scene_id = ${sceneId}
+     order by m.created_at, m.email`;
+
+const sharingOf = async (ctx: Ctx, scene: SceneRow, role: Role) => {
+  const [owner] = await ctx.sql<{ email: string; name: string | null; avatar: string | null }[]>`select email, name, avatar from users where id = ${scene.owner_id}`;
+  const members = await membersOf(ctx, scene.id);
+  return {
+    id: scene.id,
+    name: scene.name,
+    version: String(scene.seq),
+    updatedAt: scene.updated_at.toISOString(),
+    role,
+    linkAccess: scene.link_access,
+    membersEnabled: scene.members_enabled !== false,
+    owner: { email: owner?.email ?? "", name: owner?.name ?? null, avatar: owner?.avatar ?? null },
+    // who else was added: for those who may add people (Write, the owner); others see only the owner
+    members: (atLeast(role, "write") ? members : []).map((member) => ({ email: member.email, role: member.role, name: member.name, avatar: member.avatar, pending: member.user_id === null })),
+  };
+};
+
+/** GET /api/scenes/<id>/members */
+const listMembers = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene, role } = await sceneAllowed(ctx, sceneId, me, "members.list");
+  json(res, 200, await sharingOf(ctx, scene, role));
+};
+
+/** POST /api/scenes/<id>/members {email, role} */
+const addMember = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const body = await readJson<{ email?: unknown; role?: unknown }>(req);
+  const email = cleanEmail(body.email);
+  if (!email) {
+    throw new HttpError(400, "Not an email address");
+  }
+  if (!MEMBER_ROLES.includes(body.role as Role)) {
+    throw new HttpError(400, "role: read, comment or write");
+  }
+  const memberRole = body.role as Role;
+  const { scene, role } = await sceneAllowed(ctx, sceneId, me, addAction(memberRole));
+  const [owner] = await ctx.sql<{ email: string }[]>`select email from users where id = ${scene.owner_id}`;
+  if (owner && owner.email.toLowerCase() === email) {
+    throw new HttpError(400, "That is the scene's owner");
+  }
+  const [existing] = await ctx.sql<{ role: Role }[]>`select role from scene_members where scene_id = ${scene.id} and lower(email) = ${email}`;
+  if (existing && existing.role !== memberRole) {
+    await sceneAllowed(ctx, sceneId, me, "members.change"); // someone added already: only the owner changes their role
+  }
+  if (!existing) {
+    const [{ count }] = await ctx.sql<{ count: number }[]>`select count(*)::int as count from scene_members where scene_id = ${scene.id}`;
+    if (count >= MAX_MEMBERS) {
+      throw new HttpError(413, `A scene can be shared with at most ${MAX_MEMBERS} people`);
+    }
+  }
+  // an account with this address already: the entry is theirs now (else when they first sign in, ./store.ts userOf)
+  const [account] = await ctx.sql<{ id: string }[]>`select id from users where lower(email) = ${email} and deleted_at is null order by created_at limit 1`;
+  await ctx.sql`
+    insert into scene_members (scene_id, user_id, email, role, invited_by)
+    values (${scene.id}, ${account?.id ?? null}, ${email}, ${memberRole}, ${me.id})
+    on conflict (scene_id, lower(email)) do update set role = excluded.role, user_id = coalesce(scene_members.user_id, excluded.user_id)`;
+  await refreshRoles(ctx, scene.id);
+  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role));
+};
+
+/** DELETE /api/scenes/<id>/members?email= (the owner; or someone removing themselves) */
+const removeMember = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, url: URL, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const email = cleanEmail(url.searchParams.get("email"));
+  if (!email) {
+    throw new HttpError(400, "Not an email address");
+  }
+  const leaving = email === me.email.toLowerCase();
+  const { scene, role } = await sceneAllowed(ctx, sceneId, me, leaving ? "members.list" : "members.remove");
+  await ctx.sql`delete from scene_members where scene_id = ${scene.id} and lower(email) = ${email}`;
+  await refreshRoles(ctx, scene.id);
+  json(res, 200, leaving ? { ok: true } : await sharingOf(ctx, scene, role));
+};
+
+/** PATCH /api/scenes/<id>/sharing {linkAccess?, membersEnabled?} */
+const changeSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene, role } = await sceneAllowed(ctx, sceneId, me, "sharing.change");
+  const body = await readJson<{ linkAccess?: unknown; membersEnabled?: unknown }>(req);
+  if (body.linkAccess !== undefined && !LINK_ACCESS.includes(body.linkAccess as LinkAccess)) {
+    throw new HttpError(400, "linkAccess: none, read, comment or write");
+  }
+  if (body.membersEnabled !== undefined && typeof body.membersEnabled !== "boolean") {
+    throw new HttpError(400, "membersEnabled: true or false");
+  }
+  const link = (body.linkAccess as LinkAccess | undefined) ?? scene.link_access;
+  const members = (body.membersEnabled as boolean | undefined) ?? scene.members_enabled !== false;
+  await ctx.sql`update scenes set link_access = ${link}, members_enabled = ${members} where id = ${scene.id}`;
+  await refreshRoles(ctx, scene.id);
+  await ctx.snapshots.refresh(scene.id);
+  json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role));
+};
+
+/** GET /api/scenes/<id>/reads */
+const readReads = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneAllowed(ctx, sceneId, me, "reads.read");
+  const rows = await ctx.sql<{ thread_id: string; seen_u: number }[]>`select thread_id, seen_u from comment_reads where user_id = ${me.id} and scene_id = ${scene.id}`;
+  json(res, 200, { threads: Object.fromEntries(rows.map((row) => [row.thread_id, row.seen_u])) });
+};
+
+/** the threads of a "seen" call, checked (thread id → time in ms) */
+export const readsOf = (value: unknown): Array<[string, number]> => {
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  return Object.entries(value as Record<string, unknown>)
+    .filter((entry): entry is [string, number] => THREAD_RE.test(entry[0]) && typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] >= 0)
+    .slice(0, MAX_READS)
+    .map(([thread, at]) => [thread, Math.floor(at)]);
+};
+
+/** PUT /api/scenes/<id>/reads {threads} */
+const writeReads = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneAllowed(ctx, sceneId, me, "reads.write");
+  const body = await readJson<{ threads?: unknown }>(req, 100_000);
+  const rows = readsOf(body.threads).map(([thread_id, seen_u]) => ({ user_id: me.id, scene_id: scene.id, thread_id, seen_u }));
+  if (rows.length) {
+    await ctx.sql`
+      insert into comment_reads ${ctx.sql(rows, "user_id", "scene_id", "thread_id", "seen_u")}
+      on conflict (user_id, scene_id, thread_id) do update set seen_u = greatest(comment_reads.seen_u, excluded.seen_u)`;
+  }
+  json(res, 200, { ok: true });
+};
+
+/**
+ * The threads with comments by others newer than what the person has seen
+ * (a thread never opened: newer than `since`, when they got access).
+ */
+export const unreadThreads = (comments: unknown, myKey: string, seen: Map<string, number>, since: number) => {
+  let unread = 0;
+  for (const thread of threadsOf(comments) as Array<{ id: string; root: any; replies: any[] }>) {
+    const others = [thread.root, ...thread.replies].filter((comment) => !comment.gone && comment.by?.key !== myKey);
+    const newest = Math.max(0, ...others.map((comment) => Number(comment.at) || 0));
+    if (newest > (seen.get(thread.id) ?? since)) {
+      unread++;
+    }
+  }
+  return unread;
+};
+
+/** GET /api/scenes/unread */
+const unreadCounts = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse) => {
+  const me = await requireUser(ctx, id);
+  const rows = await ctx.sql<{ id: string; since: Date; comments: unknown }[]>`
+    with mine as (
+      select s.id, u.created_at as since from scenes s join users u on u.id = s.owner_id where s.owner_id = ${me.id} and s.trashed_at is null
+      union all
+      select s.id, m.created_at as since from scene_members m join scenes s on s.id = m.scene_id
+       where m.user_id = ${me.id} and s.trashed_at is null and s.members_enabled and s.owner_id <> ${me.id}
+    )
+    select mine.id, mine.since, d.doc -> 'kurviqComments' as comments
+      from mine
+      join lateral (select doc from scene_docs where scene_id = mine.id order by seq desc limit 1) d on true
+     where jsonb_typeof(d.doc -> 'kurviqComments') = 'array' and jsonb_array_length(d.doc -> 'kurviqComments') > 0`;
+  const reads = await ctx.sql<{ scene_id: string; thread_id: string; seen_u: number }[]>`select scene_id, thread_id, seen_u from comment_reads where user_id = ${me.id}`;
+  const seenBy = new Map<string, Map<string, number>>();
+  for (const row of reads) {
+    const seen = seenBy.get(row.scene_id) ?? new Map<string, number>();
+    seen.set(row.thread_id, row.seen_u);
+    seenBy.set(row.scene_id, seen);
+  }
+  const key = await authorKey(me.email);
+  const scenes: Record<string, number> = {};
+  for (const row of rows) {
+    const count = unreadThreads(row.comments, key, seenBy.get(row.id) ?? new Map(), row.since.getTime());
+    if (count) {
+      scenes[row.id] = count;
+    }
+  }
+  json(res, 200, { scenes });
+};
+
+/** GET /api/scenes/<id>/public: the snapshot, cacheable for 60 s */
+const publicSnapshot = async (ctx: SharingCtx, res: ServerResponse, sceneId: string) => {
+  const snapshot = await ctx.snapshots.read(sceneId);
+  if (!snapshot) {
+    throw new HttpError(404, "This scene is not shared with a link");
+  }
+  res.writeHead(200, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "public, max-age=60",
+    "X-Kurviq-Version": String(snapshot.seq),
+    "X-Kurviq-Name": encodeURIComponent(snapshot.scene.name),
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(Buffer.from(snapshot.bytes));
+};
+
+const DRIVE_ID_RE = /^[\w-]{10,200}$/;
+
+/** GET /api/scenes/drive/<driveFileId>: the cloud scene imported from it, if anyone with the link may read it */
+const importedPublic = async (ctx: Ctx, res: ServerResponse, driveFileId: string) => {
+  if (!DRIVE_ID_RE.test(driveFileId)) {
+    throw new HttpError(404, "Not found");
+  }
+  const [row] = await ctx.sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
+  const scene = row ? await sceneById(ctx.sql, row.scene_id) : null;
+  if (!scene || !linkReadable(scene)) {
+    throw new HttpError(404, "No public cloud scene for this file");
+  }
+  json(res, 200, { id: scene.id, name: scene.name });
+};
+
+const SCENE_ROUTE = /^\/api\/scenes\/([0-9a-f-]{36})\/(members|sharing|reads|public)\/?$/;
+const DRIVE_ROUTE = /^\/api\/scenes\/drive\/([^/]+)$/;
+
+type Handler = (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL, sceneId: string) => Promise<void>;
+
+const SCENE_HANDLERS: Record<string, Partial<Record<string, Handler>>> = {
+  members: {
+    GET: (ctx, id, _req, res, _url, sceneId) => listMembers(ctx, id, res, sceneId),
+    POST: (ctx, id, req, res, _url, sceneId) => addMember(ctx, id, req, res, sceneId),
+    DELETE: (ctx, id, _req, res, url, sceneId) => removeMember(ctx, id, res, url, sceneId),
+  },
+  sharing: { PATCH: (ctx, id, req, res, _url, sceneId) => changeSharing(ctx, id, req, res, sceneId) },
+  reads: {
+    GET: (ctx, id, _req, res, _url, sceneId) => readReads(ctx, id, res, sceneId),
+    PUT: (ctx, id, req, res, _url, sceneId) => writeReads(ctx, id, req, res, sceneId),
+  },
+  public: { GET: (ctx, _id, _req, res, _url, sceneId) => publicSnapshot(ctx, res, sceneId) },
+};
+
+export const handleSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
+  const method = req.method ?? "GET";
+  if (url.pathname === "/api/scenes/unread") {
+    if (method !== "GET") {
+      throw new HttpError(405, "Not allowed");
+    }
+    await unreadCounts(ctx, id, res);
+    return true;
+  }
+  const drive = DRIVE_ROUTE.exec(url.pathname);
+  if (drive) {
+    if (method !== "GET") {
+      throw new HttpError(405, "Not allowed");
+    }
+    await importedPublic(ctx, res, drive[1]);
+    return true;
+  }
+  const match = SCENE_ROUTE.exec(url.pathname);
+  if (!match) {
+    return false;
+  }
+  const handler = SCENE_HANDLERS[match[2]]?.[method];
+  if (!handler) {
+    throw new HttpError(405, "Not allowed");
+  }
+  await handler(ctx, id, req, res, url, match[1]);
+  return true;
+};

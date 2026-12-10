@@ -819,3 +819,89 @@
     font-weight: 600;
   }
 }
+
+// the share dialog of a Kurviq cloud scene (./cloudShareUI.tsx)
+.excalidraw .kq-cloud-share {
+  .kq-share__add {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
+
+    .kq-field:first-child {
+      flex: 1;
+    }
+
+    input {
+      height: 2rem;
+      padding: 0 0.5rem;
+      border: 1px solid var(--default-border-color);
+      border-radius: var(--border-radius-md);
+      background: var(--input-bg-color, var(--island-bg-color));
+      color: var(--text-primary-color);
+      font-family: inherit;
+    }
+  }
+
+  .kq-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+  }
+}
+
+// Settings (settingsUI.tsx): the Google Drive backup
+.excalidraw .kq-settings {
+  .kq-settings__section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+
+    h3 {
+      margin: 0;
+      font-size: 0.95rem;
+    }
+
+    p {
+      margin: 0;
+    }
+  }
+
+  .kq-settings__switch {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .kq-settings__info {
+    padding: 0.5rem 0.6rem;
+    border-radius: var(--border-radius-md);
+    background: var(--color-surface-low, var(--default-bg-color));
+  }
+
+  .kq-settings__error {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--color-danger, #c92a2a);
+    border-radius: var(--border-radius-md);
+    color: var(--color-danger, #c92a2a);
+  }
+
+  .kq-settings__detail {
+    color: var(--color-gray-50);
+    font-size: 0.75rem;
+  }
+
+  a {
+    color: var(--link-color, #1c7ed6);
+    text-decoration: underline;
+  }
+}
+
+.excalidraw .kq-settings__notice {
+  color: var(--color-danger, #c92a2a);
+}

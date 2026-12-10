@@ -12,6 +12,10 @@ x-env: &env
   KURVIQ_BUILD: ${KURVIQ_BUILD:-unknown}
   KURVIQ_BACKUPS: ${KURVIQ_BACKUPS:-on}
   KURVIQ_DISK_PATH: /data
+  # the Drive backup (src/driveBackup.ts): seals the Google refresh tokens of users who turn it on
+  # (base64 of 32 random bytes; unset: the backup can't be turned on). DRIVE_TOKEN_KEY_PREVIOUS: after a rotation
+  DRIVE_TOKEN_KEY: ${DRIVE_TOKEN_KEY:-}
+  DRIVE_TOKEN_KEY_PREVIOUS: ${DRIVE_TOKEN_KEY_PREVIOUS:-}
 
 services:
   db:
@@ -68,6 +72,9 @@ services:
     environment:
       <<: *env
       KURVIQ_ROLE: jobs
+      # the Drive backup's access tokens: Kurviq's Google OAuth client (the Worker's; the id is public, online/google.json)
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-80673250181-2ova7ut86v856cf774n0t7hjaun9g3lu.apps.googleusercontent.com}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     mem_limit: 384m

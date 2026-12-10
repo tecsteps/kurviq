@@ -34,6 +34,7 @@ import { isPlainObject } from "../../scenes-mcp/agentEdits.mjs";
 import type { CommentOp, SceneComment } from "../../scenes-mcp/sceneComments.mjs";
 import { inCloud, remoteScenes } from "./online/cloudScenes";
 import { connection } from "./online/drive";
+import { agentEditRefusal, liveRole } from "./online/liveRole";
 import { commentStore } from "./comments/store";
 import { applyMarkdownUpdate } from "./richText/agent";
 import { applyFormat } from "./richText/format";
@@ -941,6 +942,10 @@ export const editOpenScene = async (
   command: EditCommand,
   convert: (elements: any[]) => Promise<any[]>,
 ) => {
+  const refusal = agentEditRefusal(liveRole.get(), command);
+  if (refusal) {
+    throw new Error(refusal);
+  }
   const api = requireApi();
   const { scene } = sceneInfo();
   if (command.expectScene !== undefined && command.expectScene !== scene) {

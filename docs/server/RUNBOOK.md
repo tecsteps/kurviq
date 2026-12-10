@@ -42,6 +42,7 @@ config; no `docker system prune`). Phase 6 moves Kurviq to its own CX23
 | `/opt/kurviq/.env` (mode 600, by hand) | `POSTGRES_PASSWORD`, `KURVIQ_APP_DB_PASSWORD`, `EDGE_SECRET`, `BLOB_ORIGIN=https://kurviq.com`, `BACKUP_AGE_RECIPIENT` (public key), `TUNNEL_TOKEN`, `KURVIQ_BACKUPS=on` |
 | Worker secrets (`wrangler secret put`) | `EDGE_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `CLOUD_OWNERS` (emails, comma separated) |
 | `/opt/kurviq/.env`, optional (not secret) | `GOOGLE_API_BASE`: where the Drive import asks Google who owns a file (default `https://www.googleapis.com`, right for production; local tests: `http://localhost:8790/fake-google`). The import sends the user's Google access token per request (`X-Google-Token`); it is never stored or logged |
+| `/opt/kurviq/.env`, the Drive backup | `DRIVE_TOKEN_KEY` (base64 of 32 random bytes: `openssl rand -base64 32`; app and jobs seal / open the Google refresh tokens of users who turned the backup on), `GOOGLE_CLIENT_SECRET` (the Worker's OAuth client secret, jobs only: they refresh the access tokens). `GOOGLE_CLIENT_ID` defaults to the public id in `online/google.json`. Without `DRIVE_TOKEN_KEY` the backup can't be turned on; without the client secret the jobs don't run it |
 | GitHub secret | `KURVIQ_BACKUP_AGE_IDENTITY` (restore drill) |
 | password manager | the age identity (`AGE-SECRET-KEY-…`): **without it no backup can be read** |
 | repo `.env` (local, never committed) | copies of all of the above as `KURVIQ_*` |
@@ -49,7 +50,17 @@ config; no `docker system prune`). Phase 6 moves Kurviq to its own CX23
 Rotating `EDGE_SECRET`: set the new value in the Worker and in
 `/opt/kurviq/.env` within a minute of each other, then
 `docker compose --env-file .env up -d` (requests in between fail with 401 and
-are retried by the tabs).
+are retried by the tabs). A user turning the Drive backup on in that minute
+gets "sign in again" (the token's handover is encrypted with a key derived
+from `EDGE_SECRET`) and simply turns it on again.
+
+Rotating `DRIVE_TOKEN_KEY`: move the old value to `DRIVE_TOKEN_KEY_PREVIOUS`,
+put a new one into `DRIVE_TOKEN_KEY`, `docker compose --env-file .env up -d`.
+Tokens sealed before still open; they are sealed with the new key the next
+time the user turns the backup on. Drop `DRIVE_TOKEN_KEY_PREVIOUS` once no
+account needs it (or accept that those users turn the backup on again).
+Losing the key only stops the backups (Settings asks to turn it on again);
+no scene is lost.
 
 ## Deploys (pull, no SSH from GitHub)
 
@@ -127,7 +138,50 @@ EDGE_SECRET=test-secret-123 node online/server/test/smoke.mjs          # the ser
 # the Worker in front (fake Google): online/test/cloud-proxy.mjs (its header says how)
 ```
 
-Without `BLOB_ORIGIN` images are kept in memory (lost on restart).
+Without `BLOB_ORIGIN` images are kept in memory (lost on restart, and not
+shared between the app and the jobs process: for the Drive backup with images
+point both at the Worker, `BLOB_ORIGIN=http://localhost:8790`).
+
+The Drive backup locally: the jobs process the way compose runs it, with the
+fake Google and short timings (2 s quiet, 10 s at most, scan every 2 s), then
+`scenes-plugin/test/e2e/cloud-backup.mjs`:
+
+```bash
+DRIVE_TOKEN_KEY=$(openssl rand -base64 32)   # for this test only, never in the repo
+export DRIVE_TOKEN_KEY GOOGLE_API_BASE=http://localhost:8790/fake-google BLOB_ORIGIN=http://localhost:8790 EDGE_SECRET=test-secret-123
+DATABASE_URL=postgres://kurviq_app:app@127.0.0.1:55432/kurviq PORT=18080 node dist/server.mjs &
+KURVIQ_ROLE=jobs GOOGLE_CLIENT_ID=$(node -p "require('../google.json').clientId") GOOGLE_CLIENT_SECRET=fake-secret \
+  DRIVE_BACKUP_QUIET_S=2 DRIVE_BACKUP_MAX_S=10 DRIVE_BACKUP_SCAN_S=2 DATABASE_URL=postgres://kurviq_app:app@127.0.0.1:55432/kurviq node dist/server.mjs &
+node scenes-plugin/test/e2e/cloud-backup.mjs
+```
+
+## The Drive backup
+
+Users turn it on in Settings (`?dialog=settings`); the jobs container writes
+their scenes into the folder "Kurviq backup" in their Drive
+(`src/driveBackup.ts`). The state per account: `drive_accounts` (`backup`,
+`error_kind`, `retry_after`), per scene: `drive_files` with role `backup`.
+
+- **Exit check** (every Drive file equals its scene): `docker compose --env-file .env run --rm jobs node server.mjs --drive-backup-check [email]`.
+  One JSON line per scene (`ok`, `pending`: changed in the last 15 minutes,
+  `late`, `missing`, `different`) and per imported original (its MD5 at import
+  and now: run it before and after to see they are unchanged); exit code 1
+  when something is late, missing or different.
+- Stopped accounts (`error_kind` `revoked` / `noAccess`): the user turns the
+  backup on again in Settings (after signing in again). Waiting accounts
+  (`quota`, `unreachable`, `busy`) retry by themselves (1 min … 6 h).
+- `error_kind = 'server'` is ours: the stored token doesn't open with
+  `DRIVE_TOKEN_KEY` (a rotation without `DRIVE_TOKEN_KEY_PREVIOUS`?) or Google
+  refuses the OAuth client (`GOOGLE_CLIENT_SECRET`). `/api/health` turns 503
+  and the jobs log says `[drive-backup] server: …`. Tokens are kept: fix the
+  setting, `docker compose --env-file .env up -d`, and the waits run out by
+  themselves (at most 6 h; or the users press "Try again now").
+- Scenes whose file Drive refuses (e.g. too big) wait on their own
+  (`drive_backup_scenes`) and are parked after 7 tries until they change;
+  Settings lists them.
+- Turning it off deletes the sealed token and the waiting jobs; the files in
+  Drive stay. Kurviq never revokes the grant at Google for it (that would sign
+  the user out in every browser).
 
 ## Monitoring
 

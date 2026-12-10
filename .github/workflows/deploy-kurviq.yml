@@ -62,6 +62,8 @@ jobs:
       - name: Migrations, then the smoke test against a running server
         run: |
           export KURVIQ_APP_DB_PASSWORD="app-${{ github.run_id }}"
+          # a throwaway key for this job only (the Drive backup's setting in the smoke test)
+          export DRIVE_TOKEN_KEY="$(openssl rand -base64 32)"
           node online/server/dist/server.mjs --migrate
           DATABASE_URL="postgres://kurviq_app@localhost:5432/kurviq" PGPASSWORD="$KURVIQ_APP_DB_PASSWORD" PORT=18080 node online/server/dist/server.mjs &
           for i in $(seq 1 30); do curl -fs localhost:18080/api/health >/dev/null && break; sleep 1; done

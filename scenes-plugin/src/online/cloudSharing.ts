@@ -1,0 +1,61 @@
+// Sharing a Kurviq cloud scene from the app: the server's sharing routes
+// (online/server/src/sharing.ts). Pure fetch helpers; the dialog is
+// ./cloudShareUI.tsx.
+
+import { spaceAccountOf } from "../spaces";
+import { currentSpace } from "../storage";
+
+import type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
+
+export type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
+export { LINK_LABELS, ROLE_LABELS, cloudSceneLink, sharedCloudEntries, sharingRights } from "./cloudShareRules";
+
+export type CloudMember = { email: string; role: MemberRole; name: string | null; avatar: string | null; pending: boolean };
+
+export type CloudSharing = {
+  id: string;
+  name: string;
+  version: string;
+  /** the asking person's role */
+  role: CloudRole;
+  linkAccess: LinkAccess;
+  /** false: the people added have no access (switched off by the owner) */
+  membersEnabled: boolean;
+  owner: { email: string; name: string | null; avatar: string | null };
+  /** only for those who may add people (Write, the owner) */
+  members: CloudMember[];
+};
+
+type Fetch = typeof fetch;
+
+const request = async <T>(path: string, init: RequestInit = {}, fetchImpl: Fetch = (...args) => fetch(...args)): Promise<T> => {
+  const account = spaceAccountOf(currentSpace);
+  const res = await fetchImpl(path, {
+    credentials: "same-origin",
+    ...init,
+    headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...(account ? { "X-Kurviq-Account": account } : {}), ...init.headers },
+  });
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw Object.assign(new Error(body.error ?? `Kurviq's server answered ${res.status}`), { status: res.status });
+  }
+  return body;
+};
+
+const base = (sceneId: string) => `/api/scenes/${sceneId}`;
+
+export const cloudSharing = {
+  of: (sceneId: string, fetchImpl?: Fetch) => request<CloudSharing>(`${base(sceneId)}/members`, {}, fetchImpl),
+  add: (sceneId: string, email: string, role: MemberRole, fetchImpl?: Fetch) =>
+    request<CloudSharing>(`${base(sceneId)}/members`, { method: "POST", body: JSON.stringify({ email, role }) }, fetchImpl),
+  remove: (sceneId: string, email: string, fetchImpl?: Fetch) =>
+    request<CloudSharing>(`${base(sceneId)}/members?email=${encodeURIComponent(email)}`, { method: "DELETE" }, fetchImpl),
+  set: (sceneId: string, change: { linkAccess?: LinkAccess; membersEnabled?: boolean }, fetchImpl?: Fetch) =>
+    request<CloudSharing>(`${base(sceneId)}/sharing`, { method: "PATCH", body: JSON.stringify(change) }, fetchImpl),
+  /** the comment threads seen (thread id → time of its newest comment seen) */
+  reads: async (sceneId: string, fetchImpl?: Fetch) => (await request<{ threads: Record<string, number> }>(`${base(sceneId)}/reads`, {}, fetchImpl)).threads,
+  markRead: (sceneId: string, threads: Record<string, number>, fetchImpl?: Fetch) =>
+    request<{ ok: true }>(`${base(sceneId)}/reads`, { method: "PUT", body: JSON.stringify({ threads }) }, fetchImpl),
+  /** unread comment threads per scene id */
+  unread: async (fetchImpl?: Fetch) => (await request<{ scenes: Record<string, number> }>("/api/scenes/unread", {}, fetchImpl)).scenes,
+};

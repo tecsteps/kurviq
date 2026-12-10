@@ -8,7 +8,7 @@ import { sameEmail } from "./importRules";
 
 /** what Google says about a Drive file */
 export type GoogleFileAnswer =
-  | { kind: "file"; owner: string | null; md5: string | null; name: string | null }
+  | { kind: "file"; owner: string | null; md5: string | null; name: string | null; backup?: boolean }
   | { kind: "denied" }
   | { kind: "offline" };
 
@@ -22,13 +22,15 @@ export const googleFileAnswer = (status: number, body: unknown): GoogleFileAnswe
   if (status !== 200 || !body || typeof body !== "object") {
     return { kind: "offline" };
   }
-  const data = body as { owners?: { emailAddress?: unknown }[]; md5Checksum?: unknown; name?: unknown };
+  const data = body as { owners?: { emailAddress?: unknown }[]; md5Checksum?: unknown; name?: unknown; appProperties?: Record<string, unknown> };
   const owner = data.owners?.[0]?.emailAddress;
   return {
     kind: "file",
     owner: typeof owner === "string" ? owner.trim().toLowerCase() : null,
     md5: typeof data.md5Checksum === "string" ? data.md5Checksum.toLowerCase() : null,
     name: typeof data.name === "string" ? data.name : null,
+    // a file of the Drive backup (./driveBackupRules.ts): never imported back
+    ...(data.appProperties?.kurviq === "backup" ? { backup: true } : {}),
   };
 };
 
@@ -43,7 +45,7 @@ const trimSlashes = (value: string) => {
 
 /** asks Google about one file with the user's token (10 s at most) */
 export const askGoogle = async (base: string, token: string, fileId: string, fetchImpl: typeof fetch = fetch): Promise<GoogleFileAnswer> => {
-  const url = `${trimSlashes(base)}/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("owners(emailAddress),md5Checksum,name")}&supportsAllDrives=true`;
+  const url = `${trimSlashes(base)}/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("owners(emailAddress),md5Checksum,name,appProperties")}&supportsAllDrives=true`;
   try {
     const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) });
     return googleFileAnswer(res.status, await res.json().catch(() => null));
@@ -63,6 +65,9 @@ export const checkedOwnership = (answer: GoogleFileAnswer, userEmail: string, md
   }
   if (answer.kind === "offline") {
     throw new HttpError(502, "Google Drive can't be reached right now", { offline: true });
+  }
+  if (answer.backup) {
+    throw new HttpError(409, "This file is Kurviq's own backup of a cloud scene: open the scene in Kurviq instead", { backupFile: true });
   }
   if (!answer.md5 || answer.md5 !== md5.toLowerCase()) {
     throw new HttpError(409, "The file changed in Google Drive in the meantime: read it again", { changed: true });

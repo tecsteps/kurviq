@@ -23,8 +23,11 @@ import { Rooms, roomStoreOf } from "./room/rooms";
 import { startFilesGc } from "./filesGc";
 import { runJobs } from "./jobs";
 import { userOf } from "./store";
+import { PublicSnapshots } from "./publicSnapshot";
+import { handleSharing } from "./sharing";
+import { driveBackupCheckCli, driveBackupJobs, driveBackupRoute } from "./driveBackupMain";
 
-import type { Ctx } from "./api";
+import type { SharingCtx } from "./sharing";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -43,6 +46,12 @@ if (process.argv.includes("--migrate")) {
 }
 
 const blobs = blobsOf(config);
+
+if (process.argv.includes("--drive-backup-check")) {
+  const code = await driveBackupCheckCli(sql, blobs, config, process.argv);
+  await sql.end();
+  process.exit(code);
+}
 
 if (process.argv.includes("--backup")) {
   const recipient = process.env.BACKUP_AGE_RECIPIENT;
@@ -65,6 +74,7 @@ if (process.argv.includes("--backup")) {
   process.on("SIGINT", shutdown);
 } else if (config.role === "jobs") {
   await startFilesGc(sql);
+  await driveBackupJobs(sql, config);
   const stop = runJobs({ sql, blobs });
   const shutdown = async () => {
     // the running job may finish (10 s at most: a hung one must not keep the container up)
@@ -75,8 +85,12 @@ if (process.argv.includes("--backup")) {
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 } else {
-  const rooms = new Rooms((sceneId) => roomStoreOf(sql, sceneId));
-  const ctx: Ctx = { sql, rooms, blobs, googleApiBase: config.googleApiBase };
+  // a commit schedules the scene's public snapshot (./publicSnapshot.ts)
+  let snapshots: PublicSnapshots | null = null;
+  const rooms = new Rooms((sceneId) => ({ ...roomStoreOf(sql, sceneId), committed: () => snapshots?.committed(sceneId) }));
+  snapshots = new PublicSnapshots({ sql, rooms, blobs });
+  const ctx: SharingCtx = { sql, rooms, blobs, googleApiBase: config.googleApiBase, snapshots };
+  const backupRoute = driveBackupRoute(ctx, config);
   const startedAt = Date.now();
 
   const identityOf = async (req: import("node:http").IncomingMessage) =>
@@ -101,7 +115,7 @@ if (process.argv.includes("--backup")) {
       if (!id) {
         throw new HttpError(401, "Requests come through kurviq.com only");
       }
-      if (!(await handleImport(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
+      if (!(await backupRoute(id, req, res, url)) && !(await handleImport(ctx, id, req, res, url)) && !(await handleSharing(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
         throw new HttpError(404, "Not found");
       }
     } catch (error) {
@@ -135,7 +149,7 @@ if (process.argv.includes("--backup")) {
         return;
       }
       const user = id.user ? await userOf(sql, id.user) : null;
-      const { role } = await sceneFor(ctx, match[1], user, "read");
+      const { role } = await sceneFor(ctx, match[1], user, user ? "live.join" : "scene.read");
       if (!user) {
         refuse(403, "Sign in to join live"); // guests get the public snapshot, not a socket
         return;
@@ -156,6 +170,7 @@ if (process.argv.includes("--backup")) {
     console.log("[server] stopping: closing sockets (1012), finishing requests");
     server.close();
     rooms.closeAll();
+    snapshots?.stop();
     setTimeout(async () => {
       await sql.end({ timeout: 5 });
       process.exit(0);

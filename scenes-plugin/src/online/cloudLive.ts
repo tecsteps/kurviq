@@ -42,6 +42,7 @@ import { CaptureUpdateAction, restoreElements, viewportCoordsToSceneCoords } fro
 import { del, get, keys, set } from "idb-keyval";
 
 import { scenesController } from "../controller";
+import { liveRole } from "./liveRole";
 import { commentStore } from "../comments/store";
 import { randomNonce } from "../editDiff";
 import { fontsOf, registerSceneFonts } from "../fonts";
@@ -468,6 +469,8 @@ class CloudLive implements HomeLive {
 
   readonly subscribe = this.view.subscribe;
   readonly getView = this.view.get;
+  /** this tab's role in the open cloud scene's room (null: no live session) */
+  readonly role = () => this.session?.me?.role ?? null;
   readonly subscribeFollow = this.followStore.subscribe;
   readonly following = this.followStore.get;
 
@@ -1963,7 +1966,7 @@ class CloudLive implements HomeLive {
       return;
     }
     const role = s.me?.role;
-    const readOnly = role === "read" || role === "comment" ? "Read-only · the owner can give you access" : null;
+    const readOnly = liveReadOnlyText(role);
     this.setView({
       status: s.status,
       others: s.othersCount(),
@@ -1975,7 +1978,16 @@ class CloudLive implements HomeLive {
   }
 }
 
+/** the chip's words for a role that can't draw (null: it can) */
+export const liveReadOnlyText = (role: string | null | undefined) => {
+  if (role === "read") {
+    return "Read-only · the owner can give you access";
+  }
+  return role === "comment" ? "Comment only · the owner can give you edit access" : null;
+};
+
 export const cloudLive = new CloudLive();
+liveRole.provide(cloudLive.role);
 
 if (import.meta.env.DEV || import.meta.env.VITE_APP_GOOGLE_API_BASE) {
   // dev and fake-Google builds (local QA, the e2e scripts)

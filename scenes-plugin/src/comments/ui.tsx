@@ -24,7 +24,12 @@ import { connection, listPermissions } from "../online/drive";
 import { onPenChange, penState } from "../online/pen";
 import { usePresenter } from "../present";
 import { copyText, useCopy } from "../useCopy";
-import { MENTION_RE, THREAD_FILTERS, filterCounts, filterThreads, isThreadFilter, isUnread, markSeen, readSeen } from "./listRules";
+import { MENTION_RE, THREAD_FILTERS, filterCounts, filterThreads, isThreadFilter, isUnread, markSeen, mergeSeen, readSeen } from "./listRules";
+import { cloudReadsOf } from "./cloudReads";
+import { cloudHome } from "../homes/cloud";
+import { cloudSharing } from "../online/cloudSharing";
+import { isCloudSpace } from "../spaces";
+import { currentSpace } from "../storage";
 import { readLocal, writeLocal } from "./local";
 import { commenterWriter, editorCommenterFile, startCommentMailbox } from "./mailbox";
 import { NEW_COMMENT_KEY, isNewCommentKey, typingIn } from "./shortcut";
@@ -78,15 +83,35 @@ const seenStore = createStore<Seen>(readSeen(readLocal(SEEN_KEY), Date.now()));
 // kept from the first time: what came before it doesn't count as unread
 writeLocal(SEEN_KEY, seenStore.get());
 
-/** the thread was opened here: no unread dot any more */
+/** Kurviq cloud keeps what this account has read (./cloudReads.ts) */
+const cloudReads = cloudReadsOf({
+  cloud: isCloudSpace(currentSpace),
+  idOf: (name) => cloudHome.idOf(name),
+  reads: (sceneId) => cloudSharing.reads(sceneId),
+  markRead: (sceneId, threads) => cloudSharing.markRead(sceneId, threads),
+});
+
+/** the thread was opened here: no unread dot any more (in Kurviq cloud on the user's other devices too) */
 const markThreadSeen = (thread: CommentThread) => {
   const before = seenStore.get();
   const next = markSeen(before, thread);
   if (next !== before) {
     writeLocal(SEEN_KEY, next);
     seenStore.set(next);
+    void cloudReads.push(scenesController.getState().current, thread.id, next.threads[thread.id]);
   }
 };
+
+/** threads seen on the user's other devices (Kurviq cloud): merged in when a scene opens */
+const pullSeen = (name: string | null) =>
+  cloudReads.pull(name).then((threads) => {
+    const before = seenStore.get();
+    const next = mergeSeen(before, threads);
+    if (next !== before) {
+      writeLocal(SEEN_KEY, next);
+      seenStore.set(next);
+    }
+  });
 
 /** a thread's dot: someone else wrote in it since it was opened here (nothing before the person is known) */
 const unread = (thread: CommentThread, me: Me | null, seen: Seen) => !!me && isUnread(thread, me, seen);
@@ -871,6 +896,12 @@ export const CommentsLayer = () => {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   }, [allThreads]);
+
+  // a cloud scene: what was read on the user's other devices
+  const sceneName = useSyncExternalStore(scenesController.subscribe, () => scenesController.getState().current);
+  useEffect(() => {
+    void pullSeen(sceneName);
+  }, [sceneName]);
 
   // an open thread is read (again when someone writes in it while it is open)
   useEffect(() => {

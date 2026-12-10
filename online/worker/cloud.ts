@@ -5,6 +5,10 @@
 // nothing that isn't signed (online/server/src/edge.ts).
 //
 //   /api/scenes…   scenes, the live WebSocket, images
+//   /api/drive/backup   the Drive backup's setting; turning it on hands the user's
+//                  refresh token to the server (./driveBackup.ts)
+//   /api/scenes/<id>/public   a link-readable scene's public snapshot: for everyone,
+//                  signed out too, cached here for 60 s (guests never reach a room)
 //
 // CLOUD_SCENES (wrangler.jsonc): "off" (default), "owner" (only the accounts
 // in CLOUD_OWNERS), "on" (everyone signed in). Secrets: EDGE_SECRET (shared
@@ -13,6 +17,8 @@
 
 import { signEdge } from "../server/src/edge";
 import { cookieSession, revokedEverywhere } from "./auth";
+import { backupGrant } from "./driveBackup";
+import { GRANT_HEADER } from "../server/src/driveGrant";
 
 import type { EdgeUser } from "../server/src/edge";
 import type { AuthEnv } from "./auth";
@@ -28,7 +34,12 @@ export type CloudEnv = AuthEnv & {
   CF_ACCESS_CLIENT_SECRET?: string;
 };
 
-const CLOUD_PATH = /^\/api\/scenes(?:\/|$)/;
+/** the scenes, and (/api/drive/backup) the Drive backup's setting (./driveBackup.ts) */
+const CLOUD_PATH = /^\/api\/(?:scenes|drive)(?:\/|$)/;
+/** reads anyone may make (the server checks the scene's link access): the public snapshot, a Drive file's public cloud scene */
+const PUBLIC_PATH = /^\/api\/scenes\/(?:[0-9a-f-]{36}\/public|drive\/[\w-]{10,200})$/;
+/** how long the edge keeps a public snapshot (the server says the same in Cache-Control) */
+export const PUBLIC_CACHE_SECONDS = 60;
 const HEALTH_PATH = "/api/health";
 
 const answer = (status: number, body: unknown) =>
@@ -70,7 +81,7 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
 /** the account of the tab's space (scenes-plugin/src/homes/cloud.ts) */
 export const ACCOUNT_HEADER = "x-kurviq-account";
 
-const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret"];
+const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", GRANT_HEADER];
 
 /** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md) */
 const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
@@ -89,12 +100,60 @@ export const wrongAccount = (request: Request, user: EdgeUser | null) => {
 /** a socket or a change: only from Kurviq's own pages (browsers always send Origin for those) */
 const foreignChange = (request: Request, url: URL, webSocket: boolean) => (webSocket || !["GET", "HEAD"].includes(request.method)) && request.headers.get("Origin") !== url.origin;
 
+/** cloud scenes are switched on at all (for someone) and the server is configured */
+const cloudOn = (env: CloudEnv) => (env.CLOUD_SCENES ?? "off") !== "off" && !!env.CLOUD_ORIGIN && !!env.EDGE_SECRET;
+
+/** the edge's cache (Cloudflare's; none in tests) */
+const edgeCache = (): Cache | null => (globalThis as { caches?: { default?: Cache } }).caches?.default ?? null;
+
+/**
+ * A public read: forwarded signed out (no cookie, no identity), so the answer
+ * is the same for everyone and can be cached; the public snapshot for 60 s.
+ */
+const publicRead = async (request: Request, env: CloudEnv, url: URL) => {
+  if (!cloudOn(env)) {
+    return answer(404, { error: "Kurviq cloud scenes are not switched on" });
+  }
+  const snapshot = url.pathname.endsWith("/public");
+  const cache = snapshot ? edgeCache() : null;
+  const key = new Request(`${url.origin}${url.pathname}`, { method: "GET" });
+  const hit = await cache?.match(key).catch(() => undefined);
+  if (hit) {
+    return hit;
+  }
+  const response = await forward(new Request(request.url, { method: "GET" }), env, url, null, false);
+  if (snapshot && response.status === 200) {
+    const out = new Response(response.body, response);
+    out.headers.set("Cache-Control", `public, max-age=${PUBLIC_CACHE_SECONDS}`);
+    await cache?.put(key, out.clone()).catch(() => {});
+    return out;
+  }
+  return response;
+};
+
+/** the cloud scene imported from a Drive file, if anyone with the link may read it (short links, ./pubLinks.ts) */
+export const cloudSceneOfDriveFile = async (env: CloudEnv, driveFileId: string, origin: string): Promise<{ id: string; name: string } | null> => {
+  if (!cloudOn(env) || !/^[\w-]{10,200}$/.test(driveFileId)) {
+    return null;
+  }
+  const url = new URL(`/api/scenes/drive/${driveFileId}`, origin);
+  const response = await forward(new Request(url, { method: "GET" }), env, url, null, false).catch(() => null);
+  if (response?.status !== 200) {
+    return null;
+  }
+  const body = (await response.json().catch(() => null)) as { id?: unknown; name?: unknown } | null;
+  return typeof body?.id === "string" && typeof body.name === "string" ? { id: body.id, name: body.name } : null;
+};
+
 export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Promise<Response | null> => {
   if (url.pathname === HEALTH_PATH && env.CLOUD_ORIGIN) {
     return publicHealth(request, env, url);
   }
   if (!CLOUD_PATH.test(url.pathname)) {
     return null;
+  }
+  if (PUBLIC_PATH.test(url.pathname) && request.method === "GET") {
+    return publicRead(request, env, url);
   }
   const webSocket = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
   if (foreignChange(request, url, webSocket)) {
@@ -114,10 +173,15 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   if (wrongAccount(request, user)) {
     return answer(409, { error: "This tab belongs to another Google account than the one signed in now. Reload the page.", notConnected: true, wrongAccount: true });
   }
-  return forward(request, env, url, user, webSocket);
+  // turning on the Drive backup: the user's refresh token goes along, for the server only
+  const grant = await backupGrant(request, env, url, user);
+  if (grant instanceof Response) {
+    return grant;
+  }
+  return forward(request, env, url, user, webSocket, grant ?? {});
 };
 
-const forward = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null, webSocket: boolean) => {
+const forward = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null, webSocket: boolean, extra: Record<string, string> = {}) => {
   const path = `${url.pathname}${url.search}`;
   const ip = request.headers.get("CF-Connecting-IP") ?? "";
   const headers = new Headers(request.headers);
@@ -128,6 +192,9 @@ const forward = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser
     for (const [name, value] of Object.entries(await signEdge(env.EDGE_SECRET, { method: request.method, path, user, ip }))) {
       headers.set(name, value);
     }
+  }
+  for (const [name, value] of Object.entries(extra)) {
+    headers.set(name, value);
   }
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);

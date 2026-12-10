@@ -22,6 +22,13 @@ export type Config = {
   build: string;
   /** Google's APIs (the Drive import asks Drive who owns a file); locally the fake Google, e.g. http://localhost:8790/fake-google */
   googleApiBase: string;
+  /** the Drive backup (./driveBackup.ts): seals Google refresh tokens (base64 of 32 bytes); unset: the backup can't be turned on */
+  driveTokenKey: string | null;
+  /** the DRIVE_TOKEN_KEY before a rotation (opens what it sealed) */
+  driveTokenKeyPrevious: string | null;
+  /** Kurviq's Google OAuth client (the jobs refresh the backup's access tokens); the id is public (online/google.json) */
+  googleClientId: string | null;
+  googleClientSecret: string | null;
 };
 
 export const loadConfig = (): Config => ({
@@ -32,4 +39,8 @@ export const loadConfig = (): Config => ({
   role: process.env.KURVIQ_ROLE === "jobs" ? "jobs" : "app",
   build: process.env.KURVIQ_BUILD ?? "dev",
   googleApiBase: process.env.GOOGLE_API_BASE || "https://www.googleapis.com",
+  driveTokenKey: process.env.DRIVE_TOKEN_KEY || null,
+  driveTokenKeyPrevious: process.env.DRIVE_TOKEN_KEY_PREVIOUS || null,
+  googleClientId: process.env.GOOGLE_CLIENT_ID || null,
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || null,
 });

@@ -49,6 +49,7 @@ const dependencies: Record<string, any> = {
   "./fonts": { registerSceneFonts: vi.fn(), withFonts: vi.fn((json: string) => json) },
   "./online/drive": { connection: { getState: () => ({ user: { email: "me@example.test", name: "Me" } }) } },
   "./online/cloudScenes": { remoteScenes: {}, inCloud: false },
+  "./online/liveRole": await import("../src/online/liveRole"),
   "./comments/store": { commentStore: { editorList: vi.fn(() => []), change: vi.fn(() => true) } },
   "../../scenes-mcp/sceneComments.mjs": await import("../../scenes-mcp/sceneComments.mjs"),
   "./api": { scenesApi: {} },

@@ -7,7 +7,9 @@
 // storage.ts) opens in the editor, at the same URL.
 
 import { scenesController } from "./controller";
-import { pubNameHolder, sceneElsewhere, sharedFileId } from "./online/drive";
+import { pubNameHolder, sceneElsewhere, sharedCloudId, sharedFileId } from "./online/drive";
+import { cloudShare, enterCloudScene, shareSuffix, splitShare } from "./online/cloudShareRoute";
+import { isCloudSceneId } from "./spaces";
 import { offerSharedLookup } from "./online/linkHint";
 import { pubNameFromPath } from "./online/pubName";
 import { isPublicScene, publicScene } from "./publicScene";
@@ -38,7 +40,7 @@ const sharedFromPath = (): { fileId: string; name: string } | null => {
     const fileId = pubFiles.get(pub);
     return fileId ? { fileId, name: pub.replaceAll("-", " ") } : null;
   }
-  const match = /^\/s\/([\w-]{10,200})(?:\/([^/]*))?\/?$/.exec(window.location.pathname);
+  const match = /^\/s\/([\w-]{10,200})(?:\/([^/]*))?\/?$/.exec(splitShare(window.location.pathname).path);
   if (!match) {
     return null;
   }
@@ -60,12 +62,25 @@ const presentFromSearch = () => {
  * The shared scene this tab edits (its space) opens in the editor, unless
  * the link is a presentation link: that one is presented for everyone.
  */
-const isThisSpace = (fileId: string) => !presentFromSearch().present && sharedFileId === fileId;
+const isThisSpace = (fileId: string) => !presentFromSearch().present && (sharedFileId === fileId || sharedCloudId === fileId);
 
-/** show a shared link's scene in the viewer (true), or leave it to the editor */
+/**
+ * show a shared link's scene in the viewer (true), or leave it to the editor.
+ * A Kurviq cloud scene's link (its id is a UUID) opens in the editor for
+ * people signed in with Kurviq cloud (the page reloads into the scene's space,
+ * or their own scenes if it is theirs); for everyone else in the viewer, from
+ * its public snapshot.
+ */
 const showShared = () => {
   const shared = sharedFromPath();
   if (shared && !isThisSpace(shared.fileId)) {
+    if (isCloudSceneId(shared.fileId) && !presentFromSearch().present) {
+      const viewer = () => publicScene.show(shared.name, { fileId: shared.fileId, ...presentFromSearch() });
+      enterCloudScene(shared.fileId, shared.name, () => scenesController.leaveForReload())
+        .then((entered) => entered || viewer())
+        .catch(viewer);
+      return true;
+    }
     publicScene.show(shared.name, { fileId: shared.fileId, ...presentFromSearch() });
     return true;
   }
@@ -76,7 +91,8 @@ const sceneFromPath = (): string | null => {
   if (sharedFromPath() || pubNameFromPath(window.location.pathname)) {
     return null;
   }
-  const path = window.location.pathname;
+  // a cloud scene's share dialog: /<name>/share (the dialog follows the URL, ./online/cloudShareRoute.ts)
+  const path = splitShare(window.location.pathname).path;
   let start = 0;
   let end = path.length;
   while (start < end && path[start] === "/") start++;
@@ -92,7 +108,13 @@ const sceneFromPath = (): string | null => {
   }
 };
 
-const pathFor = (name: string | null) => {
+const pathFor = (name: string | null) => `${scenePathFor(name)}${name !== null && cloudShare.get() === name ? shareSuffix : ""}`;
+
+const scenePathFor = (name: string | null) => {
+  // a shared cloud scene's space: its link
+  if (sharedCloudId) {
+    return name === null ? "/" : `/s/${sharedCloudId}/${encodeURIComponent(name)}`;
+  }
   // a shared scene's space keeps its link (the short one, if it came through that)
   if (sharedFileId) {
     const pub = pubNameFromPath(window.location.pathname);
@@ -248,9 +270,10 @@ export const connectRouter = async () => {
 
   if (target !== null && !isPublicScene(target)) {
     await navigateTo(target);
-  } else if (sharedFileId && sharedFromPath()?.fileId === sharedFileId) {
+  } else if ((sharedFileId && sharedFromPath()?.fileId === sharedFileId) || (sharedCloudId && sharedFromPath()?.fileId === sharedCloudId)) {
     await openSharedSpace();
   }
+  cloudShare.fromUrl(scenesController.getState().current);
   syncUrl("replace");
   syncTitle();
   showSlideFromUrl().catch((error) => console.error("[scenes] could not show linked slide", error));
@@ -275,13 +298,20 @@ export const connectRouter = async () => {
       return;
     }
     lastCurrent = current;
+    if (cloudShare.get() !== null && cloudShare.get() !== current) {
+      cloudShare.fromUrl(null); // the share dialog was another scene's
+    }
     // another scene: the slide number was the last one's
     setSlideParam(null);
     // a rename or a delete replaces the URL: Back must not lead to a name that is gone (it would create it anew)
     syncUrl(urlMode);
   });
 
+  // the share dialog opened or closed: the URL follows (/<name>/share)
+  cloudShare.subscribe(() => syncUrl(cloudShare.pushed() ? "push" : "replace"));
+
   window.addEventListener("popstate", async () => {
+    cloudShare.fromUrl(scenesController.getState().current);
     await resolvePub();
     if (showShared()) {
       return;
