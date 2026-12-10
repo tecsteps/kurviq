@@ -1,0 +1,361 @@
+// One open scene: its state in memory, the tabs connected to it, and the one
+// queue every write of the scene goes through (live batches and whole-scene
+// saves alike). Commit, then broadcast: a tab never sees a seq the database
+// doesn't have.
+//
+// Sockets are behind the small `Conn` interface, so the room runs in unit
+// tests without a network (../../../../scenes-plugin/test/cloudRoom.test.ts).
+
+import { randomInt } from "node:crypto";
+
+import { authorKey, commenterRefusal, commentsOf } from "../../../../scenes-mcp/sceneComments.mjs";
+
+import { atLeast } from "../store";
+import { applyBatch, batchOfScene, BatchRefused, orderedElements } from "./core";
+
+import type { Role } from "../store";
+import type { Accepted, Batch, Doc, El, SceneState } from "./core";
+
+export const PROTOCOL = 1;
+/** the oldest protocol a tab may still speak (an old PWA bundle older than this is asked to reload) */
+export const OLDEST_PROTOCOL = 1;
+
+export type Person = { id: string; userId: string | null; name: string; avatar: string | null; color: string; role: Role };
+
+export interface Conn {
+  readonly id: string;
+  readonly person: Person;
+  /** the account's email (comment ownership), null for guests */
+  readonly email: string | null;
+  send(message: unknown): void;
+  close(code: number, reason: string): void;
+  isOpen(): boolean;
+}
+
+export type Submitter = { by: string | null; role: Role | null; email: string | null; kind?: "user" | "agent" | "import" | "restore"; origin?: string };
+
+/** a whole-scene save based on an older version: the current one is `seq` */
+export class StaleBase extends Error {
+  constructor(readonly seq: number) {
+    super("The scene changed in the meantime");
+  }
+}
+
+/** what the room needs from the outside: storage and the clock */
+export interface RoomStore {
+  load(): Promise<SceneState>;
+  commit(args: { expected: number; accepted: Accepted; doc: Doc; by: string | null; kind: "user" | "agent" | "import" | "restore"; batchId: string }): Promise<number>;
+  seqOfBatch(batchId: string): Promise<number | null>;
+  /** ids of elements changed after `since` (null: too old, send everything) */
+  changedSince(since: number): Promise<string[] | null>;
+}
+
+export type SubmitResult = { seq: number; accepted: Accepted | null; duplicate?: boolean };
+
+const COLORS = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599", "#e8590c", "#5c940d", "#c2255c", "#3b5bdb"];
+
+/** a person's colour: the same in every scene (from their account id) */
+export const colorOf = (key: string) => {
+  let hash = 0;
+  for (const char of key) {
+    hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  }
+  return COLORS[Math.abs(hash) % COLORS.length];
+};
+
+export const MAX_MEMBER_SOCKETS = 50;
+/** cursors and previews go out in ticks: one message per receiver per tick */
+export const TICK_MS = 50;
+
+const nonce = () => randomInt(1, 2 ** 31 - 1);
+
+export class Room {
+  private state: SceneState | null = null;
+  private loading: Promise<SceneState> | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
+  readonly conns = new Map<string, Conn>();
+  /** cursors, selections and previews waiting for the next tick, by sender */
+  private pending = new Map<string, Record<string, unknown>>();
+  private tick: ReturnType<typeof setTimeout> | null = null;
+  lastActive = Date.now();
+
+  constructor(
+    readonly sceneId: string,
+    private readonly store: RoomStore,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** the state (loaded once) */
+  async current(): Promise<SceneState> {
+    if (this.state) {
+      return this.state;
+    }
+    this.loading ??= this.store.load().then((state) => {
+      this.state = state;
+      return state;
+    });
+    try {
+      return await this.loading;
+    } finally {
+      this.loading = null;
+    }
+  }
+
+  /** run writes one at a time */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * One batch into the scene: reconciled on a copy of the state, checked
+   * against the role, committed, then swapped in and broadcast. A batch id
+   * seen before answers with its seq.
+   */
+  submit(batch: Batch, who: Submitter): Promise<SubmitResult> {
+    return this.serial(async () => {
+      const known = await this.known(batch?.id);
+      return known ?? this.apply(batch, await this.current(), who);
+    });
+  }
+
+  /**
+   * A whole scene (a save from a tab, an agent, an import): turned into a
+   * batch against the state at that moment, inside the queue, so no live
+   * change can land in between. `base`: the seq the content is based on
+   * (undefined: overwrite); another one throws a StaleBase with the current.
+   */
+  submitWhole(scene: Parameters<typeof batchOfScene>[1], batchId: string, base: string | undefined, who: Submitter): Promise<SubmitResult> {
+    return this.serial(async () => {
+      const known = await this.known(batchId);
+      if (known) {
+        return known;
+      }
+      const state = await this.current();
+      if (base !== undefined && base !== String(state.seq)) {
+        throw new StaleBase(state.seq);
+      }
+      // a commenter's copy may be older than the scene: from it only the comments are taken
+      const taken = atLeast(who.role, "write") ? scene : { kurviqComments: scene.kurviqComments ?? [] };
+      const batch = batchOfScene(state, taken, batchId);
+      if (taken !== scene) {
+        batch.elements = [];
+      }
+      return this.apply(batch, state, who);
+    });
+  }
+
+  /** a batch id stored before: its seq (a resend), else null */
+  private async known(batchId: unknown): Promise<SubmitResult | null> {
+    this.lastActive = this.now();
+    if (typeof batchId !== "string" || !/^[\w.:-]{1,80}$/.test(batchId)) {
+      throw new BatchRefused("A change needs an id");
+    }
+    const seq = await this.store.seqOfBatch(batchId);
+    return seq === null ? null : { seq, accepted: null, duplicate: true };
+  }
+
+  /** inside the queue: apply on a copy, check, commit, swap in, broadcast */
+  private async apply(batch: Batch, state: SceneState, { by, role, email, kind = "user", origin }: Submitter): Promise<SubmitResult> {
+    const draft: SceneState = { seq: state.seq, elements: new Map(state.elements), doc: state.doc };
+    const accepted = applyBatch(draft, batch, { now: this.now(), stamp: nonce });
+    await checkRole(state, accepted, role, email, this.now());
+    if (!accepted.elements.length && !Object.keys(accepted.doc).length) {
+      return { seq: state.seq, accepted };
+    }
+    let seq: number;
+    try {
+      seq = await this.store.commit({ expected: state.seq, accepted, doc: draft.doc, by, kind, batchId: batch.id });
+    } catch (error) {
+      // stored or not (an answer lost after COMMIT): read the scene again before the next change
+      this.state = null;
+      throw error;
+    }
+    draft.seq = seq;
+    if (this.state === state) {
+      this.state = draft;
+    }
+    this.broadcast({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc });
+    return { seq, accepted };
+  }
+
+  /** a tab joined: everything it needs to start (only what changed since `since`, if that is known) */
+  async join(conn: Conn, since: number | null) {
+    const memberSockets = [...this.conns.values()].filter((other) => other.person.userId).length;
+    if (conn.person.userId && memberSockets >= MAX_MEMBER_SOCKETS) {
+      conn.close(4429, "This scene has the most people it can take right now");
+      return;
+    }
+    this.lastActive = this.now();
+    // read inside the queue: no batch can land between the state and the join
+    await this.serial(async () => {
+      const state = await this.current();
+      let elements: El[] = orderedElements(state.elements.values());
+      let full = true;
+      if (since !== null && since <= state.seq) {
+        const ids = since === state.seq ? [] : await this.store.changedSince(since);
+        if (ids) {
+          elements = ids.map((id) => state.elements.get(id)).filter((el): el is El => !!el);
+          full = false;
+        }
+      }
+      if (!conn.isOpen()) {
+        return; // closed while the scene loaded
+      }
+      conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
+      this.conns.set(conn.id, conn);
+      this.broadcast({ t: "join", person: conn.person }, conn.id);
+    });
+  }
+
+  leave(connId: string) {
+    if (this.conns.delete(connId)) {
+      this.pending.delete(connId);
+      this.lastActive = this.now();
+      this.broadcast({ t: "leave", id: connId });
+    }
+  }
+
+  /** cursor, selection, idle state and previews: not stored, sent to the others in the next tick */
+  presence(connId: string, kind: "pointer" | "selection" | "state" | "preview", value: unknown) {
+    const conn = this.conns.get(connId);
+    if (!conn) {
+      return;
+    }
+    if (kind === "preview" && !atLeast(conn.person.role, "write")) {
+      return;
+    }
+    if (this.conns.size < 2) {
+      return; // nobody to tell
+    }
+    const entry = this.pending.get(connId) ?? {};
+    if (kind === "preview") {
+      const previews = (entry.preview as Record<string, El> | undefined) ?? {};
+      for (const el of Array.isArray(value) ? value.slice(0, 200) : []) {
+        if (el && typeof el === "object" && typeof (el as El).id === "string") {
+          previews[(el as El).id] = el as El;
+        }
+      }
+      entry.preview = previews;
+    } else {
+      entry[kind] = value;
+    }
+    this.pending.set(connId, entry);
+    this.tick ??= setTimeout(() => this.flushPresence(), TICK_MS);
+  }
+
+  private flushPresence() {
+    this.tick = null;
+    if (!this.pending.size) {
+      return;
+    }
+    const updates = [...this.pending.entries()].map(([from, entry]) => ({
+      from,
+      ...entry,
+      ...(entry.preview ? { preview: Object.values(entry.preview as Record<string, El>) } : {}),
+    }));
+    this.pending.clear();
+    for (const conn of this.conns.values()) {
+      const others = updates.filter((update) => update.from !== conn.id);
+      if (others.length) {
+        conn.send({ t: "presence", updates: others });
+      }
+    }
+  }
+
+  /** someone's access changed: tell their sockets (null: removed, closed) */
+  setRole(userId: string, role: Role | null) {
+    for (const conn of this.conns.values()) {
+      if (conn.person.userId === userId) {
+        if (role === conn.person.role) {
+          continue;
+        }
+        if (role) {
+          conn.person.role = role;
+          conn.send({ t: "access", role });
+        } else {
+          conn.send({ t: "access", role: null });
+          conn.close(4403, "You no longer have access to this scene");
+          this.leave(conn.id);
+        }
+      }
+    }
+  }
+
+  /** close every socket (shutdown, deletion): tabs reconnect or are told why */
+  closeAll(code: number, reason: string) {
+    for (const conn of this.conns.values()) {
+      conn.close(code, reason);
+    }
+    this.conns.clear();
+  }
+
+  broadcast(message: unknown, except?: string) {
+    for (const conn of this.conns.values()) {
+      if (conn.id !== except) {
+        conn.send(message);
+      }
+    }
+  }
+
+  get idle() {
+    return this.conns.size === 0;
+  }
+}
+
+/** new comments may be dated at most this far from the server's clock (their date orders them) */
+export const COMMENT_CLOCK_MS = 10 * 60_000;
+/** new comments one change may bring (from a commenter) */
+export const MAX_NEW_COMMENTS = 20;
+
+/**
+ * What a role may write: Write everything; Comment only comments (their own,
+ * and resolving threads they started; never removing others'); Read-only
+ * nothing. Checked on what the change would actually do (`accepted`).
+ */
+const checkRole = async (state: SceneState, accepted: Accepted, role: Role | null, email: string | null, now: number) => {
+  if (atLeast(role, "write")) {
+    return;
+  }
+  const docKeys = Object.keys(accepted.doc);
+  if (!accepted.elements.length && !docKeys.length) {
+    return; // nothing would change
+  }
+  if (!atLeast(role, "comment") || !email) {
+    throw new BatchRefused("You can only look at this scene");
+  }
+  if (accepted.elements.length || docKeys.some((key) => key !== "kurviqComments")) {
+    throw new BatchRefused("You can only comment on this scene");
+  }
+  const key = await authorKey(email);
+  const before = new Map(commentsOf(state.doc.kurviqComments).map((comment: any) => [comment.id, comment]));
+  const after = commentsOf(accepted.doc.kurviqComments) as any[];
+  const afterIds = new Set(after.map((comment) => comment.id));
+  if ([...before.keys()].some((id) => !afterIds.has(id))) {
+    throw new BatchRefused("A change from a commenter can't remove comments");
+  }
+  let added = 0;
+  for (const comment of after) {
+    const old = before.get(comment.id);
+    if (old && JSON.stringify(old) === JSON.stringify(comment)) {
+      continue;
+    }
+    const refusal = commenterRefusal(old, comment, key);
+    if (refusal) {
+      throw new BatchRefused(`Comment ${comment.id}: ${refusal}`);
+    }
+    if (old && JSON.stringify(old.done ?? null) !== JSON.stringify(comment.done ?? null) && old.by.key !== key) {
+      throw new BatchRefused(`Comment ${comment.id}: only its author or an editor resolves or reopens a thread`);
+    }
+    if (!old) {
+      added += 1;
+      if (Math.abs(comment.at - now) > COMMENT_CLOCK_MS) {
+        throw new BatchRefused(`Comment ${comment.id}: its date is too far from now`);
+      }
+    }
+  }
+  if (added > MAX_NEW_COMMENTS) {
+    throw new BatchRefused(`At most ${MAX_NEW_COMMENTS} new comments at once`);
+  }
+};

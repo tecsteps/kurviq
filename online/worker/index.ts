@@ -1,6 +1,7 @@
 // Kurviq (https://kurviq.com): the Cloudflare Worker.
 //
 //   /auth/*          Sign in with Google (./auth.ts): stateless, encrypted cookie
+//   /api/scenes/…    Kurviq cloud scenes: forwarded to the server on Hetzner (./cloud.ts)
 //   /relay/<fileId>/…  working together on a Drive scene: a ticket, the WebSocket to the
 //                    scene's memory-only relay (./sceneRoutes.ts, ./relay.ts)
 //   /live/drain      the retired live sync's scene objects save what they hold, then empty (./scene.ts)
@@ -49,6 +50,10 @@ import type { PubEnv } from "./pubLinks";
 import { kurviqReference, kurviqSkill } from "./skill";
 import { feedbackStats, handleStatsDev, mcpStats, pageStats, publicReadStats, routeStats } from "./stats";
 import type { StatsEnv } from "./stats";
+import { handleBlobs } from "./blobs";
+import type { BlobsEnv } from "./blobs";
+import { handleCloud } from "./cloud";
+import type { CloudEnv } from "./cloud";
 import { handleContact } from "./contact";
 import type { ContactEnv } from "./contact";
 import { runRetention } from "./retention";
@@ -77,7 +82,7 @@ declare const __KURVIQ_DEV__: boolean;
  */
 export const FakeGoogle = __KURVIQ_DEV__ ? FakeGoogleStore : class extends DurableObject {};
 
-type Env = AuthEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & {
+type Env = AuthEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
   ASSETS: Fetcher;
   PAIRING: DurableObjectNamespace;
   /** canonical host (www and workers.dev redirect there), e.g. kurviq.com */
@@ -465,6 +470,17 @@ export default {
     if (env.CANONICAL_HOST && url.hostname !== env.CANONICAL_HOST && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
       url.hostname = env.CANONICAL_HOST;
       return Response.redirect(url.toString(), 301);
+    }
+
+    // R2 for Kurviq's server, signed by it (./blobs.ts)
+    const blob = await handleBlobs(request, env, url);
+    if (blob) {
+      return blob;
+    }
+    // Kurviq cloud scenes: to the server on Hetzner (./cloud.ts)
+    const cloud = await handleCloud(request, env, url);
+    if (cloud) {
+      return cloud;
     }
 
     // relay tickets (docs/relay/CONCEPT.md), sign-in: counted in the statistics

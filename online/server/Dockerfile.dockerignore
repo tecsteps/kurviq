@@ -1,0 +1,6 @@
+# docker build -f online/server/Dockerfile . (the server image): only what it needs
+*
+!scenes-mcp/
+!online/server/
+online/server/node_modules
+online/server/dist

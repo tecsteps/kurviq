@@ -4,6 +4,9 @@
 //  - "a:<email>"    one Google account's own scenes (its Kurviq folder in
 //                   Drive): accounts never see each other's scenes, even in
 //                   one browser
+//  - "c:<email>"    one account's scenes in Kurviq cloud (Kurviq's server,
+//                   ./homes/cloud.ts), once cloud scenes are on for it; its
+//                   Drive space ("a:") stays as it was
 //  - "f:<fileId>"   a scene someone shared (one Drive file)
 //  - "d:<folderId>" a folder someone shared (their Kurviq folder, read and
 //                   written through Kurviq's server with the owner's sign-in)
@@ -24,13 +27,16 @@ export const LEGACY_ACCOUNT_KEY = "kurviq-drive-account";
 export const UNTITLED = "\u0000untitled";
 
 const SHARED_RE = /^[fd]:[\w-]{10,200}$/;
-const ACCOUNT_RE = /^a:[^\s@/]{1,200}@[^\s@/]{1,200}$/;
+const ACCOUNT_RE = /^[ac]:[^\s@/]{1,200}@[^\s@/]{1,200}$/;
 
 /** an account's id in spaces: its email, lowercased */
 export const accountKey = (email: string) => email.trim().toLowerCase();
 
-/** the space of an account's own scenes */
-export const ownSpaceOf = (email: string) => `a:${accountKey(email)}`;
+/** the space of an account's own scenes (in Kurviq cloud: "c:", else Drive's "a:") */
+export const ownSpaceOf = (email: string, cloud = false) => `${cloud ? "c" : "a"}:${accountKey(email)}`;
+
+/** the space keeps its scenes in Kurviq cloud */
+export const isCloudSpace = (space: string) => space.startsWith("c:");
 
 /** the account a space belongs to (null: the signed-out space or a shared scene's / folder's) */
 export const spaceAccountOf = (space: string) => (ACCOUNT_RE.test(space) ? space.slice(2) : null);
@@ -63,12 +69,12 @@ export const pickSpace = (shared: string | null, own: string | null) => {
  * before spaces per account (legacy), which go to that account's space. A
  * shared scene's or folder's space never moves (it is not an account's).
  */
-export const ownSpaceTarget = (space: string, email: string | null, legacy: string | null): string | null => {
+export const ownSpaceTarget = (space: string, email: string | null, legacy: string | null, cloud = false): string | null => {
   if (isSharedSpace(space)) {
     return null;
   }
   if (email) {
-    const own = ownSpaceOf(email);
+    const own = ownSpaceOf(email, cloud);
     return own === space ? null : own;
   }
   if (space === "" && legacy) {

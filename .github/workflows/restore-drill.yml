@@ -1,0 +1,50 @@
+# The restore drill (docs/server/RUNBOOK.md, "Restore"): every Monday, and by
+# hand, the newest backup of Kurviq's database is fetched from R2, decrypted
+# with the age identity (secret KURVIQ_BACKUP_AGE_IDENTITY) and restored into
+# an empty Postgres; then a few checks. A backup that can't be restored is no
+# backup: this job failing means look now.
+name: Restore drill
+
+on:
+  schedule:
+    - cron: "40 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # the secrets (age identity, Cloudflare token) live in this environment, usable from main only
+    environment: restore-drill
+    services:
+      db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: kurviq
+          POSTGRES_PASSWORD: kurviq
+          POSTGRES_DB: kurviq
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U kurviq" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo apt-get install -y -qq postgresql-client-17
+
+      - name: Fetch, decrypt and restore the newest backup
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AGE_IDENTITY: ${{ secrets.KURVIQ_BACKUP_AGE_IDENTITY }}
+        run: node online/server/test/restore-drill.mjs

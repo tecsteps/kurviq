@@ -26,4 +26,11 @@ if (ours.length || upstream > KNOWN_UPSTREAM_ERRORS) {
   console.error(`[typecheck] ${ours.length} error(s) in Kurviq's code, ${upstream} upstream (known: ${KNOWN_UPSTREAM_ERRORS})`);
   process.exit(1);
 }
-console.log(`[typecheck] ok: no errors in Kurviq's code (${upstream} known upstream)`);
+// Kurviq's server (online/server): its own tsconfig (Node types), no known errors
+const server = spawnSync(tsc, ["-p", "online/server/tsconfig.json"], { cwd: ROOT, encoding: "utf8" });
+if (server.error || server.status !== 0) {
+  console.error(`${server.stdout ?? ""}${server.stderr ?? ""}${server.error?.message ?? ""}`);
+  console.error("[typecheck] errors in online/server");
+  process.exit(1);
+}
+console.log(`[typecheck] ok: no errors in Kurviq's code (${upstream} known upstream), server ok`);

@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  isCloudSpace,
   asLocalOnly,
   freeName,
   mergeSpaceMeta,
@@ -97,6 +98,23 @@ describe("spaces: which scenes a tab works with", () => {
       moveOnSignIn: true,
     });
     expect(local).toEqual({ baseMd5: null, dirty: true, localOnly: true, moveOnSignIn: true });
+  });
+});
+
+describe("cloud spaces", () => {
+  it("are an account's scenes in Kurviq cloud, apart from its Drive space", () => {
+    expect(ownSpaceOf("Fabian@Example.com", true)).toBe("c:fabian@example.com");
+    expect(isCloudSpace("c:fabian@example.com")).toBe(true);
+    expect(isCloudSpace("a:fabian@example.com")).toBe(false);
+    expect(spaceAccountOf("c:fabian@example.com")).toBe("fabian@example.com");
+    expect(pickSpace(null, "c:fabian@example.com")).toBe("c:fabian@example.com");
+  });
+
+  it("are where a signed-in tab goes once cloud scenes are on, and back when they are off", () => {
+    expect(ownSpaceTarget("a:fabian@example.com", "fabian@example.com", null, true)).toBe("c:fabian@example.com");
+    expect(ownSpaceTarget("c:fabian@example.com", "fabian@example.com", null, true)).toBeNull();
+    expect(ownSpaceTarget("c:fabian@example.com", "fabian@example.com", null, false)).toBe("a:fabian@example.com");
+    expect(ownSpaceTarget("f:abcdefghijklmnop", "fabian@example.com", null, true)).toBeNull();
   });
 });
 

@@ -140,6 +140,8 @@ export const connection = {
   getState: connectionStore.get,
   /** signed in with Drive access: scenes sync */
   isActive: () => !!state.user && state.drive && !state.lost && !state.needsAccess && !otherAccount(),
+  /** tell the subscribers again (something they read besides the state changed, e.g. Kurviq cloud for the account) */
+  notify: () => connectionStore.set({ ...state }),
 };
 
 // the local install's sealed session (kurviq.com can't set it a cookie here)

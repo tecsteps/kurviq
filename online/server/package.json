@@ -1,0 +1,20 @@
+{
+  "name": "kurviq-server",
+  "private": true,
+  "type": "module",
+  "description": "Kurviq's server on Hetzner: scenes in Postgres, live rooms over WebSocket, behind Cloudflare (docs/server/RUNBOOK.md)",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node dist/server.mjs"
+  },
+  "dependencies": {
+    "fractional-indexing": "3.2.0",
+    "postgres": "3.4.7",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.0",
+    "@types/ws": "8.18.1",
+    "esbuild": "0.25.10"
+  }
+}

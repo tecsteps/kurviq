@@ -6,6 +6,10 @@
 # Worker's own secrets (GOOGLE_CLIENT_SECRET, GOOGLE_API_KEY, COOKIE_KEY,
 # TOKEN_KEY, PSEUDONYM_KEY) live on Cloudflare and are kept by deploys (see
 # README, "Running Kurviq yourself").
+# The Kurviq server (online/server, docs/server/RUNBOOK.md) is tested in the
+# job "server" against Postgres; when its code changed, the branch
+# server-release is moved to this commit and the server deploys it by itself
+# (pull deploy: GitHub has no access to the server).
 name: Deploy Kurviq
 
 on:
@@ -21,6 +25,70 @@ permissions:
   contents: read
 
 jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: kurviq
+          POSTGRES_PASSWORD: kurviq
+          POSTGRES_DB: kurviq
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U kurviq" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://kurviq:kurviq@localhost:5432/kurviq
+      EDGE_SECRET: ci-edge-secret
+    steps:
+      # no token stays in the checkout: this job runs the server's dependencies
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: online/server
+
+      - name: Build
+        run: node build.mjs
+        working-directory: online/server
+
+      - name: Migrations, then the smoke test against a running server
+        run: |
+          KURVIQ_APP_DB_PASSWORD=app node online/server/dist/server.mjs --migrate
+          DATABASE_URL=postgres://kurviq_app:app@localhost:5432/kurviq PORT=18080 node online/server/dist/server.mjs &
+          for i in $(seq 1 30); do curl -fs localhost:18080/api/health >/dev/null && break; sleep 1; done
+          SERVER=http://localhost:18080 node online/server/test/smoke.mjs
+
+  # moves server-release to this commit when the server's code differs from the released one;
+  # runs no code from the repository (only git), so the write token meets no dependency
+  release-server:
+    needs: server
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Release the server (only when its code changed)
+        run: |
+          if git fetch --quiet origin server-release 2>/dev/null \
+            && [ -z "$(git diff --name-only FETCH_HEAD HEAD -- online/server scenes-mcp)" ]; then
+            echo "server unchanged since the released commit: no release"
+          else
+            git push --force origin HEAD:refs/heads/server-release
+            echo "server-release -> $(git rev-parse HEAD)"
+          fi
+
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -44,6 +112,10 @@ jobs:
 
       - name: Set up upstream (clone at pinned commits, install, build)
         run: npm run setup
+
+      - name: Install the server's dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: online/server
 
       # the known upstream errors are allowed, any in Kurviq's code are not (scripts/typecheck.mjs)
       - name: Typecheck

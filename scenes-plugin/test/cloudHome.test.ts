@@ -1,0 +1,149 @@
+// The Kurviq cloud home (src/homes/cloud.ts) over a fake /api/scenes: names
+// to ids, versions, 409s for the merge, errors as HomeErrors.
+import { describe, expect, it } from "vitest";
+
+import { cloudHomeOf } from "../src/homes/cloud";
+
+import type { HomeError } from "../src/homes/types";
+
+type Call = { method: string; path: string; body: any };
+
+/** a server with scenes by id; each scene's json and version */
+const fakeServer = () => {
+  const scenes = new Map<string, { id: string; name: string; seq: number; json: string; history: Map<number, string> }>();
+  const calls: Call[] = [];
+  let down = false;
+  let n = 0;
+  const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (down) {
+      throw new TypeError("Failed to fetch");
+    }
+    const url = new URL(String(input), "https://kurviq.test");
+    const method = init.method ?? "GET";
+    const body = init.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ method, path: url.pathname + url.search, body });
+    const id = url.pathname.split("/")[3];
+    if (url.pathname === "/api/scenes") {
+      if (method === "GET") {
+        return reply(200, { scenes: [...scenes.values()].map((s) => ({ id: s.id, name: s.name, version: String(s.seq), updatedAt: "2026-12-10T00:00:00Z", role: "owner", linkAccess: "none", shared: false, owner: { email: "me@example.com", name: null } })) });
+      }
+      if ([...scenes.values()].some((s) => s.name === body.name)) {
+        return reply(409, { error: "exists", exists: true });
+      }
+      const scene = { id: `00000000-0000-0000-0000-${String(++n).padStart(12, "0")}`, name: body.name, seq: 1, json: body.json, history: new Map([[1, body.json]]) };
+      scenes.set(scene.id, scene);
+      return reply(201, { id: scene.id, name: scene.name, version: "1" });
+    }
+    const scene = scenes.get(id);
+    if (!scene) {
+      return reply(404, { error: "Scene not found" });
+    }
+    if (url.pathname.endsWith("/history")) {
+      return reply(200, { versions: [...scene.history.keys()].reverse().map((seq) => ({ version: String(seq), at: "2026-12-10T00:00:00Z", author: "Me", agent: false })) });
+    }
+    if (method === "GET") {
+      const at = url.searchParams.get("version");
+      const json = at ? scene.history.get(Number(at)) : scene.json;
+      return json === undefined ? reply(404, { error: "gone" }) : reply(200, json, { "X-Kurviq-Version": at ?? String(scene.seq) });
+    }
+    if (method === "PUT") {
+      if (body.base !== undefined && body.base !== String(scene.seq)) {
+        return reply(409, { error: "changed", remoteVersion: String(scene.seq) });
+      }
+      const changed = body.json !== scene.json;
+      if (changed) {
+        scene.seq += 1;
+        scene.json = body.json;
+        scene.history.set(scene.seq, body.json);
+      }
+      return reply(200, { version: String(scene.seq), changed });
+    }
+    if (method === "PATCH") {
+      scene.name = body.name;
+      return reply(200, { id, name: body.name, version: String(scene.seq) });
+    }
+    if (method === "DELETE") {
+      scenes.delete(id);
+      return reply(200, { ok: true });
+    }
+    return reply(405, { error: "no" });
+  }) as typeof fetch;
+  return { fetchImpl, calls, scenes, setDown: (value: boolean) => (down = value) };
+};
+
+const failure = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+  } catch (error) {
+    return error as HomeError;
+  }
+  throw new Error("expected a failure");
+};
+
+describe("cloud home", () => {
+  it("creates, lists, loads and saves by name", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    expect(await home.save("Plan", '{"elements":[]}', "none")).toEqual({ version: "1", changed: true });
+    const { scenes } = await home.list();
+    expect(scenes.map((s) => [s.name, s.version])).toEqual([["Plan", "1"]]);
+    expect(await home.load("Plan")).toEqual({ json: '{"elements":[]}', version: "1" });
+    expect(await home.save("Plan", '{"elements":[1]}', "1")).toEqual({ version: "2", changed: true });
+    expect((await home.load("Plan", "1")).json).toBe('{"elements":[]}');
+    expect(server.calls.find((c) => c.method === "PUT")?.body.batch).toMatch(/^s-/);
+  });
+
+  it("answers a stale base with 409 and the version the server has", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "a", "none");
+    await home.save("Plan", "b", "1");
+    const error = await failure(home.save("Plan", "c", "1"));
+    expect(error.status).toBe(409);
+    expect(error.remoteVersion).toBe("2");
+  });
+
+  it("refuses a new scene whose name is taken, with that scene's version", async () => {
+    const server = fakeServer();
+    const first = cloudHomeOf(server.fetchImpl);
+    const second = cloudHomeOf(server.fetchImpl);
+    await first.save("Plan", "a", "none");
+    const error = await failure(second.save("Plan", "b", "none"));
+    expect(error).toMatchObject({ status: 409, exists: true, remoteVersion: "1" });
+  });
+
+  it("renames, deletes, and checks the base before deleting", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "a", "none");
+    await home.save("Plan", "b", "1");
+    expect(await home.rename("Plan", "Roadmap")).toEqual({ version: "2" });
+    expect((await home.load("Roadmap")).json).toBe("b");
+    expect((await failure(home.remove("Roadmap", "1"))).remoteVersion).toBe("2");
+    await home.remove("Roadmap", "2");
+    expect((await home.list()).scenes).toEqual([]);
+    expect((await failure(home.load("Roadmap"))).status).toBe(404);
+  });
+
+  it("lists versions for history and loads one", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "a", "none");
+    await home.save("Plan", "b", "1");
+    const history = await home.history!("Plan");
+    expect(history.map((h) => h.id)).toEqual(["2", "1"]);
+    expect((await home.loadVersion!("Plan", history[1])).json).toBe("a");
+  });
+
+  it("is offline when the server can't be reached, and says so in the status", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    server.setDown(true);
+    const error = await failure(home.list());
+    expect(error.offline).toBe(true);
+    server.setDown(false);
+    expect((await home.list()).status.online).toBe(true);
+  });
+});

@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kurviq cloud scenes concept</title>
+<meta name="claude:search" content="A technical concept document for moving a drawing app's scene storage from Google Drive to an own server (Hetzner, Node, Postgres) behind Cloudflare with real-time collaboration, visible cursors, write / comment / read-only permissions, canvas comments, optional per-user Drive backup and a Drive import. It covers architecture diagrams, data model, phases, a test plan and the removal of old code. Reads like an engineering design doc or RFC.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering design doc, calm and exact
+   IDEA an architect's drawing set: one plan sheet per decision, concrete planes, one safety-yellow mark for what is new
+   PICTURE before / after system plan: Drive as truth today, the scene room as truth tomorrow
+   COLOUR white, black ink, concrete #d8d8d4 planes, safety yellow #ffe600 only behind the new parts; night #1a1a19
+   TYPE Hanken Grotesk throughout, weights for hierarchy
+   LAYOUT title + conclusion across the top, the two plans side by side beneath (stacked on phones), then sections in one text width */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111111,#ecece8);--mute:light-dark(#55554f,#a9a9a2);--plane:light-dark(#ececE8,#262624);--rule:light-dark(#d8d8d4,#3a3a37);--yel:#ffe600;--yink:#111}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.text{max-width:860px}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;font-weight:700;margin:0 0 18px;text-wrap:balance}
+h2{font-size:clamp(23px,2.6vw,30px);line-height:1.15;letter-spacing:-.01em;margin:0 0 14px;font-weight:700;text-wrap:balance}
+h3{font-size:18px;margin:26px 0 8px;font-weight:700}
+p{margin:0 0 12px}
+.lede{font-size:19px;max-width:860px}
+.meta{color:var(--mute);font-size:14px;margin-bottom:22px}
+mark{background:var(--yel);color:var(--yink);padding:0 3px}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding:12px max(5vw,16px);border-block:1px solid var(--rule);font-size:14.5px;background:var(--bg)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:2}}
+.nav a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule)}
+.nav a:hover{border-color:var(--ink)}
+.plans{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:26px}
+@media(max-width:760px){.plans{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0;background:var(--plane);padding:16px 16px 12px}
+figure svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+figure h3{margin:0 0 6px;font-size:16px}
+section{border-top:1px solid var(--rule)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0 18px}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:8px 10px 8px 0;vertical-align:top}
+td:first-child{font-weight:600}
+code{font-size:.9em;background:var(--plane);padding:1px 4px;overflow-wrap:anywhere}
+pre{background:var(--plane);padding:14px;overflow-x:auto;font-size:13.5px;line-height:1.5}
+ul,ol{padding-left:22px;margin:0 0 14px}
+li{margin-bottom:5px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px 30px}
+.phase{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:4px 18px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.phase b{font-size:15px}
+.phase .k{font-size:28px;font-weight:700;line-height:1}
+.phase.new .k{background:var(--yel);color:var(--yink);padding:4px 6px;align-self:start;justify-self:start}
+.exit{color:var(--mute);font-size:14.5px}
+.q{background:var(--plane);padding:14px 16px;margin-bottom:10px}
+.q b{display:block;margin-bottom:4px}
+.tag{font-size:13px;font-weight:600;padding:1px 7px;border:1px solid var(--ink);white-space:nowrap}
+.tag.rm{background:var(--ink);color:var(--bg)}
+.tag.ch{background:var(--yel);color:var(--yink);border-color:var(--yel)}
+@media(max-width:600px){table{font-size:13.5px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;font-weight:600;color:var(--mute);white-space:normal}.stack td:empty{display:none}.phase{grid-template-columns:minmax(0,1fr)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Kurviq cloud scenes: our own server on Hetzner, Cloudflare in front, Drive as your own backup</h1>
+<div class="meta">Concept · 10 Dec 2026 · rewritten for Hetzner + Postgres (the Cloudflare-only variant is superseded) · status: proposal, decisions open (see the end)</div>
+<p class="lede"><b>Proposal:</b> cloud scenes live in <mark>Postgres on a Hetzner server</mark>. One Node process runs the Kurviq server: the API, sign-in, the agents' MCP, and a <b>room per open scene</b> that holds it in memory and passes edits and cursors between everyone in it. <b>Cloudflare stays in front</b> for the domain, TLS, DDoS protection, the static app, images in R2 and the backups. The server is reached only through a <b>Cloudflare Tunnel</b> and has no open port of its own. Browsers get Excalidraw's own live collaboration: everyone draws at once and sees everyone's cursor. Local-only scenes stay exactly as they are. Google Drive is reduced to two optional jobs per user: a <b>one-way backup</b> of their own scenes and an <b>import</b> of their existing Kurviq folder (your migration).</p>
+<p class="lede">Why not all on Cloudflare: a server costs the same every month, however many cursors move or tabs stay open, and Postgres fits members, roles and comments better than D1 plus one database per room. The price is running a server. The small Durable Objects of today (agent pairing, account guard, stats) and the D1 database move to the server <b>last</b>, once Kurviq has its own machine, so that in the end Cloudflare keeps no state except files in R2. That move is for one place of state, not for cost: SQLite Durable Objects also run on Cloudflare's free plan.</p>
+<p class="lede">The rule of 13 Nov 2026 ("Kurviq's servers keep no customer data") was dropped on 10 Dec 2026. Kurviq (Tecsteps) now hosts scene data itself, with the privacy, legal, security and backup duties that come with it.</p>
+
+<div class="plans">
+<figure>
+<h3>Today: Drive is the truth, one editor at a time</h3>
+<svg viewBox="0 0 560 300" role="img" aria-label="Today: each browser saves to Google Drive after 10 seconds idle and polls it every 60 seconds; a memory-only relay on Cloudflare passes the pen holder's live view to watchers.">
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Hanken Grotesk,system-ui,sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="24" width="150" height="58" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="85" y="49" text-anchor="middle" font-weight="700">Browser A</text><text x="85" y="67" text-anchor="middle">holds the pen</text>
+<rect x="10" y="214" width="150" height="58" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="85" y="239" text-anchor="middle" font-weight="700">Browser B</text><text x="85" y="257" text-anchor="middle">read only, watching</text>
+<rect x="200" y="122" width="140" height="56" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="270" y="146" text-anchor="middle" font-weight="700">Relay</text><text x="270" y="164" text-anchor="middle">Cloudflare, memory only</text>
+<rect x="400" y="100" width="150" height="100" fill="none" stroke="currentColor" stroke-width="3"/>
+<text x="475" y="138" text-anchor="middle" font-weight="700">Google Drive</text><text x="475" y="156" text-anchor="middle">source of truth</text><text x="475" y="174" text-anchor="middle">one file per scene</text>
+<line x1="160" y1="40" x2="398" y2="112" stroke="currentColor" marker-end="url(#a1)"/>
+<text x="300" y="66" text-anchor="middle">save, 10 s idle</text>
+<line x1="398" y1="190" x2="162" y2="250" stroke="currentColor" marker-end="url(#a1)"/>
+<text x="300" y="242" text-anchor="middle">poll, 60 s</text>
+<line x1="85" y1="82" x2="205" y2="124" stroke="currentColor" marker-end="url(#a1)"/>
+<line x1="230" y1="178" x2="120" y2="212" stroke="currentColor" marker-end="url(#a1)"/>
+<text x="120" y="122">live view</text>
+</g></svg>
+<figcaption>Sharing, access and history are Drive's. Real co-editing is impossible: the pen decides who writes.</figcaption>
+</figure>
+<figure>
+<h3>Proposed: the Kurviq server is the truth, everyone draws</h3>
+<svg viewBox="0 0 560 300" role="img" aria-label="Proposed: browsers talk to Cloudflare, which serves the app and images and forwards API calls and WebSockets through a tunnel to the Kurviq server on Hetzner; the server keeps scenes in Postgres, writes images, snapshots and backups to R2, and backs up to each owner's Google Drive one way; import reads Drive once.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Hanken Grotesk,system-ui,sans-serif" font-size="13" fill="currentColor">
+<rect x="6" y="24" width="104" height="54" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="58" y="47" text-anchor="middle" font-weight="700">Browser A</text><text x="58" y="65" text-anchor="middle">edits</text>
+<rect x="6" y="222" width="104" height="54" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="58" y="245" text-anchor="middle" font-weight="700">Browser B</text><text x="58" y="263" text-anchor="middle">edits too</text>
+<rect x="146" y="86" width="124" height="128" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="208" y="110" text-anchor="middle" font-weight="700">Cloudflare</text><text x="208" y="130" text-anchor="middle">DNS, TLS, WAF</text><text x="208" y="148" text-anchor="middle">static app</text><text x="208" y="166" text-anchor="middle">Worker: proxy,</text><text x="208" y="184" text-anchor="middle">images from R2</text>
+<rect x="310" y="86" width="134" height="128" fill="#ffe600" stroke="#111" stroke-width="3"/>
+<text x="377" y="110" text-anchor="middle" font-weight="700" fill="#111">Kurviq server</text><text x="377" y="128" text-anchor="middle" fill="#111">Hetzner, Docker</text><text x="377" y="150" text-anchor="middle" fill="#111">Node: API, rooms,</text><text x="377" y="168" text-anchor="middle" fill="#111">MCP, jobs</text><text x="377" y="190" text-anchor="middle" fill="#111">Postgres</text>
+<rect x="470" y="14" width="84" height="62" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="512" y="37" text-anchor="middle" font-weight="700">R2</text><text x="512" y="55" text-anchor="middle">images, snaps,</text><text x="512" y="70" text-anchor="middle">backups</text>
+<rect x="470" y="222" width="84" height="62" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="512" y="245" text-anchor="middle" font-weight="700">Your Drive</text><text x="512" y="263" text-anchor="middle">optional</text>
+<line x1="110" y1="56" x2="144" y2="104" stroke="currentColor" marker-end="url(#a2)" marker-start="url(#a2)"/>
+<line x1="110" y1="244" x2="144" y2="196" stroke="currentColor" marker-end="url(#a2)" marker-start="url(#a2)"/>
+<line x1="270" y1="150" x2="308" y2="150" stroke="currentColor" marker-end="url(#a2)" marker-start="url(#a2)"/>
+<text x="290" y="232" text-anchor="middle">tunnel</text>
+<line x1="290" y1="222" x2="290" y2="156" stroke="currentColor" stroke-dasharray="2 3"/>
+<line x1="444" y1="104" x2="490" y2="78" stroke="currentColor" marker-end="url(#a2)"/>
+<line x1="250" y1="86" x2="468" y2="40" stroke="currentColor" stroke-dasharray="4 4" marker-start="url(#a2)"/>
+<line x1="444" y1="196" x2="490" y2="220" stroke="currentColor" marker-end="url(#a2)"/>
+<path d="M480 284 Q420 296 400 216" fill="none" stroke="currentColor" stroke-dasharray="4 4" marker-end="url(#a2)"/>
+<text x="452" y="296" text-anchor="end">import once</text>
+</g></svg>
+<figcaption>Kurviq owns access and history. Cloudflare holds no state but files in R2. Drive sees only one-way backups that each user turns on for themselves.</figcaption>
+</figure>
+</div>
+</div>
+</header>
+
+<nav class="nav" aria-label="Sections">
+<a href="#decisions">Decisions</a><a href="#architecture">Architecture</a><a href="#server">The server</a><a href="#homes">Local / cloud</a><a href="#realtime">Real-time collaboration</a><a href="#permissions">Permissions</a><a href="#sharing">Sharing</a><a href="#comments">Comments</a><a href="#agents">Agents</a><a href="#drive">Drive backup &amp; import</a><a href="#migration">Migration</a><a href="#security">Security</a><a href="#privacy">Privacy</a><a href="#performance">Performance &amp; limits</a><a href="#budget">Budget</a><a href="#phases">Phases</a><a href="#testing">Testing</a><a href="#cleanup">Cleanup</a><a href="#risks">Risks</a><a href="#open">Open questions</a>
+</nav>
+
+<section class="band" id="decisions"><div class="wrap text">
+<h2>The decisions this concept makes</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Question</th><th>Proposal</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Where the server runs</td><td>The existing Hetzner Cloud server <code>allagentsgo</code> (CX23, Nürnberg), as its own Docker Compose project next to the two projects already there</td><td>Already paid for and has room (see The server). When Kurviq needs its own machine, a CX23 is €6.53 a month, and moving there is the same script as restoring a backup.</td></tr>
+<tr><td>Source of truth</td><td><b>Postgres 17</b> in its own container on that server</td><td>Accounts, scenes, members, comments and the op log are relational. One database gives transactions across them and is easy to query, back up and move.</td></tr>
+<tr><td>Live editing</td><td><b>One Node process</b>; each open scene is a <b>room</b> in memory that orders and checks edits, <b>commits them, then broadcasts</b>. Strokes in progress travel as unsaved previews.</td><td>One process means each scene has exactly one owner, with no locks or coordination. Committing before broadcasting means tabs and database can never disagree after a crash. Postgres sees one small transaction per finished action, not per mouse move.</td></tr>
+<tr><td>Reaching the server</td><td><b>Cloudflare Tunnel</b> (cloudflared, outbound only), plus a Cloudflare Access service token that only the Worker holds</td><td>No ports to open, so Caddy, the firewall and the other projects on the server stay untouched. The server is unreachable except through the Worker.</td></tr>
+<tr><td>What Cloudflare keeps</td><td>DNS, TLS, DDoS and WAF; the <b>Worker</b> serves the static app and link previews, counts page loads, proxies the API and WebSockets, and serves images from <b>R2</b></td><td>Fast worldwide app loads and protection for free. Cloudflare holds no state except files in R2.</td></tr>
+<tr><td>Today's small Durable Objects and D1</td><td>Moved into the Node server and Postgres <b>in phase 6</b>, after Kurviq has its own server: agent pairing and MCP, account guard, stats, feedback, contact, short links, retention. Until then the Worker keeps sign-in and passes a signed user id to the server.</td><td>One place for all state in the end, without putting today's sign-in and agents on a shared prototype host. They are small, plain TypeScript, and mostly portable already.</td></tr>
+<tr><td>Images, history, backups</td><td><b>R2</b> (EU jurisdiction): images content-addressed, snapshots for History, Postgres backups in a locked bucket</td><td>Keeps the server's 25 GB disk free for the database. No egress fees.</td></tr>
+<tr><td>Background jobs</td><td>A <code>jobs</code> table in Postgres, worked by a second container from the same image (<code>FOR UPDATE SKIP LOCKED</code>)</td><td>Drive backup, import, snapshots and thumbnails without Redis or a queue service, and without slowing the process that carries cursors.</td></tr>
+<tr><td>Merge model</td><td>Excalidraw's own: per element, higher <code>version</code> wins, ties broken by <code>versionNonce</code> (<code>reconcileElements</code>)</td><td>Proven on excalidraw.com, already in the bundle, no conflict UI. The Drive three-way merge and conflict tools go.</td></tr>
+<tr><td>Sign-in</td><td>Google sign-in stays (scopes <code>openid email profile</code>). Until phase 6 the Worker's sealed cookie stays as it is and the Worker tells the server who the user is (signed header). In phase 6 it becomes a <b>server-side session</b> in Postgres. The Drive scope is asked only when backup or import is turned on.</td><td>No new sign-in to build, and nothing about today's sign-in changes before Kurviq has its own server. Server sessions later make "sign out everywhere" a delete, which replaces the account guard.</td></tr>
+<tr><td>Drive</td><td>Optional per user: one-way backup of their own scenes, plus import</td><td>Two-way sync would bring back every merge problem this change removes.</td></tr>
+<tr><td>Local-only scenes</td><td>Unchanged (browser home)</td><td>Work offline and signed out. The toggle becomes "this browser ↔ Kurviq cloud".</td></tr>
+<tr><td>End-to-end encryption</td><td>No. Backups are encrypted before they leave the server.</td><td>The server must read scenes for the public viewer, the Drive backup, import and thumbnails.</td></tr>
+<tr><td>Rollout</td><td>Feature flag <code>CLOUD_SCENES</code> = <code>off</code> / <code>owner</code> / <code>on</code>; rehearsals and load tests on a throwaway CX23 (billed by the hour), never on the shared host</td><td>You dogfood with your own scenes for weeks before anyone else sees it.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="architecture"><div class="wrap text">
+<h2>Architecture: Cloudflare at the edge, one server behind it</h2>
+<h3>Request path</h3>
+<pre>browser ──https/wss──▶ Cloudflare (kurviq.com, TLS, WAF, rate limit rule)
+                          │
+                          ├─ /assets/*, /fonts/*           static files, no Worker run
+                          ├─ page loads, /s/…, /pub/…        Worker: app HTML (+ title from the server, cached 60 s),
+                          │                                  counts the page load (sent to the server in the background)
+                          ├─ GET …/files/&lt;hash&gt;              Worker checks the scene token itself, then streams from R2
+                          └─ /api/scenes*, /api/drive*, /api/account*  (phase 6 also: /auth, /mcp, /oauth, /live, …)
+                                 Worker adds the signed user id, proxies ──▶ origin.kurviq.com (Cloudflare Access: service token)
+                                                       │ Cloudflare Tunnel (outbound from the server)
+                                                       ▼
+                                          Hetzner: kurviq-app (Node) ──▶ kurviq-db (Postgres)
+                                                       └──▶ R2 (S3 API): images, snapshots, backups</pre>
+<ul>
+<li><b>The Worker stays thin</b>: no Durable Objects, no D1. It does what an edge does well: static files, link-preview titles, page-load counting, and serving immutable images from R2 with long caching. Everything with state goes to the server.</li>
+<li><b>WebSockets pass through the Worker</b> (it returns the server's upgrade response). Messages are not Worker requests; only the upgrade is. Cloudflare closes a WebSocket after 100 s without data, so tabs send a <code>ping</code> every 30 s.</li>
+<li><b>The server trusts only the edge</b>: Access rejects anything without the Worker's service token before it reaches the tunnel (phase 0 verifies that Access applies to the Worker's requests within the same zone), and the server checks the Worker's HMAC over user id, time and path. Client IP and country come from the headers the Worker sets, never from the request itself.</li>
+<li><b>Images</b>: uploads go through the server (hash and type checked, then written to R2). Downloads need no server: <code>init</code> gives each tab a <b>scene token</b> (HMAC, scene id, 10 minutes), the Worker verifies it and streams the object from its R2 binding with <code>immutable</code> caching (private for non-public scenes). Images keep loading while the server restarts; removing someone takes effect for images within 10 minutes.</li>
+<li><b>Contact mails</b> stay in the Worker (Cloudflare's <code>send_email</code> binding only works there). After phase 6 the server asks the Worker to send them through an internal, signed route.</li>
+</ul>
+
+<h3>Postgres schema</h3>
+<pre>-- accounts
+users          (id uuid PK, google_sub UNIQUE, email, email_verified, name, avatar, created_at, deleted_at,
+                agent_epoch)                                    -- raised = every agent token of this user ends
+sessions       (id_hash PK, user_id, kind 'web'|'install', created_at, last_seen, expires_at)  -- phase 6
+                                                                -- sign out everywhere = delete rows, local install included
+-- scenes
+scenes         (id uuid PK, owner_id, name, name_key, created_at, updated_at, trashed_at,
+                link_access 'none'|'read'|'comment'|'write', seq bigint, bytes, thumb_key)  -- thumbnail by a job
+                UNIQUE(owner_id, name_key) WHERE trashed_at IS NULL   -- a trashed scene frees its name
+scene_members  (scene_id, user_id NULL, email, role 'read'|'comment'|'write', invited_by, created_at,
+                UNIQUE(scene_id, user_id), UNIQUE(scene_id, email))  -- email row = pending invite,
+                                                                -- bound on sign-in only if email_verified
+elements       (scene_id, id, version, version_nonce, idx, deleted, data jsonb, by, seq,  PK(scene_id, id))
+scene_meta     (scene_id, key, value jsonb, seq,                 PK(scene_id, key))   -- background, fonts, slides
+comments       (scene_id, id, thread, data jsonb, by, seq,       PK(scene_id, id))    -- shape of kurviqComments
+scene_files    (scene_id, hash, mime, bytes, by,                 PK(scene_id, hash))  -- R2 images a scene uses
+ops            (scene_id, seq, batch_id UNIQUE, by, kind 'user'|'agent'|'import',
+                changed jsonb,  -- element id → changed fields
+                at, PK(scene_id, seq))                          -- 30 days; batch_id drops resent batches
+comment_reads  (user_id, scene_id, thread_id, seen_u,  PK(user_id, scene_id, thread_id))
+notifications  (id, user_id, scene_id, thread_id, kind 'mention'|'reply', at, read_at)
+-- Drive
+drive_accounts (user_id, sealed_refresh_token, folder_id, backup 'off'|'own', last_error)
+drive_files    (user_id, scene_id, drive_file_id, pushed_seq, pushed_md5)
+imports        (id, user_id, drive_file_id, scene_id, status, error, at)
+-- phase 6: moved from D1 and the small Durable Objects
+pub_links      (short PK, scene_id)
+feedback, contact_messages                                      -- as today (CLAUDE.md)
+stats_hourly, stats_daily
+stats_hll      UNLOGGED, never in a backup: today's HMAC key and registers, deleted when the day ends
+oauth_codes_used (code_id PK, expires_at)                       -- agent sign-in codes redeemed once
+jobs           (id, kind, key UNIQUE, run_after, attempts, last_error, payload jsonb)</pre>
+<ul>
+<li><b>seq</b> is a per-scene counter increased by every accepted batch. It is the scene's <b>revision</b>, for agents, the backup and catch-up.</li>
+<li><b>Commit, then broadcast</b>: per finished action the room reconciles, commits one transaction (elements, meta, comments, ops, <code>scenes.seq</code>), then sends <code>applied</code> to everyone. Strokes and drags in progress go out as unsaved <code>preview</code> messages, like cursors. A crash can lose a preview, never something a tab was told is applied.</li>
+<li><b>Snapshots</b>: after 10 minutes of activity, and when the last person leaves, the room writes a gzipped <code>.excalidraw</code> (images as hashes) to R2 (<code>snap/&lt;scene&gt;/&lt;seq&gt;.json.gz</code>, deleted by an R2 lifecycle rule after 30 days), plus the first of each day under <code>daily/&lt;scene&gt;/</code> (deleted after 1 year). Deleting a scene or an account deletes its prefixes and images at once, not by lifecycle. These give <b>History</b> (replacing Drive's) and feed the public viewer, the backup and export.</li>
+<li><b>Rooms unload</b> 60 s after the last person leaves, so memory holds only scenes in use.</li>
+<li><b>Migrations</b> are plain SQL files, run by a one-shot <code>migrate</code> container (role <code>kurviq_migrate</code>) before the new app starts. They are <b>expand, then contract</b>: a release only adds; removing a column waits for the next release, so the old version still runs during a deploy and a rollback stays possible.</li>
+</ul>
+
+<h3>Server routes (behind the Worker's proxy)</h3>
+<div class="scroll"><table>
+<thead><tr><th>Route</th><th>Does</th></tr></thead>
+<tbody>
+<tr><td><code>GET/POST /api/scenes</code></td><td>my scenes plus shared with me, create</td></tr>
+<tr><td><code>PATCH/DELETE /api/scenes/&lt;id&gt;</code></td><td>rename, trash, restore, link access</td></tr>
+<tr><td><code>GET /api/scenes/&lt;id&gt;/live</code></td><td>WebSocket into the room (role resolved here)</td></tr>
+<tr><td><code>PUT /api/scenes/&lt;id&gt;/files/&lt;hash&gt;</code></td><td>image upload (hash and type checked); downloads are the Worker's (scene token)</td></tr>
+<tr><td><code>GET /api/scenes/&lt;id&gt;/history</code>, <code>…/snap/&lt;seq&gt;</code></td><td>versions and restore</td></tr>
+<tr><td><code>/api/scenes/&lt;id&gt;/members</code></td><td>invite, change role, remove (kicks open sockets)</td></tr>
+<tr><td><code>/api/drive/*</code></td><td>connect Drive, backup on or off, import jobs</td></tr>
+<tr><td><code>/api/account</code></td><td>export everything (zip), delete account, sign out everywhere</td></tr>
+<tr><td>Phase 6: <code>/auth/*</code>, <code>/oauth/*</code>, <code>/mcp</code>, <code>/live</code>, <code>/api/feedback</code>, <code>/contact</code>, <code>/api/pub/*</code>, <code>/internal/stats</code></td><td>today's Worker code, moved; stored in Postgres; <code>/internal/*</code> only for the Worker</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="server"><div class="wrap text">
+<h2>The server: a guest on <code>allagentsgo</code> that never disturbs its neighbours</h2>
+<p>Checked read-only on 10 Dec 2026 (Hetzner API and SSH, nothing changed):</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Item</th><th>Found</th><th>What it means for Kurviq</th></tr></thead>
+<tbody>
+<tr><td>Machine</td><td>CX23: 2 shared vCPUs, 4 GB RAM (2.7 GB available), 40 GB disk (25 GB free), Ubuntu 24.04, Nürnberg, label <code>app=knowledgebase, env=prototype</code></td><td>Enough for Kurviq at 1,000 weekly users (see Performance). Shared vCPUs mean neighbours can slow us down.</td></tr>
+<tr><td>Running</td><td>Docker 29 with Compose projects <code>kb</code> (Caddy on ports 80/443, app, pgvector Postgres 18) and <code>agent-relay</code> (app, Postgres 17); together about 0.4 GB in use</td><td>Kurviq gets its own project, networks, volumes and Postgres. It never uses the existing Postgres instances or Caddy.</td></tr>
+<tr><td>Network</td><td>ufw allows 22, 80, 443. <b>Done 10 Dec:</b> Hetzner firewall <code>allagentsgo-fw</code> with the same ports plus ping, which also catches ports Docker publishes past ufw.</td><td>Kurviq opens no port: the tunnel connects out.</td></tr>
+<tr><td>Upkeep</td><td>unattended-upgrades on, automatic reboot off; Docker logs without size limits; no Hetzner backups</td><td>Kurviq rotates its own logs and backs up to R2 itself.</td></tr>
+<tr><td>SSH</td><td>root by key only. <b>Done 10 Dec:</b> password login off for everyone (<code>/etc/ssh/sshd_config.d/00-hardening.conf</code>).</td><td>Nothing more needed for dogfooding.</td></tr>
+</tbody></table></div>
+
+<h3>Compose project <code>/opt/kurviq</code></h3>
+<pre>services:
+  migrate: kurviq-server image, one-shot: SQL migrations   role kurviq_migrate
+  app:     ghcr.io/&lt;org&gt;/kurviq-server@sha256:…       Node 22: API, rooms   mem_limit 640m, cpus 1.0
+  jobs:    the same image, JOBS=1                         backups to Drive,     mem_limit 384m, cpus 0.5
+                                                           import, snapshots
+  db:      postgres:17-alpine (digest pinned)             volume kurviq_pg      mem_limit 640m, cpus 1.0
+  backup:  postgres:17-alpine + age + rclone              hourly dump           mem_limit 64m
+  tunnel:  cloudflare/cloudflared (digest pinned)                               mem_limit 64m
+networks:  kurviq_internal (internal, no route out): app, jobs, migrate, db, backup
+           kurviq_egress   (route out: Google, R2, Cloudflare): app, jobs, backup, tunnel
+logging:   json-file, max-size 10m, max-file 3 (every service)
+ports:     none
+restart:   unless-stopped</pre>
+
+<h3>House rules on a shared machine</h3>
+<ol>
+<li><b>Touch only <code>/opt/kurviq</code></b> and resources named <code>kurviq*</code>. Never <code>docker system prune</code>, never <code>compose down</code> outside our project, never edit Caddy, ufw, sshd or <code>/etc/docker/daemon.json</code>. Server-wide changes are proposed to you, not made.</li>
+<li><b>Hard limits</b>: at most 1.8 GB RAM across our containers and at most one CPU each for app and database, so Kurviq can't starve <code>kb</code> or <code>agent-relay</code>. No OOM-score tricks: we don't push the kernel's choice onto the neighbours.</li>
+<li><b>Nothing heavy on the host</b>: load tests, migration rehearsals and restore drills run on a throwaway CX23 or in GitHub Actions, not here.</li>
+<li><b>Disk</b>: logs rotated, images and snapshots in R2, dumps streamed straight to R2. <code>/api/health</code> answers 503 at 80 % disk use, and an external monitor mails you, because a full disk stops all three projects.</li>
+<li><b>Deploys by pull</b>: GitHub Actions builds and pushes the image only when <code>online/server/</code> changed. A systemd timer on the host (every 2 minutes) checks the <code>prod</code> tag's digest; on change it runs <code>migrate</code>, then restarts <code>app</code> and <code>jobs</code>. GitHub never gets SSH access. Rollback = point <code>prod</code> back at the previous digest. <code>.env</code> is placed once by hand (runbook), never by CI.</li>
+<li><b>Updates</b>: Postgres minor versions with the weekly image rebuild; a major version by dump and restore, rehearsed off-host first. Reboots (kernel updates) affect every project, so they are planned with you. Kurviq comes back by itself.</li>
+</ol>
+<p class="exit">When Kurviq moves to its own server (phase 6), it's a new CX23 (€6.53 a month) set up with the same compose file and restored from the R2 backup, which is the restore drill itself. Then the tunnel moves over and nobody notices.</p>
+</div></section>
+
+<section class="band" id="homes"><div class="wrap text">
+<h2>Local or cloud: the scene homes interface takes the new home</h2>
+<p>The <code>SceneHome</code> interface (<code>scenes-plugin/src/homes/</code>) was built for exactly this. A new <code>homes/cloud.ts</code> takes the place of <code>homes/drive.ts</code>, with new capability values that <code>homes/types.ts</code> doesn't have yet: <code>sync: "realtime"</code>, <code>presence: "realtime"</code>, <code>sharing: "members"</code>, plus <code>history</code> and <code>publicLinks</code>. Most UI already branches on capabilities; the places that check for Drive or the pen by name are found by grep and switched to capabilities first, so the controller only lists, opens and stashes cloud scenes, and the live session does the rest.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Situation</th><th>Behaviour</th></tr></thead>
+<tbody>
+<tr><td>Signed out</td><td>All scenes are local, as today.</td></tr>
+<tr><td>Signed in, new scene</td><td>Cloud by default (setting: "New scenes: Kurviq cloud / this browser only"; the "Local only" checkbox stays in the create dialog).</td></tr>
+<tr><td>Local → cloud</td><td>"Put in Kurviq cloud": uploads elements, images, comments, fonts and presentation, then opens the cloud scene. The local copy is removed after confirmation.</td></tr>
+<tr><td>Cloud → local</td><td>"Keep only in this browser": downloads everything and offers to delete the cloud scene. If others have access, it warns: "3 people lose access".</td></tr>
+<tr><td>URLs</td><td>My own scenes stay at <code>/&lt;name&gt;</code> (unique per owner). Shared scenes are at <code>/s/&lt;sceneId&gt;/&lt;name&gt;</code>. History is at <code>/&lt;name&gt;/history/&lt;seq&gt;</code>, the share dialog at <code>/&lt;name&gt;/share</code>. Every view has its own URL.</td></tr>
+<tr><td>Local install (draw.test)</td><td>Browser scenes as now. Cloud scenes go through kurviq.com with the install's sealed session (as the relay tickets do today); kurviq.com's CSP and CORS allow the install's origin.</td></tr>
+</tbody></table></div>
+<p>"Spaces" (<code>f:</code> shared file, <code>d:</code> shared folder, <code>a:&lt;email&gt;</code>) shrink to one per account: shared scenes simply appear in the scene list under "Shared with me", and there's no reloading into a separate space.</p>
+</div></section>
+
+<section class="band" id="realtime"><div class="wrap text">
+<h2>Real-time collaboration: everyone draws at once, everyone sees everyone</h2>
+<p>Open-source Excalidraw ships the whole collaboration surface. The editor renders whatever it is given in <code>collaborators</code> (pointer, laser, button, selected ids, name, colour, avatar, idle state). It has the avatar list with <b>follow</b> (<code>onUserFollow</code>, <code>userToFollow</code>) and merges with <code>reconcileElements</code>. excalidraw.com adds only a room server and a transport. Kurviq keeps that UI unchanged and supplies the room (one per open scene, in the Kurviq server on Hetzner) and the transport (one WebSocket per tab).</p>
+
+<h3>What people see</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Thing</th><th>Behaviour</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Strokes and edits</td><td>Others' strokes appear while they draw (unsaved <code>preview</code> frames every 50 ms during a gesture), then the committed result when they let go; typically under 150 ms in the EU.</td><td>Room broadcast + <code>updateScene</code></td></tr>
+<tr><td>Cursors</td><td>Each person's pointer with their name, in a stable colour derived from their user id (the same colour in every scene). It hides when they leave the canvas or go idle.</td><td>Excalidraw collaborators</td></tr>
+<tr><td>Selections</td><td>Elements someone has selected get an outline in their colour, so you see what they're working on.</td><td>Excalidraw collaborators</td></tr>
+<tr><td>Avatars</td><td>Top right: everyone in the scene, with Google profile picture or initials. Idle (no input for 1 min) and away (tab hidden) are greyed. Several tabs of one person show once.</td><td>Excalidraw <code>UserList</code></td></tr>
+<tr><td>Follow</td><td>Click an avatar to follow: your view tracks their viewport and zoom until you pan or press Esc.</td><td><code>onUserFollow</code> + viewport messages (Excalidraw's own UI)</td></tr>
+<tr><td>Laser pointer</td><td>Visible to everyone, for pointing during calls and presentations.</td><td>Excalidraw <code>tool: "laser"</code></td></tr>
+<tr><td>Present together</td><td><i>Later.</i> Following a presenter's slides.</td><td>a <code>present</code> message</td></tr>
+<tr><td>Agents</td><td>An agent editing through someone's tab shows as its own collaborator ("Fabian's agent") with the existing glow on what it changes.</td><td>Kurviq agent glow</td></tr>
+<tr><td>Who is where</td><td><i>Later.</i> Avatars of people in each scene, in the scene list.</td><td>The server's open rooms, asked on open and focus</td></tr>
+<tr><td>Connection</td><td>A small status by the scene name: live · reconnecting · offline (N changes waiting).</td><td>Kurviq</td></tr>
+</tbody></table></div>
+
+<h3>Rules when two people touch the same thing</h3>
+<ul>
+<li><b>Different elements</b> never interfere. Each element is a row, so two people moving different shapes both win.</li>
+<li><b>The same element</b>: <b>the change that reaches the room last wins</b>. The room stamps every accepted element with a new <code>version</code> (one above what it had), so the order is the room's, not how many drag frames a tab sent. Tabs then apply the room's version with Excalidraw's <code>reconcileElements</code>; while a tab is still dragging or typing in an element, that tab keeps its local one until the gesture ends, then takes the room's.</li>
+<li><b>Offline or late batches</b> carry the version they were based on. If the element changed in the room since then, only the <b>properties this tab changed</b> are applied on top of the room's element (per-property rebase, the fix from the live-sync case study), so moving a shape offline doesn't undo someone's new colour.</li>
+<li><b>Text</b> is an element too: two people typing in the same text box overwrite each other (as on excalidraw.com). The editing person's colour outlines the box, so it's visible.</li>
+<li><b>Undo</b> only takes back your own actions. Remote changes enter with <code>CaptureUpdateAction.NEVER</code>.</li>
+<li><b>Delete vs edit</b>: a delete is a new version of the element (<code>isDeleted</code>), so the later action wins, and History can bring it back.</li>
+<li><b>Big actions</b> (paste 500 elements, import a library) go as one batch, split into parts under the message limit, and accepted whole or refused whole. The room repairs references (arrows bound to, or text inside, elements that don't exist) before it commits.</li>
+</ul>
+
+<h3>Protocol (tab ↔ room)</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Message</th><th>Direction</th><th>Content</th><th>Stored</th></tr></thead>
+<tbody>
+<tr><td><code>hello</code></td><td>tab → room</td><td>last seq the tab has, if any; protocol version</td><td>no</td></tr>
+<tr><td><code>init</code></td><td>room → tab</td><td>all elements (or only those after its seq), meta, comments, file hashes, who is here, your role</td><td>no</td></tr>
+<tr><td><code>preview</code></td><td>tab → others</td><td>the element being drawn or dragged, during the gesture (at most 20 per second, like cursors)</td><td>no</td></tr>
+<tr><td><code>update</code></td><td>tab → room</td><td>changed elements of one finished user action, with the version each was based on</td><td>yes</td></tr>
+<tr><td><code>applied</code></td><td>room → everyone</td><td>accepted elements with the room's versions and the new seq, sent <b>after</b> the commit</td><td>yes</td></tr>
+<tr><td><code>pointer</code>, <code>selection</code>, <code>state</code></td><td>tab → others</td><td>cursor and laser (at most 20 per second, only while others are in the scene), selected ids, active / idle / away</td><td>no</td></tr>
+<tr><td><code>viewport</code>, <code>present</code></td><td>tab → followers</td><td>visible bounds and zoom; current slide</td><td>no</td></tr>
+<tr><td><code>meta</code>, <code>comment</code></td><td>tab → room → everyone</td><td>background, fonts, presentation; comment operations</td><td>yes</td></tr>
+<tr><td><code>access</code></td><td>room → tab</td><td>role changed or removed: switch mode, or close</td><td>no</td></tr>
+</tbody></table></div>
+<ul>
+<li><b>The room decides</b>: it reconciles each element, refuses updates that the sender's role doesn't allow, checks size limits, and repairs invalid fractional indices. It is the only one that does.</li>
+<li><b>Commit, then broadcast</b>: the room commits each accepted batch to Postgres (one small transaction, a few ms) and only then sends <code>applied</code>. So no tab ever sees a seq the database doesn't have, and a crash can't make tabs and database disagree. Tabs keep their unconfirmed batches on top of the confirmed state until <code>applied</code> arrives, and send them again after a reconnect (the room ignores batches it already has, by batch id). Remote changes are never sent back.</li>
+<li><b>Versions of the protocol</b>: <code>hello</code> carries the protocol version. The server accepts the current and the previous one; an older tab (an old PWA bundle) gets "Kurviq was updated · Reload" and its unsent batches stay in IndexedDB until it reloads.</li>
+<li><b>Images</b>: the tab uploads the bytes (<code>PUT …/files/&lt;hash&gt;</code>) before it sends the element. Others fetch missing hashes lazily.</li>
+<li><b>Connections</b>: a <code>ping</code> every 30 s keeps Cloudflare's proxy from closing the socket (it closes WebSockets after 100 s without data). Reconnects use jittered backoff, and <code>hello</code> carries the last seq so only the gap is sent. A tab hidden for 5 minutes disconnects and resumes on focus.</li>
+</ul>
+<h3>Offline</h3>
+<p>Every opened cloud scene is cached in IndexedDB: the last confirmed state plus a queue of unsent batches. When offline, the tab keeps working and shows "offline · N changes waiting". When it is back, it sends the queue and the room reconciles element by element with the same rule as above. The Activity log names elements where an offline edit lost, and History keeps the version before.</p>
+</div></section>
+<section class="band" id="permissions"><div class="wrap text">
+<h2>Permissions: three roles per scene, plus the owner</h2>
+<p>Every person's access to a scene is one role: <b>Read-only</b>, <b>Comment</b> or <b>Write</b>. A scene has exactly one <b>owner</b>, who also has Write. A person's role is the higher of their own entry (added by email) and the scene's link access. Roles are per scene. There are no workspace-wide roles in this plan.</p>
+<div class="scroll"><table>
+<thead><tr><th>Can…</th><th>Read-only</th><th>Comment</th><th>Write</th><th>Owner</th></tr></thead>
+<tbody>
+<tr><td>Open the scene, see changes live</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+<tr><td>Be seen (avatar, cursor), follow others, laser</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+<tr><td>Present, export PNG / SVG / PDF, make a copy into own scenes</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+<tr><td>Read comments</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+<tr><td>Add comments, reply, edit and delete own comments</td><td>–</td><td>✓</td><td>✓</td><td>✓</td></tr>
+<tr><td>Resolve and reopen threads</td><td>–</td><td>own threads</td><td>✓</td><td>✓</td></tr>
+<tr><td>Delete other people's comments</td><td>–</td><td>–</td><td>✓</td><td>✓</td></tr>
+<tr><td>Draw and edit elements, images, fonts, slides, background</td><td>–</td><td>–</td><td>✓</td><td>✓</td></tr>
+<tr><td>Rename, see History and restore a version</td><td>–</td><td>–</td><td>✓</td><td>✓</td></tr>
+<tr><td>Add people with Read-only or Comment</td><td>–</td><td>–</td><td>✓</td><td>✓</td></tr>
+<tr><td>Add people with Write, change or remove anyone's role, change link access</td><td>–</td><td>–</td><td>–</td><td>✓</td></tr>
+<tr><td>Move to trash, delete, make cloud scene local, transfer ownership</td><td>–</td><td>–</td><td>–</td><td>✓</td></tr>
+<tr><td>Include it in their Drive backup</td><td>–</td><td>–</td><td>–</td><td>✓</td></tr>
+</tbody></table></div>
+
+<h3>Link access</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>General access</th><th>Who gets in through the link</th></tr></thead>
+<tbody>
+<tr><td>Only people added (default)</td><td>Nobody else: "Ask the owner for access".</td></tr>
+<tr><td>Anyone with the link: Read-only</td><td>Anyone, <b>no account needed</b>, in the viewer, from the latest public snapshot (refreshed every 60 s while visible). Signed-out viewers hold no socket and aren't shown to others.</td></tr>
+<tr><td>Anyone with the link: Comment</td><td>Signed in: Comment. Signed out: Read-only, with "Sign in to comment".</td></tr>
+<tr><td>Anyone with the link: Write</td><td>Signed in: Write. Signed out: Read-only, with "Sign in to edit".</td></tr>
+</tbody></table></div>
+
+<h3>How it shows in the app</h3>
+<ul>
+<li><b>Read-only</b>: Excalidraw's view mode (<code>viewModeEnabled</code>). Pan, zoom, select to copy as PNG, laser, follow and present still work. A bar says "Read-only · <i>Owner</i> can give you access".</li>
+<li><b>Comment</b>: view mode plus the comment tool. The toolbar shows only Hand, Laser and Comment, and the canvas itself can't be changed.</li>
+<li><b>Write</b>: the full editor.</li>
+<li>A role change arrives as <code>access</code> on the open socket and switches the mode <b>live</b>, without a reload. Unsent pending edits of someone downgraded are dropped and named in the Activity log. Removal closes the scene with "You no longer have access".</li>
+</ul>
+
+<h3>Where it is enforced</h3>
+<ul>
+<li><b>Server</b>: every API request and WebSocket upgrade resolves the role from Postgres (member entry, link access, the session still valid), and the room keeps it per connection. Image downloads go through the same check, except for link-readable scenes.</li>
+<li><b>Room</b>: checks the role for <b>every message</b>. <code>update</code> and <code>meta</code> need Write. <code>comment</code> operations need Comment and the per-comment rules (own comments, own threads). Presence messages are fine for everyone.</li>
+<li><b>Agents</b> act with the role of the person whose tab they use: an agent of a Read-only person can read but not edit (<code>edit_scene</code> answers "you have read-only access").</li>
+<li><b>Access changes</b> (role, link access, removal, owner transfer) are committed in Postgres, then handed to the room in the same process. The room re-reads the roles of everyone connected and sends <code>access</code>.</li>
+<li>Tested by the permission matrix: every role (including signed-out guest, expired and removed) × every route and message, with allow or refuse expected. A missing cell fails the test.</li>
+</ul>
+</div></section>
+<section class="band" id="sharing"><div class="wrap text">
+<h2>Sharing: Kurviq's own, like Figma or Excalidraw+</h2>
+<ul>
+<li><b>Share dialog</b> (<code>/&lt;name&gt;/share</code>): add people by email with a role (<b>Write</b>, <b>Comment</b>, <b>Read-only</b>; see Permissions), The list shows who has access, with change and remove. <b>General access</b>: only people added, or anyone with the link (Read-only, Comment or Write). <b>Copy link</b>, <b>Copy presentation link</b>.</li>
+<li><b>Invites</b>: the email becomes a pending <code>scene_members</code> row. When that person signs in with Google using the same address, the row binds to their user id. Invitation <i>emails</i> need a sender (open question). Until then the owner copies the link, which is how most people share anyway.</li>
+<li><b>Removing someone</b> updates Postgres and tells the room, which closes that person's sockets at once (<code>access</code> message). Agents of that person lose access the same moment.</li>
+<li><b>Anyone with the link: Read-only</b> opens without an account in the existing viewer (<code>publicScene.tsx</code>), from the scene's <b>public snapshot</b>: for link-readable scenes the room writes one 10 s after the last commit (debounced), and Cloudflare caches it for 60 s. Signed-in members get a live socket; the 50 sockets per scene are for members only, so guests can never lock them out.</li>
+<li><b>Deleted accounts</b>: their shared scenes go to the trash, and editors are told first. (Ownership transfer: later.)</li>
+</ul>
+</div></section>
+<section class="band" id="comments"><div class="wrap text">
+<h2>Comments: Excalidraw-style pins and threads, now stored by the room</h2>
+<p>Open-source Excalidraw has no comments. Excalidraw+ (the paid app) does: a comment tool, pins on the canvas, threads in a popover, resolve, and mentions. Kurviq's comments already follow that model (<code>scenes-plugin/src/comments/</code>). The UI and the data shape stay. What changes is <b>where they live and how they travel</b>: in the room's <code>comments</code> table, live over the scene's socket, instead of inside the Drive file and through the commenters' mailbox.</p>
+
+<h3>How it works for people (as Excalidraw+)</h3>
+<ul>
+<li><b>Comment tool</b> in the toolbar (and <b>Shift+C</b>): click an element or an empty spot, type, Enter. A <b>pin</b> appears with the author's avatar. A pin on an element moves with it, and a pin on empty canvas stays at that spot.</li>
+<li><b>Thread popover</b> on click: the comments in order, a reply box (Enter sends, Shift+Enter is a new line), <b>@mentions</b> of people who can see the scene, edit and delete your own comments, <b>Resolve</b> and <b>Reopen</b>, and <b>Copy link</b>.</li>
+<li><b>Comments sidebar</b> (top right): all threads with filters Open · Resolved · Mine · @Me, newest first. A click zooms the canvas to the pin and opens the thread.</li>
+<li><b>Live</b>: a new comment or reply appears for everyone in the scene at once, and the pin pulses briefly.</li>
+<li><b>Unread</b>: a dot on threads with comments by others since you last opened them. This is now <b>per account</b> (<code>comment_reads</code> in Postgres), so it's the same on every device. The scene list shows each scene's unread threads.</li>
+<li><b>Pins never show</b> in presentations, exports, PDF or the Drive backup's preview. The comments themselves stay in the exported file.</li>
+<li><b>Deleted element</b>: its threads stay at the element's last position, marked "on a deleted element". Restoring the element re-attaches them.</li>
+<li><b>Deep links</b>: <code>/&lt;scene&gt;/comments/&lt;threadId&gt;</code> (and <code>/s/&lt;id&gt;/&lt;name&gt;/comments/&lt;threadId&gt;</code>) open the scene with the thread open. This is a real path instead of today's <code>#comment=</code>, so back and forward work.</li>
+</ul>
+
+<h3>Data</h3>
+<pre>comments (Postgres, one row per comment; data jsonb holds the fields below)
+  id        comment id (a thread = its first comment; replies name it in thread)
+  thread    id of the first comment, or null
+  pin       {x, y} or {el, dx, dy} on an element        -- first comment only
+  text      plain text with @mentions as {userId}, max 5,000 chars
+  by        user id (+ name at the time)                -- was: name + hash of the address
+  u         the comment's own change counter (set by the room); the newer change wins
+  resolved  {by, at} or null                            -- first comment only
+  gone      true = deleted (a tombstone, so it can't come back)</pre>
+<ul>
+<li>It is the same flat-list shape as today's <code>kurviqComments</code> (<code>scenes-mcp/sceneComments.mjs</code>), so the validation, limits and the agents' comment code stay. Import maps Drive-era authors (name + key) to users where the key matches a member's address, and otherwise keeps the name.</li>
+<li>Comment operations are their own message kind (<code>comment</code>: add, edit, delete, resolve, reopen). The room checks the role and ownership rules and assigns <code>u</code>, so two people replying at the same time never collide.</li>
+<li>Snapshots, exports and the Drive backup still write them as <code>kurviqComments</code> into the <code>.excalidraw</code> file, which keeps files complete and compatible.</li>
+</ul>
+
+<h3>Notifications</h3>
+<ul>
+<li><b>In the app</b>: a bell with mentions and replies to your threads, from all scenes (<code>notifications</code> in Postgres, kept 90 days).</li>
+<li><b>By email</b> (once a mail sender exists, see Open questions): a mention, and replies to a thread you're in, at most one mail per scene per 15 minutes. Each user can turn it off.</li>
+</ul>
+
+<h3>Agents</h3>
+<p>No change for agents: <code>read_scene</code> returns threads and <code>edit_scene</code> (<code>comments</code>) adds, replies and resolves, with the role of the tab's user. An agent's comment shows "Fabian's agent" as its author.</p>
+
+<h3>What goes away</h3>
+<p>The commenters' mailbox through Drive comments (<code>mailbox.ts</code>, <code>mailboxRules.ts</code>), the "waiting for an editor" state, and the two comment slots (editor and viewer) in <code>comments/store.ts</code>. Every role talks to the same room.</p>
+</div></section>
+
+<section class="band" id="agents"><div class="wrap text">
+<h2>Agents (MCP): same tools, simpler underneath</h2>
+<ul>
+<li>Agents keep working <b>through the user's open tab</b>, which keeps real fonts, real rendering and <code>view_scene</code> PNGs. The tab is just another client of the room, so an agent's edit reaches every collaborator live. The agent's cursor and glow are shown to everyone, labelled "Fabian's agent".</li>
+<li><b>Change tracking</b> moves from Drive revisions (<code>agentRev</code>, keep-forever pins) to the room's op log: <code>revision</code> = seq, and <code>read_scene(since)</code> = elements with <code>seq &gt; since</code>, split into user and agent ops. This is exact, works across agents, and no longer needs Drive.</li>
+<li><b><code>basedOn</code> stays</b>: <code>edit_scene</code> still refuses to overwrite properties a person changed after the agent's <code>basedOn</code> and returns them in <code>conflicts</code> (<code>yours</code> / <code>theirs</code>), checked by the room against the op log. For that, <code>ops</code> stores the changed fields per element, which also gives <code>userChanges.changedFields</code>.</li>
+<li><b>Gone</b>: <code>get_conflict</code> / <code>resolve_conflict</code> for Drive sync conflicts, and the pen refusals ("Anna is editing"). <code>save_scene(replace)</code> becomes one large batch.</li>
+<li><b>Scene names</b>: own scenes by name as today; scenes shared with you by id (<code>s/&lt;id&gt;</code>), so a shared scene can never be mistaken for an own scene of the same name.</li>
+<li><b>Later, optional</b>: since the data is on the server, the remote MCP could edit a cloud scene with no tab open (the server applies the edit to the room). Text measuring and PNGs would need a headless renderer, so this is not in this plan.</li>
+</ul>
+</div></section>
+
+<section class="band" id="drive"><div class="wrap text">
+<h2>Google Drive: your own backup, and the import</h2>
+<div class="cols">
+<div>
+<h3>Backup (optional, per user, one way)</h3>
+<ul>
+<li>Settings → <b>Back up my scenes to Google Drive</b>. Google consent for <code>drive.file</code> (incremental; the app is already verified for it). The server stores the refresh token <b>sealed</b> (AES-GCM with a new secret <code>DRIVE_TOKEN_KEY</code>) in <code>drive_accounts</code>.</li>
+<li>Scope: the scenes <b>the user owns</b>. Each user backs up their own scenes; nobody's backup includes other people's scenes.</li>
+<li>Trigger: after accepted changes the room schedules a <code>backup</code> job (2 min after the last change, at most 15 min after the first) in the <code>jobs</code> table, and the server's job loop writes <code>&lt;name&gt;.excalidraw</code> (today's file format, images embedded) into the user's folder <b>Kurviq backup</b> (a new folder, never the imported originals). Rename renames the file. Trash moves it to Drive's bin.</li>
+<li>Drive is never read back. The file's description says "Backup from Kurviq. Changes here are overwritten." Failures (token revoked, Drive full) show in Settings and by the scene list. They never block editing.</li>
+<li>Turning it off deletes the token. Files in Drive stay.</li>
+</ul>
+</div>
+<div>
+<h3>Import (your migration, and everyone else's)</h3>
+<ul>
+<li>Settings → <b>Import from Google Drive</b>. This lists every <code>.excalidraw</code> file Kurviq can see: the Kurviq folder (all scenes Kurviq created, which with <code>drive.file</code> means all of yours) and scenes others shared that the user opened in Kurviq. <b>Pick more…</b> opens the Picker for anything else. <b>Only the Drive owner of a file imports it as the scene</b> (one scene per Drive file, <code>drive_files.drive_file_id</code> unique). For files owned by someone else, the import offers "Make my own copy", and the report says who owns the original.</li>
+<li>Per file the import job (<code>jobs</code> table, resumable, with progress) parses the scene, uploads images to R2, carries over comments, fonts, presentation and slide settings, creates the scene (owner = importer, kind <code>import</code> in the op log), and records <code>drive_files</code>.</li>
+<li><b>Idempotent, never destructive</b>: importing a file again does nothing if its md5 is unchanged. If it changed in Drive since the import (for example a late push from another browser), the changes are <b>merged per element</b> into the cloud scene by the same rule as live edits, after a History snapshot, so nothing is overwritten. <b>Imported Drive files are never written by Kurviq again</b>: the backup goes into a new folder <b>Kurviq backup</b>.</li>
+<li>Old links keep working: <code>/s/&lt;driveFileId&gt;/…</code> redirects to the scene imported by the file's owner, and short links in <code>pub_links</code> are re-pointed once public snapshots exist (phase 4); until then they keep reading from Drive.</li>
+<li>Drive's sharing settings are <b>not</b> imported. The import report lists who had access in Drive, and one click invites them.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="migration"><div class="wrap text">
+<h2>Migration: you first, then the 16 or so other Drive users</h2>
+<ol>
+<li><b>Rehearsal</b>: import your real Kurviq folder on a throwaway server (a CX23 for a few hours). For every scene, compare element count, a content hash of normalized elements, image hashes, comments and presentation, plus a side-by-side render. Fix until 100 % match.</li>
+<li><b>Production, flag <code>owner</code></b>: you import for real and work only in cloud scenes for 2 to 3 weeks. Your Drive files stay exactly as they were at import (Kurviq never writes them again), so they remain the exit path; once phase 5 is done, the backup adds an up-to-date copy in <b>Kurviq backup</b>.</li>
+<li><b>Unsaved browser work</b>: before a browser drops the Drive home, its controller pushes any scene with unpushed changes to Drive one last time (today's sync, still in the code). The import then picks it up. Nothing that lived only in a browser is lost.</li>
+<li><b>Launch (flag <code>on</code>)</b>: signed-in users see "Kurviq now keeps scenes in its own cloud, with live collaboration. Import your N scenes from Google Drive." They agree to the new privacy terms first. Import and backup are pre-selected, with one click to confirm.</li>
+<li><b>Transition (8 weeks)</b>: links to Drive scenes that were not imported open read-only from Drive (today's viewer code) with "The owner hasn't moved this scene to Kurviq cloud yet". After that, the Drive read path is removed (see Cleanup).</li>
+</ol>
+</div></section>
+
+<section class="band" id="security"><div class="wrap text">
+<h2>Security: what we must get right now that we hold the data</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Area</th><th>Measure</th></tr></thead>
+<tbody>
+<tr><td>Exposure</td><td>No published ports. The app and Postgres listen only on Docker networks; Postgres sits on an internal network with no route out. The only way in is Cloudflare → Access (service token) → tunnel → app, and the app checks the Worker's HMAC.</td></tr>
+<tr><td>Sessions</td><td>Until phase 6: today's sealed Worker cookie (it holds the Google refresh token and stays exactly as it is), and the server trusts only the user id the Worker signs. From phase 6: cookie <code>__Host-kq</code> with a random 256-bit id, <code>HttpOnly; Secure; SameSite=Lax; Path=/</code>, stored only as a hash, sliding 30 days, at most 400 days. The local install's sessions become rows too, so sign out everywhere really ends all of them; agents' tokens end by raising <code>agent_epoch</code>.</td></tr>
+<tr><td>Cross-site requests</td><td>Every state-changing request needs <code>SameSite</code> plus a matching <code>Origin</code> header. <b>WebSocket upgrades check <code>Origin</code></b> too (kurviq.com, or the local install's configured origin), against cross-site WebSocket hijacking.</td></tr>
+<tr><td>Access checks</td><td>In one module (<code>access.ts</code>), used by every route and by the room on every message kind. Tested by the permission matrix (see Testing).</td></tr>
+<tr><td>Uploaded images</td><td>Hash checked, type sniffed against an allow-list (PNG, JPEG, WebP, GIF, SVG), 5 MB max. Served with <code>X-Content-Type-Options: nosniff</code> and <code>Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox</code>, so an SVG opened directly can't run script on kurviq.com.</td></tr>
+<tr><td>Secrets</td><td>In <code>/opt/kurviq/.env</code> (root, mode 600), placed once by hand from your password manager (runbook), never in the repo, the image or CI. Google refresh tokens are sealed (AES-GCM, <code>DRIVE_TOKEN_KEY</code>) before they reach Postgres, so a database dump alone doesn't reveal them.</td></tr>
+<tr><td>Database roles</td><td><code>kurviq_app</code> can read and write tables but not change the schema; <code>kurviq_migrate</code> runs migrations at deploy; the superuser is not used by the app.</td></tr>
+<tr><td>Backups</td><td>Hourly <code>pg_dump | age -r &lt;public key&gt;</code> streamed to R2: the server only has the <b>public</b> key, so a stolen server can't read old backups. The private key is only in your password manager (and a sealed GitHub secret for the restore drill). The bucket <code>kurviq-backups</code> has a 14-day bucket lock and a lifecycle rule that deletes after 15 days, so even a stolen R2 token can't delete recent backups. The database is megabytes, so a full dump an hour is cheap; worst case we lose up to an hour of server state, and tabs still hold their unsent changes.</td></tr>
+<tr><td>Abuse and rate limits</td><td>Token buckets per session and per IP in the app (one process, so in memory is exact); one Cloudflare rate-limiting rule on <code>/api</code>. The 50 sockets per scene are for members; guests never hold one. Limits on scene size, images, storage per account, invites and creates. Public scenes get a "Report" link.</td></tr>
+<tr><td>Dependencies</td><td>Pinned image digests, <code>npm ci</code> from the lockfile, Dependabot, and the image rebuilt weekly for OS patches. SonarCloud covers the server code like the rest. Deploys are pulled by the host, so a GitHub compromise can't open a shell on the shared machine. It could still publish a bad image, the same exposure as today's Worker deploy from GitHub Actions.</td></tr>
+<tr><td>The shared host</td><td>Root on the host means access to everything on it, including the other projects. Done on 10 Dec: SSH password login off, a Hetzner firewall in front. Port 22 stays open to all, because the other projects may deploy over SSH. Only your own data lives here; Kurviq gets its own server in phase 6, before anyone else's data arrives.</td></tr>
+<tr><td>Logs</td><td>No request logs with IPs or content. Errors are logged with route and scene id only, kept 14 days (rotated files).</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="privacy"><div class="wrap text">
+<h2>Privacy and legal: what changes when we hold the data</h2>
+<ul>
+<li><b>Privacy page and terms</b> (<code>online/pages/</code>) are rewritten: Tecsteps stores scene content, comments, images, accounts (email, name) and access lists in Germany (Hetzner, Nürnberg) and the EU (Cloudflare R2, EU jurisdiction). Hetzner and Cloudflare are processors. <b>Conclude Hetzner's data processing agreement (AVV)</b> in the Hetzner console; Cloudflare's DPA already applies.</li>
+<li><b>Retention</b>: trash 30 days, snapshots 1 year, backups 15 days. Deleting an account removes its rows, R2 snapshot prefixes and images at once; it leaves the backups within 15 days.</li>
+<li><b>Before any user data moves</b>: update the records of processing (Art. 30 GDPR) and write a one-page breach plan (who checks what, how users and the authority are told within 72 hours).</li>
+<li><b>Export and delete</b>: "Download all my scenes" (a zip of <code>.excalidraw</code> files) and "Delete my account" in Settings. Both are needed for GDPR, and both are good for trust.</li>
+<li><b>Statistics</b> stay on Cloudflare until phase 6, then move to Postgres under today's rules: IP and user agent never leave Cloudflare. The Worker hashes them with the day's key (fetched from the server, cached for the day) and sends only the register and rank. The key and registers sit in an unlogged table that is never in a backup and is deleted when the day ends. <code>live_sessions</code> becomes room joins, <code>scenes_active</code> counts cloud scenes, new counters: <code>imports</code>, <code>backups</code>, <code>scenes_created</code>. The CLAUDE.md stats commands change from <code>wrangler d1</code> to a <code>psql</code> helper.</li>
+<li><b>Google</b>: <code>drive.install</code> ("Open with", Drive's "New" menu) is dropped. <code>drive.file</code> is only requested for backup or import. Removing scopes needs no new verification.</li>
+</ul>
+</div></section>
+
+<section class="band" id="performance"><div class="wrap text">
+<h2>Performance and limits: what one small server can carry</h2>
+<p>Lesson from today's Cloudflare analytics (10 Nov – 9 Dec 2026): the pen's relay, which keeps sockets open without hibernation, used 137,000 GB-s of Durable Object time from 460 requests, about a third of the paid plan's monthly allowance, with about 10 users. On Cloudflare that is fixable (hibernation, idle disconnects), but every such rule is code to get right. On our own server an open socket costs a few kilobytes of memory and nothing else, so cost stops being a design constraint.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Path</th><th>Load</th><th>Verdict</th></tr></thead>
+<tbody>
+<tr><td>Open sockets</td><td>About 20 KB each with <code>ws</code>; 1,000 open tabs about 20 MB</td><td>Not a concern.</td></tr>
+<tr><td>Cursor fan-out</td><td>30 people at 20 Hz = 600 messages in per second. The room batches: one message per receiver per 50 ms tick, about 600 sends out per second instead of 18,000</td><td>Fine for one thread. At most 50 member sockets per scene; guests get the cached snapshot.</td></tr>
+<tr><td>Postgres writes</td><td>One small transaction per finished action (a stroke, a drag, a paste), not per mouse move; even 100 busy rooms are well under 100 a second</td><td>Easy for Postgres on the server's SSD.</td></tr>
+<tr><td>Scene load</td><td>A 5,000-element scene from Postgres in a few ms; <code>init</code> sent in parts</td><td>Join under 1 s in the EU.</td></tr>
+<tr><td>Memory</td><td>A room holds its elements (1–5 MB for big scenes); images never</td><td>50 open rooms fit easily in 768 MB. Rooms unload 60 s after the last person leaves.</td></tr>
+<tr><td>CPU</td><td>Shared vCPUs; neighbours can take time</td><td>Watch p95 echo latency; above 150 ms for a week is a trigger to move to an own server.</td></tr>
+<tr><td>Distance</td><td>Nürnberg, through Cloudflare's tunnel</td><td>About 30 % of page loads come from Japan, Korea, India and the US: 150–250 ms more for their cursors and edits. Fine for drawing. The app itself loads from Cloudflare's edge everywhere.</td></tr>
+<tr><td>Deploys and restarts</td><td>Each restart drops all sockets for a few seconds</td><td>On SIGTERM the server stops accepting, commits every room, and closes sockets with code 1012. Tabs reconnect after a random 0–3 s with their last seq; "reconnecting" shows only after 3 s.</td></tr>
+<tr><td>Server down</td><td>No sync, sharing or agents</td><td>The app still loads (edge + PWA), local scenes work, and cloud scenes open from the IndexedDB cache and queue edits until the server is back. Restore to a new server from R2: target under 2 hours, scripted and drilled.</td></tr>
+</tbody></table></div>
+
+<h3>Rules that keep it light</h3>
+<ol>
+<li><b>Silence when alone</b>: a tab alone in a scene sends no cursors and batches edits every 500 ms.</li>
+<li><b>Cursors only on change</b>, only while over the canvas and the tab is visible, at most 20 Hz, batched per tick by the room.</li>
+<li><b>No polling</b> anywhere: the scene list and notifications refresh on open, focus and visibility; live pushes travel over the open socket.</li>
+<li><b>Guests are cached</b>: signed-out viewers of public scenes get the latest snapshot from Cloudflare's cache (60 s) instead of a socket.</li>
+<li><b>Every loop has a brake</b>: jittered reconnect backoff (1 s → 60 s), a token bucket per connection (60 messages a second, burst 200), at most one <code>hello</code> per 5 s per tab.</li>
+<li><b>Measured</b>: the server logs per hour: open sockets, rooms, messages, transactions, p95 echo, RAM and disk. <code>/api/health</code> answers 503 when disk is over 80 %, the last backup is older than 2 hours, or the event loop lags; one free external monitor checks it every 5 minutes and mails you.</li>
+</ol>
+</div></section>
+
+<section class="band" id="budget"><div class="wrap text">
+<h2>Budget: under €10 a month at 1,000 weekly users</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Item</th><th>Today</th><th>1,000 weekly users</th></tr></thead>
+<tbody>
+<tr><td>Hetzner</td><td>€0 extra: the server is already paid</td><td>€6.53 for an own CX23 (from launch; 20 TB traffic included)</td></tr>
+<tr><td>Cloudflare Workers</td><td>about €4.60 ($5 Paid plan)</td><td>€0 on the Free plan once the relay is gone (on busy days its sockets exceed the Free plan's daily Durable Object time; SQLite Durable Objects themselves are allowed on Free), if requests stay under 100,000 a day. Static files and WebSocket messages don't count. Otherwise about €4.60.</td></tr>
+<tr><td>R2</td><td>€0 (under 10 GB, 1 M writes, 10 M reads a month)</td><td>about €0–1: images, snapshots and hourly dumps; about €0.014 per GB beyond 10 GB</td></tr>
+<tr><td>Tunnel, Access (≤ 50 users), DNS, WAF</td><td>€0</td><td>€0</td></tr>
+<tr><td><b>Total</b></td><td><b>about €4.60</b></td><td><b>about €7–8</b> on the Free plan; about €12 if the Paid plan is still needed</td></tr>
+</tbody></table></div>
+<p class="exit">Prices as known on 10 Dec 2026 (CX23 from the Hetzner API; Cloudflare from its 2025 list in dollars, converted at about 0.92), re-checked in phase 0. Costs no longer grow with cursors, open tabs or messages, only with stored bytes and, much later, a bigger server. If the Worker's request count gets close to the Free limit, <code>/api/*</code> can go to the tunnel directly (a route without the Worker), tested in phase 0.</p>
+</div></section>
+
+<section class="band" id="phases"><div class="wrap text">
+<h2>Phases: each one shippable behind the flag, each with a way back</h2>
+<p>Built in one go, the phases are the <b>rollout order</b>: what is switched on, in which order, and how far back each step can go. Decided: today's sign-in, agents and stats move only in phase 6, onto Kurviq's own server.</p>
+<div class="phase new"><div class="k">0</div><div><b>Server groundwork</b> · <code>online/server/</code> (Node 22, TypeScript, <code>ws</code>, <code>postgres</code>), the image and the pull deploy, <code>/opt/kurviq</code>, tunnel + Access (and the check that Access applies to the Worker's requests), the Worker's proxy with signed user id, R2 buckets (EU) with lifecycle rules and the bucket lock, hourly <code>age</code> dumps, <b>a first restore in GitHub Actions</b>, <code>/api/health</code> and the monitor, schema and migrations, flag <code>CLOUD_SCENES</code>.<div class="exit">Exit: <code>kurviq.com/api/health</code> answers from Hetzner; a restored dump matches. Back: remove the proxy routes; nothing else changed.</div></div></div>
+<div class="phase new"><div class="k">1</div><div><b>Cloud home, one person</b> · rooms (commit, then broadcast), the op log, the scene API, images in R2 with scene tokens, <code>homes/cloud.ts</code> and the new capability values, the local ↔ cloud toggle, the IndexedDB cache with unsent batches, reconnect with the last seq, snapshots and History, agents on cloud scenes (seq-based change tracking, <code>basedOn</code> conflicts).<div class="exit">Exit: you work a full day on cloud scenes in two tabs, offline included; killing the server mid-edit loses nothing that was applied. Back: flag <code>off</code>; "Keep only in this browser" brings every cloud scene home.</div></div></div>
+<div class="phase new"><div class="k">2</div><div><b>Import from Drive</b> · import jobs, owner-only canonical import, copies for others' files, re-import as a per-element merge, link redirects, the import report; rehearsal on a throwaway server with your folder.<div class="exit">Exit: your real folder imports at 100 % match, then on production (flag <code>owner</code>). Back: Drive is untouched by the import; delete the imported scenes.</div></div></div>
+<div class="phase new"><div class="k">3</div><div><b>Live collaboration</b> · cursors, selections, previews, follow, idle state, the per-property rebase for late batches, protocol versions; the pen is off for cloud scenes.<div class="exit">Exit: the convergence fuzz test and multi-browser e2e pass; p95 echo under 150 ms in the EU. Back: cursors off by setting, editing still works.</div></div></div>
+<div class="phase new"><div class="k">4</div><div><b>Sharing and comments</b> · members and roles, link access, "Shared with me", public snapshots and the viewer, short links re-pointed, comments in the room, unread state, kick on removal.<div class="exit">Exit: the permission matrix is green; you have shared real scenes with two people for a week. Back: link access and members can be switched off per scene.</div></div></div>
+<div class="phase new"><div class="k">5</div><div><b>Drive backup</b> · sealed tokens, backup jobs into <b>Kurviq backup</b>, rename and trash, error states, turning it off.<div class="exit">Exit: a week of your edits mirrored, every Drive file equal to its scene's snapshot. Back: turn it off; Drive files stay.</div></div></div>
+<div class="phase new"><div class="k">6</div><div><b>Own server, then the rest moves</b> · a new CX23 from the runbook (restore from R2 = the move); then agent pairing and the MCP, the account guard (becomes server sessions, local install included), stats (hash at the edge), feedback, contact, short links, retention; D1 data copied once.<div class="exit">Exit: agents, sign-in, stats and contact work from the server; the agent e2e passes. Back: the Worker keeps the old routes behind a switch for 30 days, and D1 stays read-only for those 30 days.</div></div></div>
+<div class="phase"><div class="k">7</div><div><b>Launch</b> · privacy and terms, records of processing, breach plan, Hetzner AVV, export and delete account, quotas, the in-app migration banner, flag <code>on</code>, README, llms.txt and MCP docs, stats docs.<div class="exit">Exit: SonarCloud clean, the QA plan run, existing users importing.</div></div></div>
+<div class="phase"><div class="k">8</div><div><b>Cleanup</b> · after the 8-week transition: remove everything in the cleanup table, including the relay and the <code>FakeGoogle</code> class, the last Durable Objects; then the Workers plan can drop to Free.<div class="exit">Exit: no Drive home code and no Durable Objects left; typecheck and every test green; docs archived.</div></div></div>
+<h3>Later, not in this plan</h3>
+<p>Present together, who-is-where avatars in the scene list, a typing indicator, the notification bell and mails, end dates on access, request access, ownership transfer, adaptive cursor rates, editing without a tab open (headless renderer). Each is small once the room exists.</p>
+</div></section>
+
+<section class="band" id="testing"><div class="wrap text">
+<h2>Testing: prove convergence, permissions, migration and recovery</h2>
+<h3>Unit (vitest)</h3>
+<ul>
+<li><b>Room logic as a pure module</b> (like <code>relayRoom.ts</code> today): reconcile, seq, op log, commit-then-broadcast, batch ids, per-property rebase, size limits, index repair, role checks per message.</li>
+<li><b>Convergence fuzz</b>: 2 to 8 simulated tabs make random edits (create, move, delete, restore, z-order, text, bound arrows, images) with random delays, drops, reconnects, resent batches and <b>server crashes at any point</b>. Afterwards every tab and the database hold identical elements. Seeded, 1,000 seeds in CI.</li>
+<li><b>Homes contract</b>: <code>cloud</code> in <code>contract(...)</code> in <code>homes.test.ts</code>, against a fake room.</li>
+<li><b>Permission matrix</b>: role (owner, write, comment, read, link, guest, expired, removed) × route × message, generated as a table so a missing cell fails.</li>
+<li><b>Moved Worker code</b>: the existing tests of pairing, OAuth, stats (HLL), feedback, contact and retention run against the Node versions.</li>
+<li><b>Import and backup</b> against the fake Google (now a plain Node module): every scene feature round-trips; re-import is a no-op.</li>
+</ul>
+<h3>Integration and end to end</h3>
+<ul>
+<li>Postgres in Docker for tests (<code>docker compose -f online/server/compose.test.yaml</code>), migrations applied from zero on every run.</li>
+<li>e2e (<code>scenes-plugin/test/e2e</code>, puppeteer) against the Node server plus <code>wrangler dev</code> as the edge: <code>cloud-collab</code>, <code>cloud-offline</code>, <code>cloud-share</code>, <code>cloud-toggle</code>, <code>cloud-agent</code>, <code>drive-import</code>, <code>drive-backup</code>, <code>account</code> (export zip, delete account with its R2 prefixes, sign out everywhere), <code>protocol-old-tab</code> (an old bundle gets "Reload" and keeps its edits), plus <code>origin-locked</code>: the tunnel hostname without the token is refused, and a WebSocket from a foreign origin is refused.</li>
+</ul>
+<h3>Load, recovery and manual</h3>
+<ul>
+<li><b>Load script</b> on a throwaway CX23 with the same limits (never on the shared host): 30 sockets on one scene with 10 writers, and 200 rooms with 2 users each, for 10 minutes. Measure p95 echo, CPU, RAM and transactions.</li>
+<li><b>Restore drill</b>: monthly in GitHub Actions: fetch the latest dump, decrypt it, restore into a Postgres service container, compare row counts and a checksum of a sample of scenes with what the server reported. A failed drill mails you.</li>
+<li><b>Migration rehearsal</b> on a throwaway server (see Migration, step 1) with a per-scene match report in <code>specs/</code>.</li>
+<li><b>QA plan</b> in <code>specs/</code>: Safari, Firefox and mobile cursors, slides and presentations in cloud scenes, PDF export, the local install talking to cloud scenes.</li>
+<li>Gates for every push, as CLAUDE.md requires: typecheck (now including <code>online/server</code>), <code>build-worker.mjs</code>, unit tests, the relevant e2e scripts, then SonarCloud clean.</li>
+</ul>
+</div></section>
+
+<section class="band" id="cleanup"><div class="wrap text">
+<h2>Cleanup: what goes, what changes, what stays</h2>
+<p>Most of it in phase 8, after the transition. Confirm each item with a grep and the test list before deleting; paths are from today's tree.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Part</th><th>Files</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td>Retired live sync (drain only)</td><td><code>online/worker/scene.ts</code> (<code>SceneRoom</code>), <code>drain.ts</code>, <code>TOKEN_KEY</code>, <code>PSEUDONYM_KEY</code></td><td><span class="tag rm">remove now</span> with a <code>deleted_classes</code> migration, once the drain is confirmed empty</td></tr>
+<tr><td>Small Durable Objects and D1</td><td><code>auth.ts</code> (sign-in, 800 lines), <code>pairing.ts</code>, <code>account.ts</code>, <code>stats.ts</code>, <code>retention.ts</code>, <code>feedback.ts</code>, <code>contact.ts</code>, <code>pubLinks.ts</code>, <code>oauth.ts</code>, <code>database.ts</code>, the MCP route in <code>index.ts</code>, <code>scenes-mcp/tabRelay.mjs</code>; D1 <code>kurviq-feedback</code></td><td><span class="tag ch">move</span> to <code>online/server/</code> in phase 6; classes deleted by migration; D1 deleted 30 days later</td></tr>
+<tr><td>Drive helpers and shared pages</td><td><code>driveApi.ts</code>, <code>shared.ts</code> (titles from Drive)</td><td><span class="tag ch">shrink</span>: titles come from the server; the Drive client moves to the jobs container</td></tr>
+<tr><td>The Worker</td><td><code>online/worker/index.ts</code> and the rest</td><td><span class="tag ch">shrink</span> to the edge: assets, page routes and titles, page-load counting, proxy, image serving, contact mail, fonts</td></tr>
+<tr><td>Pen and relay</td><td><code>online/worker/relay.ts</code>, <code>relayRoom.ts</code>, ticket route in <code>sceneRoutes.ts</code>; <code>scenes-plugin/src/online/pen.ts</code>, <code>penSync.ts</code>, <code>penUI.tsx</code>, <code>pen.scss</code>, <code>sceneKey.ts</code>; Drive mark <code>kurviqPen</code>; <code>docs/relay/</code></td><td><span class="tag rm">remove</span> (pointer rendering moves to the cloud live session)</td></tr>
+<tr><td>Drive as a home</td><td><code>homes/drive.ts</code>, most of <code>online/drive.ts</code> (2,000 lines), <code>contentHints.ts</code>, <code>indexText.ts</code>, <code>driveNames.ts</code>, <code>version.ts</code>, <code>md5.ts</code></td><td><span class="tag ch">shrink</span> to a server-side Drive client: list, read (import), write and rename (backup)</td></tr>
+<tr><td>Drive sync engine in the controller</td><td>push after 10 s, 60 s polling, three-way merge (<code>merge.ts</code>), merge bases in IndexedDB, conflict UI, Activity entries for Drive</td><td><span class="tag rm">remove</span> after the transition (the last push of unsaved work needs it until then)</td></tr>
+<tr><td>Drive sharing</td><td><code>shareAccess.ts</code>, <code>folderAccess.ts</code>, Drive share window, Picker "Shared with you…", <code>docs/folders/</code></td><td><span class="tag rm">remove</span>; the Picker stays only inside Import</td></tr>
+<tr><td>Comments mailbox</td><td><code>comments/mailbox.ts</code>, <code>mailboxRules.ts</code></td><td><span class="tag rm">remove</span> (the room takes comments directly)</td></tr>
+<tr><td>Drive UI integration</td><td><code>/drive/open</code>, <code>/drive/new</code>, <code>driveNew*.ts</code>, <code>online/worker/driveNew.ts</code>, <code>DRIVE_NEW</code>, <code>online/drive-icons/</code>, scope <code>drive.install</code></td><td><span class="tag rm">remove</span>; deregister in the Google Cloud console</td></tr>
+<tr><td>Spaces</td><td><code>spaces.ts</code> (<code>f:</code>, <code>d:</code> spaces), account-spaces logic in <code>storage.ts</code></td><td><span class="tag ch">simplify</span> to one space per account</td></tr>
+<tr><td>Public Drive reads</td><td><code>/api/public/&lt;fileId&gt;</code>, <code>GOOGLE_API_KEY</code> (server)</td><td><span class="tag rm">remove</span> after 8 weeks (public scenes come from R2 snapshots)</td></tr>
+<tr><td>Agent change tracking via Drive</td><td><code>agentRev</code> pins, keep-forever revisions, <code>get_conflict</code>/<code>resolve_conflict</code> in <code>scenes-mcp</code></td><td><span class="tag rm">remove</span>; MCP docs (<code>REFERENCE.md</code>, server instructions, <code>llms.txt</code>) rewritten</td></tr>
+<tr><td>Fake Google</td><td><code>online/worker/fakeGoogle*.ts</code> (2,500 lines; class <code>FakeGoogle</code> is declared in production too)</td><td><span class="tag ch">shrink</span> to a Node test module: OAuth plus Drive files for import and backup tests; the class goes by <code>deleted_classes</code></td></tr>
+<tr><td>Tests tied to the old model</td><td>unit: <code>relay</code>, <code>pen</code>, <code>shareAccess</code>, <code>sharedFolders</code>, <code>sharePanel</code>, <code>driveNew</code>, <code>driveContentHints</code>, <code>driveSaveHints</code>, <code>driveStaleBase</code>, <code>commenterMailbox</code>, <code>editConflicts</code>, <code>mergeFixes</code>, <code>tabRelay</code>; e2e: <code>pen</code>, <code>pen-reload</code>, <code>share-panel</code>, <code>shared-folder</code>, <code>drive-new</code>, <code>drive-previews</code>, <code>commenter-mailbox</code>, <code>account-spaces</code>, <code>space-canvas</code>, <code>public-viewer</code>; <code>online/test/relay-server.mjs</code></td><td><span class="tag rm">remove</span> or rewrite for the cloud home; coverage must not drop (Sonar)</td></tr>
+<tr><td>Docs</td><td>README "Sync with Google Drive", "Where data lives", "Share a scene", the privacy page; CLAUDE.md "Usage statistics" and "Feedback" commands (to <code>psql</code>); <code>docs/live-sync</code>, <code>docs/relay</code>, <code>docs/folders</code>, superseded specs</td><td><span class="tag ch">rewrite</span>; old docs to <code>docs/archive/</code> with a superseded note; a new <code>docs/server/RUNBOOK.md</code> (deploy, restore, rotate secrets, move server)</td></tr>
+<tr><td>Stays</td><td>browser home, controller queue, slides, rich text, comments UI, fonts, PDF, WebMCP, the local scenes server, <code>scenes-mcp/editConflicts.mjs</code> (the <code>basedOn</code> contract)</td><td><span class="tag">keep</span></td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="risks"><div class="wrap text">
+<h2>Risks</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Risk</th><th>Mitigation</th></tr></thead>
+<tbody>
+<tr><td>We lose someone's data</td><td><code>applied</code> only after commit; hourly encrypted dumps to a locked R2 bucket; R2 snapshots for History; monthly restore drill; optional Drive backup per user; imported Drive files never written again.</td></tr>
+<tr><td>The server is down or gone</td><td>Local-first: the app loads and edits queue offline. Scripted restore onto a new CX23 in under 2 hours (<code>docs/server/RUNBOOK.md</code>).</td></tr>
+<tr><td>Neighbours on <code>allagentsgo</code></td><td>Hard limits on our side, but theirs have none, and a reboot, full disk or compromise there hits Kurviq. Only your own dogfooding (flag <code>owner</code>) runs there; today's sign-in and agents stay on Cloudflare until Kurviq has its own server in phase 6. Move earlier if p95 echo stays above 150 ms for a week, or disk or RAM alerts repeat.</td></tr>
+<tr><td>Running a server ourselves</td><td>Unattended security updates, a weekly image rebuild, one health check, the runbook. Expect about an hour a month.</td></tr>
+<tr><td>The privacy promise changes</td><td>Say it plainly in the launch banner and the privacy page. Local-only scenes remain for people who want nothing on a server.</td></tr>
+<tr><td>Offline edits lose to newer edits</td><td>Same as Excalidraw; logged with element names; History keeps the previous state.</td></tr>
+<tr><td>Hot scene (a workshop with 30 people)</td><td>Per-tick batching, adaptive cursor rate, 50 sockets per scene; covered by the load test.</td></tr>
+<tr><td>Abuse of public hosting</td><td>Quotas, rate limits, a Report link, takedown by trashing the scene.</td></tr>
+<tr><td>A data breach</td><td>Breach plan and records of processing before launch; backups unreadable without the offline key; no IPs or content in logs.</td></tr>
+<tr><td>Long dual-running period</td><td>A fixed 8-week transition with a dated removal commit.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="open"><div class="wrap text">
+<h2>Open questions for you</h2>
+<div class="q"><b>1. People without a Google account?</b>Proposal: Google only at launch. Email one-time codes later; they need a mail sender (see 2).</div>
+<div class="q"><b>2. Invitation and notification emails?</b>Now easy from Node with an EU mail provider (for example Brevo, Mailjet or Postmark). Proposal: start with "copy link" plus pending invites, add emails later.</div>
+<div class="q"><b>3. Backup scope?</b>Proposal: only scenes you own. Alternative: also scenes shared with you (more copies of other people's data in more Drives).</div>
+<div class="q"><b>4. Edit by link without signing in?</b>Proposal: no. Viewing by link needs no account; commenting and editing do.</div>
+<div class="q"><b>5. Existing users: import pre-selected or fully opt-in?</b>Proposal: pre-selected, but only after they accept the new privacy terms in the banner.</div>
+<div class="q"><b>6. Folders or teams?</b>Not in this plan. The data model leaves room for a <code>folders</code> table later.</div>
+</div></section>
+
+<footer class="band"><div class="wrap text"><p class="exit">Based on the repo at <code>af58755</code> (<code>docs/homes/CONCEPT.md</code>, <code>docs/relay/CONCEPT.md</code>, <code>docs/live-sync/CASE-STUDY.md</code>, <code>specs/2026-11-13-own-database.md</code>, <code>online/wrangler.jsonc</code>, <code>online/worker/</code>), Cloudflare analytics of 10 Nov – 9 Dec 2026, and a read-only look at the Hetzner server on 10 Dec 2026.</p></div></footer>
+</body>
+</html>

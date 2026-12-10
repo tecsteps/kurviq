@@ -1,0 +1,7 @@
+[Unit]
+Description=Kurviq pull deploy
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/kurviq/kurviq-deploy.sh

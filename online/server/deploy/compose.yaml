@@ -1,0 +1,101 @@
+# Kurviq on Hetzner (docs/server/RUNBOOK.md). Lives in /opt/kurviq; secrets
+# in /opt/kurviq/.env (mode 600, placed by hand). Nothing listens on a public
+# port: Cloudflare's tunnel brings the requests to `app`.
+name: kurviq
+x-image: &image kurviq-server:${KURVIQ_RELEASE:-current}
+x-env: &env
+  DATABASE_URL: postgres://kurviq_app:${KURVIQ_APP_DB_PASSWORD}@db:5432/kurviq
+  EDGE_SECRET: ${EDGE_SECRET}
+  BLOB_ORIGIN: ${BLOB_ORIGIN:-https://kurviq.com}
+  KURVIQ_BUILD: ${KURVIQ_BUILD:-unknown}
+  KURVIQ_BACKUPS: ${KURVIQ_BACKUPS:-on}
+  KURVIQ_DISK_PATH: /data
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kurviq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: kurviq
+    volumes:
+      - /opt/kurviq/pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    command: ["postgres", "-c", "shared_buffers=160MB", "-c", "effective_cache_size=480MB", "-c", "max_connections=40", "-c", "wal_compression=on"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kurviq"]
+      interval: 5s
+      retries: 20
+    mem_limit: 640m
+    cpus: 1.0
+
+  migrate:
+    image: *image
+    environment:
+      DATABASE_URL: postgres://kurviq:${POSTGRES_PASSWORD}@db:5432/kurviq
+      EDGE_SECRET: ${EDGE_SECRET}
+      KURVIQ_APP_DB_PASSWORD: ${KURVIQ_APP_DB_PASSWORD}
+    command: ["node", "server.mjs", "--migrate"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  app:
+    image: *image
+    restart: unless-stopped
+    environment:
+      <<: *env
+      KURVIQ_ROLE: app
+    volumes:
+      - /opt/kurviq/pgdata:/data:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 10s
+    mem_limit: 640m
+    cpus: 1.0
+
+  jobs:
+    image: *image
+    restart: unless-stopped
+    environment:
+      <<: *env
+      KURVIQ_ROLE: jobs
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    mem_limit: 384m
+    cpus: 0.5
+
+  # hourly pg_dump | age to R2 through the Worker (src/backup.ts); as the owner, so the dump has everything
+  backup:
+    image: *image
+    restart: unless-stopped
+    command: ["node", "server.mjs", "--backup"]
+    environment:
+      DATABASE_URL: postgres://kurviq:${POSTGRES_PASSWORD}@db:5432/kurviq
+      PGHOST: db
+      PGUSER: kurviq
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: kurviq
+      EDGE_SECRET: ${EDGE_SECRET}
+      BLOB_ORIGIN: ${BLOB_ORIGIN:-https://kurviq.com}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT}
+    depends_on:
+      db: { condition: service_healthy }
+    mem_limit: 256m
+    cpus: 0.5
+
+  tunnel:
+    image: cloudflare/cloudflared:2025.9.1
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      - app
+    mem_limit: 256m

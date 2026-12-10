@@ -1,0 +1,14 @@
+# Postgres for the server's tests and local development:
+#   docker compose -f online/server/compose.test.yaml up -d
+#   DATABASE_URL=postgres://kurviq:kurviq@localhost:55432/kurviq
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: kurviq
+      POSTGRES_PASSWORD: kurviq
+      POSTGRES_DB: kurviq
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data

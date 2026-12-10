@@ -1,0 +1,63 @@
+// /api/health: 200 when the server can do its job, 503 otherwise, for the
+// external monitor. Checks the database, the disk the database lives on, the
+// age of the last backup and how late the event loop runs.
+
+import { statfsSync } from "node:fs";
+
+import type { Sql } from "./db";
+import type { Rooms } from "./room/rooms";
+
+/** the event loop's lag, measured every second */
+let lagMs = 0;
+let expected = Date.now() + 1_000;
+setInterval(() => {
+  lagMs = Math.max(0, Date.now() - expected);
+  expected = Date.now() + 1_000;
+}, 1_000).unref();
+
+export const DISK_LIMIT = 0.8;
+export const BACKUP_MAX_AGE_MS = 2 * 3_600_000;
+export const LAG_LIMIT_MS = 500;
+
+/** how full the disk at `dir` is (0–1), null if unknown */
+export const diskUse = (dir: string) => {
+  try {
+    const stats = statfsSync(dir);
+    return 1 - stats.bavail / stats.blocks;
+  } catch {
+    return null;
+  }
+};
+
+export const health = async ({ sql, rooms, startedAt, build }: { sql: Sql; rooms: Rooms; startedAt: number; build: string }) => {
+  const problems: string[] = [];
+  let lastBackup: string | null = null;
+  try {
+    await sql`select 1`;
+    const [row] = await sql<{ at: Date | null }[]>`select max(at) as at from backups_done`.catch(() => [{ at: null }]);
+    lastBackup = row?.at ? row.at.toISOString() : null;
+    // a fresh install has none yet: only late once the server has run 2 hours
+    const since = row?.at ? row.at.getTime() : startedAt;
+    if (process.env.KURVIQ_BACKUPS === "on" && Date.now() - since > BACKUP_MAX_AGE_MS) {
+      problems.push("the last backup is older than 2 hours");
+    }
+  } catch {
+    problems.push("the database does not answer");
+  }
+  const disk = diskUse(process.env.KURVIQ_DISK_PATH ?? "/");
+  if (disk !== null && disk > DISK_LIMIT) {
+    problems.push(`the disk is ${Math.round(disk * 100)} % full`);
+  }
+  if (lagMs > LAG_LIMIT_MS) {
+    problems.push(`the event loop is ${lagMs} ms late`);
+  }
+  return {
+    ok: problems.length === 0,
+    problems,
+    build,
+    uptimeS: Math.round((Date.now() - startedAt) / 1000),
+    disk: disk === null ? null : Math.round(disk * 100) / 100,
+    lastBackup,
+    ...rooms.stats(),
+  };
+};

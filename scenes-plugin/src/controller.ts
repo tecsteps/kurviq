@@ -38,11 +38,12 @@ import { sharedFileId } from "./online/drive";
 import { isSceneName } from "../../scenes-mcp/sceneName.mjs";
 import { randomNonce } from "./editDiff";
 import { browserHomeOf } from "./homes/browser";
+import { cloudHome } from "./homes/cloud";
 import { driveHome } from "./homes/drive";
 import { changedFields, live, mergeElements, mergeSceneSettings, MERGE_VERSION, newestWins } from "./merge";
 import type { ClashChoice } from "./merge";
 import { OpQueue } from "./opQueue";
-import { canvasBelongsTo, freeName, otherDraftSpace, UNTITLED } from "./spaces";
+import { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, UNTITLED } from "./spaces";
 import {
   CANVAS_OWNER_KEY,
   META_KEY,
@@ -306,7 +307,8 @@ class ScenesController implements LiveHost {
   private timers: number[] = [];
 
   /** the home every synced scene lives in today (Drive); a database home joins here */
-  private readonly drive: SceneHome = driveHome;
+  /** the remote home of this tab's space: Kurviq cloud ("c:" spaces) or Google Drive */
+  private readonly drive: SceneHome = isCloudSpace(currentSpace) ? cloudHome : driveHome;
   /** the scenes kept only in this browser, as a home (for "Move to…"; the controller keeps them itself) */
   readonly browserHome: SceneHome = browserHomeOf({
     names: () => Object.keys(this.meta.scenes).filter((name) => name !== UNTITLED && this.isLocalOnly(name)),

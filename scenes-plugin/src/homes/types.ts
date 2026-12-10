@@ -4,7 +4,7 @@
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
-export type HomeKind = "browser" | "drive";
+export type HomeKind = "browser" | "drive" | "cloud";
 
 // Versions: every `version` / `base` / `remoteVersion` string below names one
 // state of a scene in its home, opaque to the controller: compared for
