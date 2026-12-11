@@ -163,6 +163,7 @@ const mergeIntoScene = async (ctx: Ctx, me: UserRow, body: ImportBody, record: I
     result = await room.submit(
       { id: importBatchId(body.driveFileId, body.md5, record.pushed_seq ?? 0), elements: changes, doc: mergeDocOf(parsed.doc, known) },
       { by: me.id, role: "owner", email: me.email, kind: "import" },
+      body.json.length,
     );
   } catch (error) {
     throw submitError(error);

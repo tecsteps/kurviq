@@ -22,6 +22,7 @@ import { restAgentOf } from "./live";
 import { fileKey } from "./r2";
 import { accountLimits } from "./rateLimit";
 import { BatchRefused } from "./room/core";
+import { RoomBusy } from "./room/queueLimits";
 import { StaleBase } from "./room/room";
 import { countStat } from "./stats";
 import { dataUrlOf, FILE_ID_RE, imageOfDataUrl, parseSceneJson, sceneJsonOf, sha256Hex, sniffMatches, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./scenesJson";
@@ -181,8 +182,11 @@ export const storeSceneImages = async (ctx: Ctx, scene: SceneRow, user: UserRow,
   }
 };
 
-/** a room's refusal (422) or a stale base (409) as the HTTP error it is */
+/** a room's refusal (422), a stale base (409) or a full queue (503, try again) as the HTTP error it is */
 export const submitError = (error: unknown) => {
+  if (error instanceof RoomBusy) {
+    return new HttpError(503, "Kurviq is busy right now: try again in a moment", { busy: true });
+  }
   if (error instanceof BatchRefused) {
     return new HttpError(422, error.reason);
   }
@@ -200,7 +204,7 @@ export const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { t
   try {
     // an agent's save: the room's tabs show the agent (cursor, highlight), as for its live edits
     const agent = kind === "agent" ? restAgentOf(user) : {};
-    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind, ...agent });
+    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind, ...agent }, text.length);
   } catch (error) {
     throw submitError(error);
   }

@@ -51,7 +51,9 @@ describe("the grant (Worker → server)", () => {
     expect(await openGrant("another-secret", { sub: "sub-1", value, now: 1_000_000 })).toBeNull();
     const [ts, iv, data] = value.split(".");
     expect(await openGrant(SECRET, { sub: "sub-1", value: `${Number(ts) + 1}.${iv}.${data}`, now: 1_000_000 })).toBeNull();
-    expect(await openGrant(SECRET, { sub: "sub-1", value: `${ts}.${iv}.${data.slice(0, -2)}AA`, now: 1_000_000 })).toBeNull();
+    // one character of the sealed data changed (always to a different one, so the test never "changes" nothing)
+    const changed = data.slice(0, -2) + (data.at(-2) === "A" ? "B" : "A") + data.at(-1);
+    expect(await openGrant(SECRET, { sub: "sub-1", value: `${ts}.${iv}.${changed}`, now: 1_000_000 })).toBeNull();
     expect(await openGrant(SECRET, { sub: "sub-1", value: undefined })).toBeNull();
     expect(await openGrant(SECRET, { sub: "sub-1", value: "x.y" })).toBeNull();
   });

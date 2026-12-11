@@ -4,6 +4,7 @@
 
 import { accessOf } from "../access";
 import { loadState, commitBatch, sceneById, seqOfBatch, opsSince } from "../store";
+import { writeBudget } from "./queueLimits";
 import { Room } from "./room";
 
 import type { Sql } from "../db";
@@ -84,7 +85,8 @@ export class Rooms {
     for (const room of this.rooms.values()) {
       sockets += room.conns.size;
     }
-    return { rooms: this.rooms.size, sockets };
+    // writes waiting in the queues now, and those refused as busy since the start (./queueLimits.ts)
+    return { rooms: this.rooms.size, sockets, waiting: writeBudget.batches, busyRefusals: writeBudget.refused };
   }
 
   /** shutdown: every socket closed with 1012 (service restart): tabs come back after a moment */

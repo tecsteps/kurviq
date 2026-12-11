@@ -12,9 +12,11 @@ import { authorKey, commenterRefusal, commentsOf } from "../../../../scenes-mcp/
 
 import { allowed, atLeast } from "../access";
 import { applyBatch, batchOfScene, BatchRefused, orderedElements } from "./core";
+import { writeBudget } from "./queueLimits";
 
 import type { Role } from "../store";
 import type { Accepted, Batch, Doc, El, SceneState } from "./core";
+import type { Waiting, WriteBudget } from "./queueLimits";
 
 export const PROTOCOL = 1;
 /** the oldest protocol a tab may still speak (an old PWA bundle older than this is asked to reload) */
@@ -119,6 +121,8 @@ export class Room {
   /** a commit whose answer was lost (stored or not): the seq before it and the batch */
   private unsure: { seq: number; batchId: string } | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** the writes in the queue (waiting or being committed), bounded by the budget (./queueLimits.ts) */
+  private readonly waiting: Waiting = { batches: 0, bytes: 0 };
   /**
    * Batch ids a joining tab named as unanswered that the room didn't have:
    * the tab sends their changes again under new ids, so a late copy (an old
@@ -142,6 +146,7 @@ export class Room {
     readonly sceneId: string,
     private readonly store: RoomStore,
     private readonly now: () => number = Date.now,
+    private readonly budget: WriteBudget = writeBudget,
   ) {}
 
   /** the state (loaded once) */
@@ -185,12 +190,34 @@ export class Room {
   }
 
   /**
+   * A write into the queue, unless too much waits already (this room's queue,
+   * or all rooms' together): then it is refused with a RoomBusy before
+   * anything is read or stored, and its sender tries again later. `bytes`:
+   * the size of the message it came in.
+   */
+  private write<T>(bytes: number, fn: () => Promise<T>): Promise<T> {
+    const busy = this.budget.refusal(this.waiting, bytes);
+    if (busy) {
+      return Promise.reject(busy);
+    }
+    this.waiting.batches += 1;
+    this.waiting.bytes += bytes;
+    this.budget.add(1, bytes);
+    return this.serial(fn).finally(() => {
+      this.waiting.batches -= 1;
+      this.waiting.bytes -= bytes;
+      this.budget.add(-1, bytes);
+    });
+  }
+
+  /**
    * One batch into the scene: reconciled on a copy of the state, checked
    * against the role, committed, then swapped in and broadcast. A batch id
-   * seen before answers with its seq.
+   * seen before answers with its seq. Refused with a RoomBusy (nothing
+   * stored, send it again later) when too much waits (`write`).
    */
-  submit(batch: Batch, who: Submitter): Promise<SubmitResult> {
-    return this.serial(async () => {
+  submit(batch: Batch, who: Submitter, bytes = 0): Promise<SubmitResult> {
+    return this.write(bytes, async () => {
       const known = await this.known(batch?.id);
       if (known) {
         return known;
@@ -208,8 +235,8 @@ export class Room {
    * change can land in between. `base`: the seq the content is based on
    * (undefined: overwrite); another one throws a StaleBase with the current.
    */
-  submitWhole(scene: Parameters<typeof batchOfScene>[1], batchId: string, base: string | undefined, who: Submitter): Promise<SubmitResult> {
-    return this.serial(async () => {
+  submitWhole(scene: Parameters<typeof batchOfScene>[1], batchId: string, base: string | undefined, who: Submitter, bytes = 0): Promise<SubmitResult> {
+    return this.write(bytes, async () => {
       const known = await this.known(batchId);
       if (known) {
         return known;

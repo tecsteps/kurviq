@@ -16,6 +16,7 @@
 // Usage (the server alone, e.g. a scratch stack):
 //   EDGE_SECRET=… SERVER=http://localhost:18080 SCENARIO=a MODE=real SECONDS=60 node online/server/test/load.mjs
 // Prints one JSON line with the numbers at the end.
+import { randomBytes, randomInt } from "node:crypto";
 import WebSocket from "ws";
 
 const SERVER = process.env.SERVER ?? "http://localhost:18080";
@@ -33,7 +34,7 @@ if (!SECRET) {
 const enc = new TextEncoder();
 const key = await crypto.subtle.importKey("raw", enc.encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
-const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const run = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
 const userOf = (n) => ({ sub: `load-${run}-${n}`, email: `load-${run}-${n}@example.com`, name: `Load ${n}`, avatar: null });
 
 const headers = async (method, path, user) => {
@@ -55,7 +56,7 @@ const api = async (method, path, user, body) => {
 const rect = (id, x, y, version) => ({ id, type: "rectangle", x, y, width: 40, height: 30, version, versionNonce: version, index: `a${id}`, strokeColor: "#000", isDeleted: false });
 const sceneJson = (ids) => JSON.stringify({ type: "excalidraw", version: 2, elements: ids.map((id, i) => rect(id, i * 50, 0, 1)), appState: { viewBackgroundColor: "#fff" }, files: {} });
 
-const stats = { echo: [], cursor: [], sent: 0, pointers: 0, applied: 0, refused: 0, closes: {}, errors: 0, joinFailures: 0 };
+const stats = { echo: [], cursor: [], sent: 0, pointers: 0, applied: 0, refused: 0, busy: 0, closes: {}, errors: 0, joinFailures: 0 };
 const sentAt = new Map(); // batch id → ms
 let measuring = false;
 let userNo = 0;
@@ -93,6 +94,7 @@ const openSocket = async (room, i) => {
       }
     } else if (m.t === "refused") {
       stats.refused++;
+      stats.busy += m.busy ? 1 : 0; // the room's queue was full (room/queueLimits.ts): not stored, a tab would send it again
     }
   });
   ws.on("close", (code) => {
@@ -152,7 +154,8 @@ const openSocket = async (room, i) => {
   return me;
 };
 
-const rnd = (a, b) => a + Math.random() * (b - a);
+/** a number between a and b (in thousandths; crypto, so no analyser has to wonder) */
+const rnd = (a, b) => a + (randomInt(0, 1001) / 1000) * (b - a);
 let stopping = false;
 
 /** drive one socket until stop (see the modes above) */
@@ -252,6 +255,7 @@ const result = {
   cursorDeliveries: stats.cursor.length,
   cursorMs: { p50: pct(stats.cursor, 50), p95: pct(stats.cursor, 95), p99: pct(stats.cursor, 99) },
   refused: stats.refused,
+  busy: stats.busy,
   closes: stats.closes,
   errors: stats.errors,
   joinFailures: stats.joinFailures,

@@ -6,7 +6,8 @@
 // preview of it to the others), each tab's ordered send queue held up by
 // uploads, messages interleaved at random across tabs, connections dropped
 // (with what was on its way), reconnects with the last seq, store failures
-// (refused, retry), reloads (a new LiveDoc from the last confirmed version,
+// (refused, retry), a full queue (the room refuses a batch as busy before
+// reading or storing anything, retry: room/queueLimits.ts), reloads (a new LiveDoc from the last confirmed version,
 // whose loading may fail), and server restarts (a new room on the same
 // store). Tabs share browsers: each keeps its unanswered batches under its
 // own id in its browser's store (cloudLive persist), a reload takes its own
@@ -31,12 +32,24 @@ import { generateKeyBetween } from "fractional-indexing";
 import { describe, expect, it } from "vitest";
 
 import { applyBatch } from "../../online/server/src/room/core";
+import { RoomBusy, WriteBudget } from "../../online/server/src/room/queueLimits";
 import { Room } from "../../online/server/src/room/room";
 import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "../src/online/liveDoc";
 
 import type { Conn, RoomStore } from "../../online/server/src/room/room";
 import type { El, SceneState } from "../../online/server/src/room/core";
+import type { Waiting } from "../../online/server/src/room/queueLimits";
 import type { LiveBatch, LiveEl, SavedPending } from "../src/online/liveDoc";
+
+/** the room's queue at its limit when `full()` says so (the batch is refused as busy, as live.ts sends it on: retry) */
+class FullAtTimes extends WriteBudget {
+  constructor(private readonly full: () => boolean) {
+    super();
+  }
+  override refusal(room: Waiting, bytes: number) {
+    return this.full() ? new RoomBusy("room") : super.refusal(room, bytes);
+  }
+}
 
 const SEEDS = Number(process.env.LIVE_FUZZ_SEEDS ?? 200);
 /** the run's time limit: a seed never ends (a loop) fails it instead of spinning on */
@@ -186,7 +199,9 @@ const simulate = async (seed: number) => {
     },
   );
   let clock = 1_000;
-  let room = new Room("scene", store, () => ++clock);
+  let queueFull = false;
+  const budget = new FullAtTimes(() => queueFull);
+  let room = new Room("scene", store, () => ++clock, budget);
   let ids = 0;
   let nonces = 1;
   const nonce = () => nonces++;
@@ -506,7 +521,7 @@ const simulate = async (seed: number) => {
     for (const tab of tabs) {
       drop(tab);
     }
-    room = new Room("scene", store, () => ++clock);
+    room = new Room("scene", store, () => ++clock, budget);
   };
 
   /** the first batch of the queue onto the socket (false: its images are still uploading) */
@@ -584,6 +599,7 @@ const simulate = async (seed: number) => {
   const submit = async (conn: Conn, message: any) => {
     const fail = random();
     storeDown = fail < 0.05 ? "before" : fail < 0.08 ? "after" : null; // NOSONAR S3358: test odds
+    queueFull = fail >= 0.08 && fail < 0.12;
     try {
       await room.submit(message.batch, { by: null, role: "write", email: null, origin: conn.id });
       conn.send({ t: "ack", batch: message.batch.id });
@@ -594,6 +610,7 @@ const simulate = async (seed: number) => {
       conn.send({ t: "refused", batch: message.batch.id, reason: String(error), retry: !final });
     } finally {
       storeDown = null;
+      queueFull = false;
     }
   };
 

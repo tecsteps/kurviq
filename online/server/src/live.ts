@@ -4,11 +4,16 @@
 //
 // tab → room   hello {v, seq?, pending?}   update {batch, agent?}   preview {elements}
 //              pointer {…}   selection {ids}   state {s}   viewport {…}   ping
-// room → tab   init {…, landed}   applied   refused {batch, reason}   presence {updates}
+// room → tab   init {…, landed}   applied   refused {batch, reason, retry, busy?}   presence {updates}
 //              join {person}   leave {id}   access {role}   pong   reload
 //
 // `pending`: the tab's batches it has no answer to (a lost connection, a
 // reload); `landed`: those the room has (the rest never arrived).
+//
+// `refused` with `retry: true`: nothing was stored (or it is not known), the
+// tab sends it again on a new connection after a backoff, as after a lost
+// one. `busy: true` among those: the room's queue was full
+// (./room/queueLimits.ts), the server is overloaded.
 //
 // `agent: true` on an update: an agent made this change through the sending
 // tab (edit_scene). It is stored as an agent's (kind "agent"), and its
@@ -22,6 +27,7 @@ import { allowed, refusalOf } from "./access";
 import { logSafe } from "./http";
 import { colorOf, OLDEST_PROTOCOL } from "./room/room";
 import { BatchRefused } from "./room/core";
+import { RoomBusy } from "./room/queueLimits";
 import { sceneJoined } from "./stats";
 
 import type { WebSocket } from "ws";
@@ -152,7 +158,8 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     await joining.join(conn, sinceOf(message.seq), pendingOf(message.pending)).then(() => sceneJoined(joining.sceneId), () => ws.close(1011, "Could not open the scene"));
   };
 
-  const update = async (room: Room, message: any) => {
+  /** an update; `bytes`: the size of its message (the room's queue is bounded in bytes too) */
+  const update = async (room: Room, message: any, bytes: number) => {
     const batch = message.batch;
     const action = updateAction(batch);
     if (!allowed({ role: conn.person.role, signedIn: !!user }, action)) {
@@ -168,10 +175,15 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
         kind: agent ? "agent" : "user",
         origin: connId,
         ...(agent ? { agent: agentOf(conn.person) } : {}),
-      });
+      }, bytes);
       // the sender learns of its batch through "applied" (or, sent twice, here)
       conn.send({ t: "ack", batch: batch?.id });
     } catch (error) {
+      if (error instanceof RoomBusy) {
+        // too much waits (./room/queueLimits.ts): nothing stored; the tab reconnects and sends it again after a backoff
+        conn.send({ t: "refused", batch: batch?.id ?? null, reason: error.message, retry: true, busy: true });
+        return;
+      }
       const refused = error instanceof BatchRefused;
       conn.send({ t: "refused", batch: batch?.id ?? null, reason: refused ? error.reason : "The server could not store this change", retry: !refused });
       if (!refused) {
@@ -192,7 +204,8 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
       ws.close(4429, "Too many messages");
       return;
     }
-    const message = parseMessage(data.toString());
+    const text = data.toString();
+    const message = parseMessage(text);
     if (message?.t === "hello") {
       hello(message).catch(failed);
       return;
@@ -204,7 +217,7 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     if (message?.t === "ping") {
       conn.send({ t: "pong" });
     } else if (message?.t === "update") {
-      update(room, message).catch(failed);
+      update(room, message, text.length).catch(failed);
     } else {
       const presence = presenceOf(message);
       if (presence) {
