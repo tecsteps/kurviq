@@ -10,13 +10,14 @@
 //
 // KURVIQ_D1_LOCAL=1 reads wrangler dev's local D1 instead (a rehearsal).
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readEnvFiles } from "../scripts/env.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..");
 const PAGE = 500;
 
 /** the tables and the column they are read in order of (stable pages) */
@@ -65,10 +66,47 @@ export const readTable = (table, order, ask = query) => {
   }
 };
 
+/** a path is `root` or inside it */
+const within = (root, file) => {
+  const relative = path.relative(root, file);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+};
+
+/**
+ * The file the export is written to: a .json file outside the repo (it holds
+ * names and email addresses), in a folder that exists; its absolute path
+ * (links resolved), else an Error saying why not.
+ */
+export const exportTarget = (argument, repo = REPO) => {
+  if (typeof argument !== "string" || !argument.trim()) {
+    return new Error("usage: node d1-export.mjs <file.json> (outside the repo)");
+  }
+  const resolved = path.resolve(argument);
+  const name = path.basename(resolved);
+  if (path.extname(name).toLowerCase() !== ".json" || name.length <= ".json".length) {
+    return new Error(`not a .json file name: ${name}`);
+  }
+  let folder;
+  try {
+    folder = realpathSync(path.dirname(resolved));
+  } catch {
+    return new Error(`no such folder: ${path.dirname(resolved)}`);
+  }
+  const realRepo = realpathSync(repo);
+  const file = path.join(folder, name);
+  if (within(path.resolve(repo), resolved) || within(realRepo, file)) {
+    return new Error(`refused: ${file} is inside the repo (${realRepo}); write the export outside it`);
+  }
+  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return new Error(`refused: ${file} is a link`);
+  }
+  return file;
+};
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const target = process.argv[2];
-  if (!target) {
-    console.error("usage: node d1-export.mjs <file.json> (outside the repo)");
+  const target = exportTarget(process.argv[2]);
+  if (target instanceof Error) {
+    console.error(`[d1-export] ${target.message}`);
     process.exit(2);
   }
   const data = {};

@@ -31,7 +31,8 @@ app's interface itself.
 
 1. **Always `read_scene` before you edit.** It reports what the user
    changed since an agent last edited the scene (`userChanges`), found in the
-   scene's Drive history, so it works across conversations and agents.
+   scene's history (Google Drive's or Kurviq cloud's), so it works across
+   conversations and agents.
 2. **Call `read_me` once before you write elements** (edits, new drawings):
    it is the element reference (see "Writing elements" below).
 3. **Edit with `edit_scene`**, not by re-creating the scene. It changes only
@@ -131,6 +132,23 @@ local only. `app_status` / `list_scenes` mark them.
 - `set_local_only(name, localOnly)`: make a scene local only, or sync it
   with Drive again. Only when the user asks.
 
+## Kurviq cloud scenes
+
+Some accounts keep their scenes in **Kurviq cloud** (Kurviq's own server)
+instead of Google Drive: `app_status` → `home`. The tools work the same:
+
+- `revision` is the scene's version number; `since`, `basedOn`,
+  `userChanges`, WARNING and `conflicts` work as above (the server records
+  agent edits).
+- Several people may draw in the scene live while you edit: always pass
+  `basedOn` and handle `conflicts` (rule 5).
+- You act with the user's role: "Can view" refuses edits, "Can comment"
+  allows only `comments`.
+- `delete_scene` moves it to the trash (the owner restores). Sharing is in
+  the app (Share…); `short_link` is for Drive scenes only.
+- Files in the Drive folder "Kurviq backup" are Kurviq's copies: never edit
+  them.
+
 ## Links to share
 
 `short_link(name)` gives a scene's links: the long one
@@ -143,7 +161,7 @@ first served; a taken name is refused, try another). The scene's old short
 name is freed; `shortName: null` removes it. `generalAccess: "reader"` makes
 the links open for everyone (view and present, no account). Only claim a
 name or change access when the user asks. The scene must be synced with
-Google Drive.
+Google Drive (not for Kurviq cloud scenes, see above).
 
 ## Merge conflicts
 
@@ -170,12 +188,12 @@ differences and ask. Never silently throw away the user's work.
 
 ## Where things are stored
 
-Nothing is stored by the servers: scenes live in the user's browser
-(localStorage / IndexedDB) and in their Google Drive (one
-`<name>.excalidraw` file per scene, in a folder "Kurviq"). After your edit
-the user's tab marks that Drive revision as the agent's version (`agentRev`
-in the file's appProperties); that is how `userChanges` finds your last
-version. Your `create_view` drafts live in the user's Kurviq tab (browser
+Scenes live in the user's browser (localStorage / IndexedDB) and, synced,
+either in their Google Drive (one `<name>.excalidraw` file per scene, in a
+folder "Kurviq") or in Kurviq cloud (Kurviq's server). With Google Drive,
+the user's tab marks the Drive revision of your edit as the agent's version
+(`agentRev` in the file's appProperties); in Kurviq cloud the server records
+your edit as an agent's. That is how `userChanges` finds your last version. Your `create_view` drafts live in the user's Kurviq tab (browser
 storage).
 
 ## Live mode (only if your tools are `read_open_scene` / `edit_open_scene`)

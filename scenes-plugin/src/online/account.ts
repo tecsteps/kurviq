@@ -155,7 +155,8 @@ export const bannerText = (count: number | null) => {
   if (count === null || count === 0) {
     return lead;
   }
-  return `${lead} Import your ${count === 1 ? "scene" : `${count} scenes`} from Google Drive.`;
+  const scenes = count === 1 ? "scene" : `${count} scenes`;
+  return `${lead} Import your ${scenes} from Google Drive.`;
 };
 
 /** what the move does next, kept across the reload into the cloud space (per account, 30 minutes) */

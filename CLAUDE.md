@@ -134,15 +134,31 @@ An hour or day without any activity has no rows (read it as 0).
 
 ### Reading the numbers
 
-Run from the repo root. The server is reached over SSH: `KURVIQ_HOST`
-(default `kurviq-1`, an SSH host alias) names it, nowhere else. The SQL goes
-over stdin, so it needs no extra quoting. All times are UTC. `hr(n)` below
-stands for the hour string `n` hours ago:
-`replace(to_char(now() at time zone 'utc' - interval 'n hours','YYYY-MM-DD HH24'),' ','T')`.
+**Which store answers** depends on `SERVER_STATE` in `online/wrangler.jsonc`
+(production on 2026-12-11: `"off"`, so D1). The block below picks it: with
+`"off"` it asks D1 through wrangler (read with `--remote`; the output is
+JSON when not run in a terminal), with `"on"` Postgres on Kurviq's server
+over SSH. The server's host is named only by `KURVIQ_HOST`, default
+`kurviq-1`: an SSH host alias that exists once Kurviq has its own server
+(RUNBOOK "Move to a new server"); until then it runs on `allagentsgo`
+(`KURVIQ_HOST=root@188.34.203.29`). The SQL is the same for both, only the
+date bounds differ (`$D30`, `$H48`). All times are UTC. Data from before the
+switch is in Postgres too once D1 was copied (`--import-d1`, RUNBOOK
+"The switch"); D1 stays readable for 30 days after it.
 
 ```bash
-q() { printf '%s\n' "$1" | ssh "${KURVIQ_HOST:-kurviq-1}" 'cd /opt/kurviq && docker compose --env-file .env exec -T db psql -U kurviq -d kurviq -v ON_ERROR_STOP=1'; }
-D30="to_char(now() at time zone 'utc' - interval '30 days','YYYY-MM-DD')"   # hours >= this day: the last 30 days
+if grep -q '"SERVER_STATE": "on"' online/wrangler.jsonc; then
+  # Postgres on the server; the SQL goes over stdin, so it needs no extra quoting
+  q() { printf '%s\n' "$1" | ssh "${KURVIQ_HOST:-kurviq-1}" 'cd /opt/kurviq && docker compose --env-file .env exec -T db psql -U kurviq -d kurviq -v ON_ERROR_STOP=1'; }
+  D30="to_char(now() at time zone 'utc' - interval '30 days','YYYY-MM-DD')"
+  H48="replace(to_char(now() at time zone 'utc' - interval '48 hours','YYYY-MM-DD HH24'),' ','T')"
+else
+  # D1 kurviq-feedback (SQLite)
+  q() { (cd online && node with-env.mjs npx wrangler d1 execute kurviq-feedback --remote --command "$1"); }
+  D30="date('now','-30 days')"
+  H48="strftime('%Y-%m-%dT%H','now','-48 hours')"
+fi
+# hours >= $D30: the last 30 days; hours >= $H48: the last 48 hours
 
 # visitors per day, last 30 days (today's appears shortly after 00:00 UTC tomorrow)
 q "SELECT day, value AS visitors FROM stats_daily WHERE metric='visitors' AND day >= $D30 ORDER BY day"
@@ -169,15 +185,11 @@ q "SELECT dim AS tool, SUM(value) AS calls FROM stats_hourly WHERE metric='mcp_c
 q "SELECT s.day, s.sessions, d.value AS scenes FROM (SELECT substr(hour,1,10) AS day, SUM(value) AS sessions FROM stats_hourly WHERE metric='live_sessions' AND hour >= $D30 GROUP BY 1) s LEFT JOIN stats_daily d ON d.day = s.day AND d.metric='scenes_active' ORDER BY s.day"
 
 # the last 48 hours, hour by hour
-q "SELECT hour, SUM(CASE WHEN metric='views' THEN value ELSE 0 END) AS page_loads, SUM(CASE WHEN metric='mcp_calls' THEN value ELSE 0 END) AS agent_calls, SUM(CASE WHEN metric='live_sessions' THEN value ELSE 0 END) AS live_sessions FROM stats_hourly WHERE hour >= replace(to_char(now() at time zone 'utc' - interval '48 hours','YYYY-MM-DD HH24'),' ','T') GROUP BY hour ORDER BY hour"
+q "SELECT hour, SUM(CASE WHEN metric='views' THEN value ELSE 0 END) AS page_loads, SUM(CASE WHEN metric='mcp_calls' THEN value ELSE 0 END) AS agent_calls, SUM(CASE WHEN metric='live_sessions' THEN value ELSE 0 END) AS live_sessions FROM stats_hourly WHERE hour >= $H48 GROUP BY hour ORDER BY hour"
 
 # busiest hours of the day (UTC), last 30 days
 q "SELECT substr(hour,12,2) AS utc_hour, SUM(value) AS page_loads FROM stats_hourly WHERE metric='views' AND hour >= $D30 GROUP BY utc_hour ORDER BY utc_hour"
 ```
-
-Before the switch (`SERVER_STATE` off) the same tables are in D1:
-`(cd online && node with-env.mjs npx wrangler d1 execute kurviq-feedback --remote --command "<SQLite SQL>")`
-(dates there with `date('now','-30 days')` / `strftime('%Y-%m-%dT%H','now','-48 hours')`).
 
 ### Caveats (say them when reporting)
 
@@ -207,10 +219,11 @@ Before the switch (`SERVER_STATE` off) the same tables are in D1:
 
 ## Feedback and contact messages
 
-Both live with the statistics (Postgres on the server; before the switch
-`SERVER_STATE` on: D1 `kurviq-feedback`). The server's hourly job
-`retention` (jobs container, `online/server/src/retention.ts`; before the
-switch the Worker's cron, `online/worker/retention.ts`) deletes **feedback 2
+Both live with the statistics: with `SERVER_STATE` `"off"` (production on
+2026-12-11) in D1 `kurviq-feedback`, with `"on"` in Postgres on the server.
+The hourly retention (with `"off"` the Worker's cron,
+`online/worker/retention.ts`; with `"on"` the server's job `retention` in the
+jobs container, `online/server/src/retention.ts`) deletes **feedback 2
 years after it was sent and contact messages 1 year after receipt**, and
 blanks the `sender` hash (only needed for the rate limits) in rows older than
 a day, so stored reports and messages carry no sender identifier after ~25
@@ -237,9 +250,11 @@ Emailing contact messages (optional; without it they are only stored):
    address. Check: send a message via kurviq.com/contact, then
    `SELECT id, emailed FROM contact_messages ORDER BY id DESC LIMIT 1` shows `emailed = 1`.
 
-```bash
-q() { printf '%s\n' "$1" | ssh "${KURVIQ_HOST:-kurviq-1}" 'cd /opt/kurviq && docker compose --env-file .env exec -T db psql -U kurviq -d kurviq -v ON_ERROR_STOP=1'; }
+`q` is the helper from "Reading the numbers" (it picks D1 or Postgres by
+`SERVER_STATE`); define it with that block first. The two `UPDATE`s are the
+only writes here: run them only to triage.
 
+```bash
 # new contact messages
 q "SELECT id, created_at, name, email, emailed, message FROM contact_messages WHERE status='new' ORDER BY id DESC LIMIT 20"
 # mark one as answered

@@ -1,4 +1,4 @@
-> **Superseded (2026-11-13)**: live sync was retired. Drive scenes now have one editor at a time, decided by a memory-only relay: see `docs/relay/CONCEPT.md` and `specs/2026-11-13-drive-collaboration-without-server-data.md`. This document describes the old design and stays for reference until the drain is confirmed.
+> **Superseded (2026-11-13)**: live sync was retired. Drive scenes now have one editor at a time, decided by a memory-only relay: see `docs/relay/CONCEPT.md` and `specs/2026-11-13-drive-collaboration-without-server-data.md`. This document describes the old design and is kept for reference; its code (the drain) was removed on 2026-12-11; `SceneRoom` stays an empty shell until its last object's data is checked.
 
 # Live sync: implementation contract
 

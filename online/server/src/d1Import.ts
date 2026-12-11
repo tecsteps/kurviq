@@ -108,8 +108,27 @@ const copyNumbered = async (tx: Tx, rows: Row[], spec: Numbered) => {
   return { rows: rows.length, copied, ...(renumbered.length ? { renumbered } : {}) };
 };
 
+/** a short link, unless its name is taken: the rows copied (0 or 1) */
+const copyPubLink = async (tx: Tx, row: Row) =>
+  (
+    await tx`
+      insert into pub_links (name, file_id, created_at) values (${required(row.name)}, ${required(row.file_id)}, ${time(row.created_at)})
+      on conflict do nothing`
+  ).count;
+
+/** a statistics row, unless its key is there: the rows copied (0 or 1) */
+const copyStat = async (tx: Tx, table: "stats_hourly" | "stats_daily", column: "hour" | "day", row: Row) =>
+  (
+    await tx.unsafe(`insert into ${table} (${column}, metric, dim, value) values ($1, $2, $3, $4) on conflict do nothing`, [
+      required(row[column]),
+      required(row.metric),
+      required(row.dim),
+      int(row.value),
+    ])
+  ).count;
+
 /** copy the rows; what was there and what was copied, per table */
-export const importD1 = async (sql: Sql, data: D1Export): Promise<ImportReport> =>
+export const importD1 = (sql: Sql, data: D1Export): Promise<ImportReport> =>
   sql.begin(async (tx) => {
     const report = {} as ImportReport;
     const note = (table: keyof D1Export, rows: Row[], copied: number) => {
@@ -124,10 +143,7 @@ export const importD1 = async (sql: Sql, data: D1Export): Promise<ImportReport> 
     const links = rowsOf(data, "pub_links").filter((row) => row.name && row.file_id);
     let copied = 0;
     for (const row of links) {
-      const done = await tx`
-        insert into pub_links (name, file_id, created_at) values (${required(row.name)}, ${required(row.file_id)}, ${time(row.created_at)})
-        on conflict do nothing`; // NOSONAR S9382: one transaction, rows in order
-      copied += done.count;
+      copied += await copyPubLink(tx, row); // NOSONAR S9382: one transaction, rows in order
     }
     note("pub_links", links, copied);
 
@@ -138,13 +154,7 @@ export const importD1 = async (sql: Sql, data: D1Export): Promise<ImportReport> 
       const rows = rowsOf(data, table).filter((row) => row[column] && row.metric && row.dim);
       copied = 0;
       for (const row of rows) {
-        const done = await tx.unsafe(`insert into ${table} (${column}, metric, dim, value) values ($1, $2, $3, $4) on conflict do nothing`, [
-          required(row[column]),
-          required(row.metric),
-          required(row.dim),
-          int(row.value),
-        ]); // NOSONAR S9382: one transaction, rows in order
-        copied += done.count;
+        copied += await copyStat(tx, table, column, row); // NOSONAR S9382: one transaction, rows in order
       }
       note(table, rows, copied);
     }

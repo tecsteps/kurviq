@@ -79,7 +79,7 @@ describe("the export's zip", () => {
     const files = unzip(zip);
     expect([...files.keys()]).toEqual(["scenes/Plän ✏️.excalidraw", "scenes/empty.excalidraw", "account.json"]);
     expect(files.get("scenes/Plän ✏️.excalidraw")!.toString()).toBe(big);
-    expect(files.get("scenes/empty.excalidraw")!.length).toBe(0);
+    expect(files.get("scenes/empty.excalidraw")!).toHaveLength(0);
     expect(zip.length).toBeLessThan(big.length); // compressed
   });
 
@@ -295,32 +295,32 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
 
     // delete: a wrong address changes nothing
     await expect(call(ctx, ann, "DELETE", "/api/account", { email: "someone@example.test" })).rejects.toMatchObject({ status: 400 });
-    expect((await sql`select 1 from users where id = ${annRow.id}`).length).toBe(1);
+    expect(await sql`select 1 from users where id = ${annRow.id}`).toHaveLength(1);
     const deleted = await call(ctx, ann, "DELETE", "/api/account", { email: ann.email.toUpperCase() });
     expect(deleted.status).toBe(200);
     expect(JSON.parse(deleted.body.toString())).toMatchObject({ deleted: true, scenes: 2, images: 1 });
     // gone: the account, its scenes (trash too), their rows, the token, its jobs, its membership elsewhere
-    expect((await sql`select 1 from users where id = ${annRow.id}`).length).toBe(0);
-    expect((await sql`select 1 from scenes where owner_id = ${annRow.id}`).length).toBe(0);
-    expect((await sql`select 1 from elements where scene_id in (${plan}, ${old})`).length).toBe(0);
-    expect((await sql`select 1 from drive_accounts where user_id = ${annRow.id}`).length).toBe(0);
-    expect((await sql`select 1 from scene_members where user_id = ${annRow.id}`).length).toBe(0);
+    expect(await sql`select 1 from users where id = ${annRow.id}`).toHaveLength(0);
+    expect(await sql`select 1 from scenes where owner_id = ${annRow.id}`).toHaveLength(0);
+    expect(await sql`select 1 from elements where scene_id in (${plan}, ${old})`).toHaveLength(0);
+    expect(await sql`select 1 from drive_accounts where user_id = ${annRow.id}`).toHaveLength(0);
+    expect(await sql`select 1 from scene_members where user_id = ${annRow.id}`).toHaveLength(0);
     // no job at all for it: nothing moves its Drive backup files to the bin (Drive is never touched)
-    expect((await sql`select kind from jobs where payload->>'user' = ${annRow.id} or key like ${`%${plan}%`}`).length).toBe(0);
+    expect(await sql`select kind from jobs where payload->>'user' = ${annRow.id} or key like ${`%${plan}%`}`).toHaveLength(0);
     // R2: its public snapshot is gone; the image only it used is marked unused (files-gc removes it a day later, so
     // someone storing the same bytes meanwhile keeps them); the image Bob also uses stays in use
     expect(await blobs.has(publicKey(plan))).toBe(false);
     expect(await blobs.has(fileKey("b".repeat(64)))).toBe(true);
-    expect((await sql`select 1 from file_blobs where sha256 = ${"b".repeat(64)} and unused_since is not null`).length).toBe(1);
-    expect((await sql`select 1 from file_blobs where sha256 = ${"a".repeat(64)} and unused_since is null`).length).toBe(1);
+    expect(await sql`select 1 from file_blobs where sha256 = ${"b".repeat(64)} and unused_since is not null`).toHaveLength(1);
+    expect(await sql`select 1 from file_blobs where sha256 = ${"a".repeat(64)} and unused_since is null`).toHaveLength(1);
     expect(await unusedFiles(sql)).not.toContain("b".repeat(64)); // not before a day
     await sql`update file_blobs set unused_since = now() - interval '25 hours' where sha256 = ${"b".repeat(64)}`;
     await collectFiles({ sql, blobs });
     expect(await blobs.has(fileKey("b".repeat(64)))).toBe(false);
     expect(await blobs.has(fileKey("a".repeat(64)))).toBe(true);
     // Bob keeps his scene and his image
-    expect((await sql`select 1 from scenes where id = ${bobs}`).length).toBe(1);
-    expect((await sql`select 1 from scene_files where scene_id = ${bobs}`).length).toBe(1);
+    expect(await sql`select 1 from scenes where id = ${bobs}`).toHaveLength(1);
+    expect(await sql`select 1 from scene_files where scene_id = ${bobs}`).toHaveLength(1);
     // the same Google account signing in again gets a new, empty account
     const again = await call(ctx, ann, "GET", "/api/account");
     expect(JSON.parse(again.body.toString())).toMatchObject({ usage: { scenes: 0 }, consent: null });
@@ -357,7 +357,7 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     expect(JSON.parse(deleted.body.toString())).toMatchObject({ deleted: true, revoked: true });
     expect(await boundValid(sql, { u: row.id, ae: epoch })).toBe(false);
     expect(revokedTokens).toEqual(["1//refresh-cid"]);
-    expect((await sql`select 1 from sessions where user_id = ${row.id}`).length).toBe(0);
+    expect(await sql`select 1 from sessions where user_id = ${row.id}`).toHaveLength(0);
     // an account without sessions on the server (SERVER_STATE off: they are in the Worker): nothing asked here
     const dan = { sub: `dan-${randomUUID()}`, email: `dan-${randomUUID()}@example.test` };
     expect((await call(ctx, dan, "GET", "/api/account")).status).toBe(200);

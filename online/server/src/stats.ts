@@ -107,6 +107,14 @@ export const estimateRow = (period: string, ranks: HllPosition[]) => {
   return { table: "daily" as const, at, metric: kind === "visitors" ? "visitors" : "scenes_active", value };
 };
 
+/** a finished period's estimate written (the higher one when the row is there already) */
+const saveEstimate = (tx: Sql, row: ReturnType<typeof estimateRow>) =>
+  row.table === "hourly"
+    ? tx`insert into stats_hourly (hour, metric, dim, value) values (${row.at}, ${row.metric}, 'all', ${row.value})
+         on conflict (hour, metric, dim) do update set value = greatest(stats_hourly.value, excluded.value)`
+    : tx`insert into stats_daily (day, metric, dim, value) values (${row.at}, ${row.metric}, 'all', ${row.value})
+         on conflict (day, metric, dim) do update set value = greatest(stats_daily.value, excluded.value)`;
+
 export class StatsStore {
   /** "<hour>\n<metric>\n<dim>" -> n, not written yet */
   private readonly pending = new Map<string, number>();
@@ -220,13 +228,7 @@ export class StatsStore {
         }
         const ranks = await tx<HllPosition[]>`select idx, rank from stats_hll where period = ${period}`; // NOSONAR S9382: in order on purpose (one transaction)
         const row = estimateRow(period, ranks);
-        if (row.table === "hourly") {
-          await tx`insert into stats_hourly (hour, metric, dim, value) values (${row.at}, ${row.metric}, 'all', ${row.value})
-                   on conflict (hour, metric, dim) do update set value = greatest(stats_hourly.value, excluded.value)`; // NOSONAR S9382: in order on purpose (one transaction)
-        } else {
-          await tx`insert into stats_daily (day, metric, dim, value) values (${row.at}, ${row.metric}, 'all', ${row.value})
-                   on conflict (day, metric, dim) do update set value = greatest(stats_daily.value, excluded.value)`; // NOSONAR S9382: in order on purpose (one transaction)
-        }
+        await saveEstimate(tx, row); // NOSONAR S9382: in order on purpose (one transaction)
         await tx`delete from stats_hll where period = ${period}`; // NOSONAR S9382: in order on purpose (one transaction)
       }
       await tx`delete from stats_keys where day < ${today}`;

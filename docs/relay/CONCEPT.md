@@ -20,7 +20,6 @@ element by element), done only by the tab that holds the pen.
 | Relay (one per Drive file) | `online/worker/relay.ts` (`SceneRelay`), `relayRoom.ts` (the pen's logic, pure) | memory only: who is connected (name, color, role), the holder, who asks, last activity. No storage calls, no WebSocket hibernation (`server.accept()`), no alarms |
 | Client | `scenes-plugin/src/online/pen.ts`, `penSync.ts` (pure helpers), `penUI.tsx` (the bar), `sceneKey.ts` (the scene key, payload encryption) | the tab's own state |
 | Drive mark | `appProperties.kurviqPen` on the scene's file (`drive.ts` `readPenMark` / `writePenMark`) | `{"n": name, "t": time, "i": tab}` in the user's Drive, metadata only |
-| Retired live sync | `online/worker/scene.ts` (`SceneRoom`, drain only), `drain.ts` | until drained: what it held before; then nothing |
 
 ## Joining a scene
 
@@ -143,28 +142,12 @@ silent for 2 minutes.
 
 ## Retiring live sync
 
-`LIVE_SYNC` is gone; no new live sessions are made. The old scene objects
-(`SceneRoom`) are drain only (`online/worker/scene.ts`):
-
-- `/drain` (an editor's ticket for a file still marked `kurviqSync`, or
-  `POST /live/drain` with the owner's session, which walks the scenes the
-  account guard knows; the app calls it once after sign-in): what the object
-  holds that isn't in Drive is saved, as a new version when Drive still has
-  the object's last save, else as a copy "<name> (unsaved live changes)" next
-  to it; the file's `kurviqSync` mark goes; then every table, the alarm and
-  the storage are deleted (`deleteAll`). The answer says what is left (0).
-  An object that never existed stays empty (no table is created).
-- Unsaved changes nobody can save (no token works) are kept, tried again
-  daily with a token the object still holds, and given up 90 days after the
-  last change (the old rule).
-- `/forget` (sign out everywhere) drops the account's stored tokens.
-- Everything else is refused (410).
-
-The account guard keeps the sign-out-everywhere epoch; its list of old scene
-ids only shrinks (each drained one goes).
-
-## Follow-up release (after the drain is confirmed)
-
-See the spec's Status: remove `SceneRoom`, `drain.ts` and the drain route with
-a wrangler `deleted_classes` migration; then `TOKEN_KEY` is unread
-(`PSEUDONYM_KEY` already is) and the account guard's scene lists go.
+`LIVE_SYNC` went on 2026-11-13. Its scene objects (`SceneRoom`) were drain
+only for four weeks: each saved what it still held to Drive and emptied
+itself. On 2026-12-11 the drain (`/live/drain`), `/drive/notify`,
+`TOKEN_KEY`, `PSEUDONYM_KEY` and the account guard's lists of old scene ids
+were removed. The class stays as an empty shell (`online/worker/sceneRoom.ts`:
+every request 410, storage untouched) because one object still holds data;
+owners read it with `GET /live/export/<object id>`. Deleting the class (a
+wrangler `deleted_classes` migration, which wipes that storage) waits for
+Fabian's go. The account guard keeps only the sign-out-everywhere epoch.

@@ -150,8 +150,9 @@ export const callServer = (env: ServerStateEnv, path: string, body?: unknown, { 
  * The routes the server answers when the state is there (browsers' requests,
  * forwarded as they are). /internal/* is never among them.
  */
-export const FORWARDED_PATH =
-  /^\/(?:auth\/(?:login|callback|token|logout)$|oauth\/|\.well-known\/(?:oauth-|openid-configuration)|mcp(?:\/|$)|live\/[A-Za-z0-9_-]{32}$|api\/feedback\/?$|api\/pub(?:\/|$))/;
+const FORWARDED_SIGN_IN = /^\/(?:auth\/(?:login|callback|token|logout)$|oauth\/|\.well-known\/(?:oauth-|openid-configuration))/;
+const FORWARDED_OTHER = /^\/(?:mcp(?:\/|$)|live\/[A-Za-z0-9_-]{32}$|api\/feedback\/?$|api\/pub(?:\/|$))/;
+export const FORWARDED_PATH = { test: (path: string) => FORWARDED_SIGN_IN.test(path) || FORWARDED_OTHER.test(path) };
 
 /**
  * A browser's request for a route that lives on the server (SERVER_STATE on):

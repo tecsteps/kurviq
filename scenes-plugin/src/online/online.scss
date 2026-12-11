@@ -900,14 +900,8 @@
     color: var(--link-color, #1c7ed6);
     text-decoration: underline;
   }
-}
 
-.excalidraw .kq-settings__notice {
-  color: var(--color-danger, #c92a2a);
-}
-
-// Settings: the account's data (download, delete; settingsUI.tsx)
-.excalidraw .kq-settings {
+  // the account's data (download, delete; settingsUI.tsx)
   // the download is a link that looks like the primary button
   a.scenes-btn {
     display: inline-flex;
@@ -946,6 +940,10 @@
     color: var(--link-color, #1c7ed6);
     text-decoration: underline;
   }
+}
+
+.excalidraw .kq-settings__notice {
+  color: var(--color-danger, #c92a2a);
 }
 
 // the launch (launchUI.tsx): the banner offering the move into Kurviq cloud, and its dialog

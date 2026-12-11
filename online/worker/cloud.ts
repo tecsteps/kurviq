@@ -151,6 +151,16 @@ export const cloudSceneOfDriveFile = async (env: CloudEnv, driveFileId: string, 
   return typeof body?.id === "string" && typeof body.name === "string" ? { id: body.id, name: body.name } : null;
 };
 
+/** cloud scenes off for this user: /api/scenes/me says so (and who is signed in), everything else is not there */
+const cloudOff = (url: URL, user: EdgeUser | null) =>
+  url.pathname === "/api/scenes/me"
+    ? answer(200, { signedIn: !!user, enabled: false, ...(user ? { user: { email: user.email } } : {}) })
+    : answer(404, { error: "Kurviq cloud scenes are not switched on" });
+
+/** the server deleted the account (DELETE /api/account answered 200) */
+const accountDeleted = (request: Request, url: URL, response: Response) =>
+  response.status === 200 && request.method === "DELETE" && url.pathname.replace(/\/$/, "") === "/api/account";
+
 export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Promise<Response | null> => {
   if (url.pathname === HEALTH_PATH && env.CLOUD_ORIGIN) {
     return publicHealth(request, env, url);
@@ -170,11 +180,8 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
     return answer(503, { error: "Kurviq can't check your sign-in right now. Try again in a moment.", offline: true });
   }
   const enabled = cloudFor(env, user?.email ?? null) && !!env.CLOUD_ORIGIN && !!env.EDGE_SECRET;
-  if (url.pathname === "/api/scenes/me" && !enabled) {
-    return answer(200, { signedIn: !!user, enabled: false, ...(user ? { user: { email: user.email } } : {}) });
-  }
   if (!enabled) {
-    return answer(404, { error: "Kurviq cloud scenes are not switched on" });
+    return cloudOff(url, user);
   }
   if (wrongAccount(request, user)) {
     return answer(409, { error: "This tab belongs to another Google account than the one signed in now. Reload the page.", notConnected: true, wrongAccount: true });
@@ -185,7 +192,7 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
     return grant;
   }
   const response = await forward(request, env, url, user, webSocket, grant ?? {});
-  if (user && response.status === 200 && request.method === "DELETE" && url.pathname.replace(/\/$/, "") === "/api/account") {
+  if (user && accountDeleted(request, url, response)) {
     await endOldSignIns(env, user.sub);
   }
   return response;

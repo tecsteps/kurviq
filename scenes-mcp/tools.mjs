@@ -1442,7 +1442,7 @@ export const createScenesMcp = ({
         "read_scene",
         {
           description: `Read a scene and find out what the USER changed since an agent last edited it. Before reading, the user's app is asked to push its unpushed changes of this scene, so you see their latest work.
-  userChanges lists what changed (added / modified with changedFields / deleted) since the last agent edit of this scene (remembered in Google Drive), or since revision=<since> if you pass one. The result has a "revision": pass it as basedOn to edit_scene, or as since to the next read_scene, to get exactly what changed in between. view=true adds an IMAGE of the user's changes (or of the scene).
+  userChanges lists what changed (added / modified with changedFields / deleted) since the last agent edit of this scene (remembered in the scene's history: Google Drive, or Kurviq cloud), or since revision=<since> if you pass one. The result has a "revision": pass it as basedOn to edit_scene, or as since to the next read_scene, to get exactly what changed in between. view=true adds an IMAGE of the user's changes (or of the scene).
   Presentation: read_scene returns isPresentation. Set edit_scene(isPresentation: true/false) explicitly; frames alone do not make a presentation.
   Scene data: summary=true (default above ${SUMMARY_THRESHOLD} elements) gives an overview (bounds, counts, slides in deck order, all text labels with positions); slide = one slide's elements (number, frame id or "template"); region / elementIds give element data for a part; otherwise all elements. relative=true gives x / y of elements on a slide relative to the slide, as edits take them with "slide". changesOnly=true skips the scene data. sceneFile tells how big the file is (pictures).`,
           inputSchema: {
@@ -1757,7 +1757,7 @@ ${EDIT_HELP}
     server.registerTool(
       "save_scene",
       {
-        description: `Save a NEW drawing as a scene: saved as <name>.excalidraw in the user's Google Drive (folder Kurviq), or local-only in their browser. Call read_me once before your first drawing (the element reference).
+        description: `Save a NEW drawing as a scene: saved where the user's scenes are kept (app_status → home: as <name>.excalidraw in their Google Drive, folder Kurviq, or in Kurviq cloud), or local-only in their browser. Call read_me once before your first drawing (the element reference).
   Provide EITHER checkpointId (from create_view: draw with create_view, then save its checkpoint) OR elements (same JSON format as create_view, incl. restoreCheckpoint/delete). open=true switches the user's app to it${MODE === "detached" ? " (only when the user asked to see it)" : ""}.
   NOT for changing an existing scene: the user's app holds the newest version (possibly with unpushed edits) and syncs it to Google Drive by itself (auto-sync), so writing to Google Drive directly races with it and causes conflicts. To change an existing scene: ${MODE === "detached" ? "read_scene + edit_scene" : "open_scene(name) if it isn't open, then read_open_scene + edit_open_scene; the app pushes"}. save_scene refuses existing scenes unless replace=true: for when the user explicitly wants the whole scene replaced by a new drawing, or when the app isn't open in any browser (the app merges it on its next sync).
   ${IMAGES_HELP}
@@ -1828,7 +1828,7 @@ ${EDIT_HELP}
     server.registerTool(
       "rename_scene",
       {
-        description: `Rename a scene in Google Drive (the file keeps its id, so links keep working); the user's app follows (its local copy incl. unpushed changes moves along, the URL follows if it is open). Fails if newName exists.`,
+        description: `Rename a scene in Google Drive or Kurviq cloud (it keeps its id, so links keep working); the user's app follows (its local copy incl. unpushed changes moves along, the URL follows if it is open). Fails if newName exists.`,
         inputSchema: { name: SCENE_NAME, newName: SCENE_NAME },
       },
       tool(async ({ name, newName }) => {
@@ -1851,7 +1851,7 @@ ${EDIT_HELP}
     server.registerTool(
       "delete_scene",
       {
-        description: `Delete a scene in Google Drive (it goes to the Drive bin: restorable for 30 days); the user's app follows. Only delete when the user asked for it, and name the scene exactly.`,
+        description: `Delete a scene (Google Drive: it goes to the Drive bin, restorable for 30 days; Kurviq cloud: to its trash, restorable by the owner); the user's app follows. Only delete when the user asked for it, and name the scene exactly.`,
         inputSchema: { name: SCENE_NAME },
         annotations: { destructiveHint: true },
       },

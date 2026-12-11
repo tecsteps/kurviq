@@ -4,8 +4,8 @@
 // Deploy: `npm run deploy:online` in the project root. Secrets (set once with
 // `npm run secrets -- <NAME>`, online/secrets.mjs says what each one seals):
 // GOOGLE_CLIENT_SECRET, GOOGLE_API_KEY, COOKIE_KEY (COOKIE_KEY_PREVIOUS while
-// rotating it), and until the retired live sync is drained TOKEN_KEY
-// (PSEUDONYM_KEY is no longer read). The Google client id and other public
+// rotating it), and the cloud scenes' EDGE_SECRET, CF_ACCESS_CLIENT_ID,
+// CF_ACCESS_CLIENT_SECRET, CLOUD_OWNERS. The Google client id and other public
 // values: ./google.json.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -30,10 +30,11 @@
       // working together on a Drive scene (docs/relay/CONCEPT.md): one memory-only relay per Drive file
       // (no storage, no hibernation)
       { "name": "RELAY", "class_name": "SceneRelay" },
-      // the retired live sync's scene objects: drain only (worker/scene.ts); removed by the follow-up
-      // release with a deleted_classes migration once the drain is confirmed
+      // the retired live sync's scene objects (worker/sceneRoom.ts): storage kept untouched, every request
+      // answered 410; owners read one with GET /live/export/<id>. Deleting the class (a deleted_classes
+      // migration wipes its storage) waits for Fabian's go (specs/2026-12-10-cloud-scenes-progress.md, phase 8)
       { "name": "SCENE", "class_name": "SceneRoom" },
-      // per account: the sign-out-everywhere epoch (and, until drained, the old scene objects' ids)
+      // per account: the sign-out-everywhere epoch
       { "name": "ACCOUNT", "class_name": "AccountGuard" },
       // the fake Google for local tests (only used with FAKE_GOOGLE=1; a stub in production bundles)
       { "name": "FAKE_GOOGLE_STORE", "class_name": "FakeGoogle" },

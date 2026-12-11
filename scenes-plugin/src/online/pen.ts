@@ -220,8 +220,6 @@ class Pen {
   private pointers = new Map<string, PersonPointer>();
   private lastActiveAt = 0;
   private reqCounter = 0;
-  /** the account whose old live sync scenes were asked to drain in this page */
-  private drained: string | null = null;
   private following = false;
 
   // ---------------------------------------------------------------------------
@@ -271,7 +269,6 @@ class Pen {
     }
     this.following = true;
     try {
-      this.drainOnce();
       this.switchTo(this.target());
     } finally {
       this.following = false;
@@ -292,36 +289,6 @@ class Pen {
       this.session = new Session(target.fileId, target.scene);
       void this.connect(this.session);
     }
-  }
-
-  /**
-   * The retired live sync: once per account (and again while something is
-   * kept), the account's old scene objects save what they still hold to
-   * Drive and delete everything (online/worker/scene.ts)
-   */
-  private drainOnce() {
-    const email = connection.getState().user?.email;
-    if (!email || !connection.isActive() || this.drained === email) {
-      return;
-    }
-    this.drained = email;
-    const key = `kurviq-live-drained:${email}`;
-    try {
-      if (localStorage.getItem(key)) {
-        return;
-      }
-    } catch {}
-    authPost("/live/drain", {})
-      .then((answer: { results?: { state: string }[] }) => {
-        if ((answer.results ?? []).every((result) => result.state !== "kept")) {
-          try {
-            localStorage.setItem(key, new Date().toISOString());
-          } catch {}
-        }
-      })
-      .catch(() => {
-        this.drained = null; // tried again on the next change
-      });
   }
 
   private leave(s: Session) {

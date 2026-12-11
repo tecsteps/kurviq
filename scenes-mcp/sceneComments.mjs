@@ -293,67 +293,6 @@ export const commenterRefusal = (before, after, key) => {
 export const changeStamp = (comment, now = Date.now()) => Math.max(now, (Number(comment?.u) || 0) + 1);
 
 // -----------------------------------------------------------------------------
-// live sync: a comment travels encrypted like every change; a small readable
-// part lets the scene's server check, without the scene key, what a commenter
-// may change (commenterRefusal on readable parts). Every tab and the server's
-// save check that the encrypted comment matches it (readableMatches).
-// -----------------------------------------------------------------------------
-
-/** FNV-1a, 8 hex: enough to notice a changed text or pin (not a secret) */
-const shortHash = (text) => {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.codePointAt(i) ?? 0;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-};
-
-/** what the server may read of a comment */
-export const commentReadable = (comment) => ({
-  id: comment.id,
-  thread: comment.thread,
-  key: comment.by.key,
-  at: comment.at,
-  t: shortHash(comment.gone ? "" : comment.text),
-  p: shortHash(JSON.stringify(comment.pin ?? null)),
-  ...(comment.gone ? { gone: true } : {}),
-});
-
-/** a readable part as it came over the wire: checked, or null */
-export const cleanCommentReadable = (raw) => {
-  if (!raw || typeof raw !== "object") return null;
-  const { id, thread, key, at, t, p } = raw;
-  if (typeof id !== "string" || !ID_RE.test(id) || typeof thread !== "string" || !ID_RE.test(thread)) return null;
-  if (typeof key !== "string" || !KEY_RE.test(key) || !finite(at) || typeof t !== "string" || !/^[a-f0-9]{8}$/.test(t)) return null;
-  if (typeof p !== "string" || !/^[a-f0-9]{8}$/.test(p)) return null;
-  return { id, thread, key, at, t, p, ...(raw.gone === true ? { gone: true } : {}) };
-};
-
-/** the encrypted comment is the one its readable part describes */
-export const readableMatches = (comment, readable) => {
-  const clean = cleanComment(comment);
-  const r = cleanCommentReadable(readable);
-  return !!clean && !!r && JSON.stringify(commentReadable(clean)) === JSON.stringify(r);
-};
-
-/** commenterRefusal on readable parts (the server's check: it has no key) */
-export const commenterReadableRefusal = (before, after, key) => {
-  if (!after) return "not a comment";
-  if (!before) {
-    if (after.key !== key) return "a new comment must be the commenter's own";
-    return after.gone ? "nothing to delete" : null;
-  }
-  if (before.thread !== after.thread || before.at !== after.at || before.key !== after.key) {
-    return "a comment's thread, time and author stay";
-  }
-  if (before.key !== key && (before.t !== after.t || before.p !== after.p || !!before.gone !== !!after.gone)) {
-    return "only the author edits, moves or deletes a comment";
-  }
-  return null;
-};
-
-// -----------------------------------------------------------------------------
 // agents: edit_scene's `comments` operations
 // -----------------------------------------------------------------------------
 

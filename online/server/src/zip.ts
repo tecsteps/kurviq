@@ -171,7 +171,8 @@ export class ZipNames {
   take(folder: string, name: string, extension: string) {
     const base = safeName(name);
     for (let n = 1; ; n++) {
-      const candidate = `${folder}/${n === 1 ? base : `${base} (${n})`}${extension}`;
+      const numbered = n === 1 ? base : `${base} (${n})`;
+      const candidate = `${folder}/${numbered}${extension}`;
       if (!this.used.has(candidate.toLowerCase())) {
         this.used.add(candidate.toLowerCase());
         return candidate;

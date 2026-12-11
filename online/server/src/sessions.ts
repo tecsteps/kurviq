@@ -212,7 +212,7 @@ export const deleteSession = async (sql: Sql, idHash: Buffer) => {
  * and signed in before now is not taken over any more (signed_out_at). The
  * number of sessions ended.
  */
-export const endAllSessions = async (sql: Sql, userId: string) =>
+export const endAllSessions = (sql: Sql, userId: string) =>
   sql.begin(async (tx) => {
     const ended = await tx`delete from sessions where user_id = ${userId}`;
     await tx`update users set agent_epoch = agent_epoch + 1, signed_out_at = now() where id = ${userId}`;

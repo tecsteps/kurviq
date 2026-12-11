@@ -11,8 +11,7 @@
 // only an editor makes the scene's key (and it lands on the Drive file), the
 // relay takes only valid tickets, exactly one of two claims wins, payloads
 // pass unread to the right tabs, commenters' operations reach the holder
-// with who they are, the holder leaving frees the pen at once, and the
-// drain of the retired live sync answers without anything to drain.
+// with who they are, and the holder leaving frees the pen at once.
 
 const B = process.env.BASE || "http://localhost:8790";
 const F = `${B}/fake-google`;
@@ -189,13 +188,6 @@ c.send({ t: "send", kind: "ops", body: "x", req: "q2" });
 ok((await c.next((m) => m.t === "no-editor"))?.req === "q2", "no holder: the commenter hears it at once (the mailbox takes over)");
 
 for (const tab of [a, c, r]) tab.ws.close();
-
-// --- the drain of the retired live sync ---------------------------------------
-const drained = await post(owner, "/live/drain");
-ok(drained.status === 200 && Array.isArray(drained.data?.results), "the drain answers (nothing of this account to drain)", drained);
-ok((await fetch(`${B}/live/drain`, { method: "POST", headers: { Origin: B } })).status === 401, "the drain needs a sign-in");
-const notify = await fetch(`${B}/drive/notify`, { method: "POST" });
-ok(notify.status === 200, "Drive's old watch notifications are answered and ignored");
 
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exitCode = failures ? 1 : 0;

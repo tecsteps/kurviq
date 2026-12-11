@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { presentationOf, mergePresentation, editedPresentation, presentationEdit, presentationChange, presentationSave, restorePresentation } from "../../scenes-mcp/presentation.mjs";
-import { buildSceneFile } from "../../online/worker/drain";
 
 const frames = Array.from({ length: 3 }, (_, i) => ({ id: `f${i}`, type: "frame", x: i * 200, y: 0, width: 180, height: 100 }));
 
@@ -22,13 +21,6 @@ describe("saved presentation setting", () => {
       expect(presentationOf({ elements, appState: { kurviqPresentation: false } })).toBe(false);
       expect(presentationOf({ elements: [{ ...elements[0], isDeleted: true }] })).toBe(false);
     }
-  });
-  it.each([false, true])("round trips %s through a drained scene file", (flag) => {
-    const plain = [...frames.map((value) => ({ k: "el" as const, value })), { k: "set" as const, value: { kurviqPresentation: flag, kurviqPresentationAt: 42 } }];
-    const saved = JSON.parse(buildSceneFile(plain).json);
-    expect(saved.appState.kurviqPresentation).toBe(flag);
-    expect(saved.appState.kurviqPresentationAt).toBe(42);
-    expect(saved.elements).toHaveLength(3);
   });
 });
 

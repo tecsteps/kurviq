@@ -20,6 +20,7 @@ clones it at the tested commits pinned in `scripts/setup.mjs`.
 | `scenes-server/` | tiny local Node server: relays the MCP server's requests (scenes, agent commands) to the open app, prints PDFs with headless Chrome, renders pictures headless when no tab is open. Stores nothing, see below |
 | `scenes-mcp/` | MCP server = excalidraw-mcp's tools + scene tools (`tools.mjs`; `server.mjs` = local stdio server) |
 | `online/` | **Kurviq**, the online version at <https://kurviq.com>: Cloudflare Worker (Google sign-in, public scenes, agent pairing, remote MCP), `llms.txt`, deploy config |
+| `online/server/` | the Kurviq server for Kurviq cloud (Node + Postgres on Hetzner, behind the Worker): scenes, live rooms, sharing, import, Drive backup; [`docs/server/RUNBOOK.md`](docs/server/RUNBOOK.md) |
 
 ## Kurviq: the online version
 
@@ -47,6 +48,32 @@ install:
   **Sign out** under **Google Drive…** in the scene list forgets it in this
   browser (remove Kurviq's access altogether at
   <https://myaccount.google.com/permissions>).
+- **Kurviq cloud** (rolling out: for now only accounts that Kurviq switched
+  on; the switch is `CLOUD_SCENES` in `online/wrangler.jsonc`, today
+  `owner`). An account in Kurviq cloud keeps its scenes on Kurviq's own
+  server (Hetzner, Germany; images in Cloudflare R2, EU) instead of in
+  Google Drive. Nobody moves without agreeing: a banner offers the move,
+  imports the Drive scenes (Drive files are only read, never changed) and,
+  if wanted, turns on the Drive backup. What it adds:
+  - **Live collaboration:** several people draw in a scene at once, with
+    named cursors, selections in each person's color and **Follow**.
+    Offline edits are kept in the browser and sent when the connection is
+    back.
+  - **Sharing:** **Share…** adds people by email (Can view, Can comment,
+    Can edit) and sets link access; scenes others shared are under
+    **Shared with me**. Kurviq sends no emails: copy the link to them.
+    Anyone-with-the-link scenes open for everyone without an account.
+  - **Comments** live in the scene; which threads you have read is kept
+    per account, so the dots are the same on every device.
+  - **History** (one version per hour with changes) and a **trash**
+    (the owner restores).
+  - **Drive backup** (Settings): your cloud scenes are copied into a Drive
+    folder **Kurviq backup** and kept up to date (renames and trash too).
+  - **Settings → Your data:** usage and limits, **Download all my scenes**
+    (a zip), **Delete my account**.
+
+  Local-only scenes stay possible. Agents work on cloud scenes with the same
+  tools (see [Agents (MCP)](#agents-mcp)).
 - **AI agents (MCP):** click **MCP** (top left) for a prompt to give your
   agent (Claude Code, Codex, Cursor, Claude, …): it adds
   `https://kurviq.com/mcp` and signs in (OAuth). On first use your browser
@@ -126,7 +153,9 @@ logs; the pages are in `online/pages/`).
 - **Feedback:** the **Feedback** link (bottom right) sends a bug report or
   change request; agents can send one with `send_feedback`. Plain text only,
   limited length, at most 10 per hour; stored in a D1 database
-  (`kurviq-feedback`, `online/worker/feedback.ts`). Running it yourself:
+  (`kurviq-feedback`, `online/worker/feedback.ts`), or with `SERVER_STATE`
+  on (`online/wrangler.jsonc`) in Postgres on the Kurviq server
+  (`online/server/src/feedback.ts`). Running it yourself:
   `wrangler d1 create`, then put its id into `wrangler.jsonc`.
 
 ### Running Kurviq yourself (Cloudflare)
@@ -448,12 +477,13 @@ Comments are stored in the scene file (a top-level `kurviqComments` array, see
 downloads; authors are stored as a name and a key derived from their address,
 never the address. Google Drive decides who may comment: editors, and Drive's
 **commenters** (Share…: "Can comment", also for the link). A commenter can't
-write the file, so their comments go through live sync: the scene's server
-accepts only comment changes from them (their own comments, resolving), checks
-them on a small readable part of each comment (it has no key), and saves them
-with an editor's sign-in, recorded on the commenter's behalf (they reach Drive
-once an editor is connected or has unsaved work; everyone connected sees them
-at once). Agents read threads in `read_scene` and add, reply, resolve with
+write the file, so an editor's Kurviq writes their comments for them, checked
+with the commenter rules and recorded as theirs: through the scene's relay
+when an editor has it open (the pen), else through Drive's own comments on
+the file as a mailbox that the next editor's Kurviq takes in
+(`scenes-plugin/src/comments/mailbox.ts`). In Kurviq cloud the scene's room
+takes comments directly: Can comment may add comments and change their own,
+editors may change any. Agents read threads in `read_scene` and add, reply, resolve with
 `edit_scene` (`comments`).
 
 ### Fonts
@@ -525,12 +555,16 @@ Editing works as usual in localStorage. Switching away stashes the scene
 (incl. images) in IndexedDB, so unsynced work in several scenes is kept.
 When opening a scene without local changes, the Drive version is loaded.
 
-### Where data lives (stateless servers)
+### Where data lives
 
-Scene data lives in exactly two places: **your browser** (localStorage +
-IndexedDB) and **your Google Drive** (the folder **Kurviq**, plus files
-others shared with you). Neither the scenes server nor the MCP server nor
-kurviq.com's Worker stores anything:
+With Google Drive, scene data lives in exactly two places: **your browser**
+(localStorage + IndexedDB) and **your Google Drive** (the folder **Kurviq**,
+plus files others shared with you). Neither the scenes server nor the MCP
+server nor kurviq.com's Worker stores scenes. With **Kurviq cloud**, the
+scenes (with history, comments, people added and images) are kept on the
+Kurviq server (Postgres on Hetzner, images in Cloudflare R2 EU), with
+encrypted hourly backups, and the browser keeps a copy for offline work
+(see [`docs/server/RUNBOOK.md`](docs/server/RUNBOOK.md)). For Drive scenes:
 
 - The local scenes server keeps no scenes and runs no git: it relays the
   MCP server's requests to your open tab, prints PDFs with headless Chrome
@@ -541,7 +575,8 @@ kurviq.com's Worker stores anything:
 - Agents' change tracking comes from Drive: after an agent edit your tab
   marks that Drive revision "keep forever" and stores its id in the file's
   `appProperties` (`agentRev`), unpinning the previous one; "what did the
-  user change" is the diff to that revision. Agent drafts (`create_view`
+  user change" is the diff to that revision. (In Kurviq cloud the server
+  records agent edits in the scene's history instead.) Agent drafts (`create_view`
   checkpoints) live in your open tab.
 - In memory there are only live connections (which tabs are open, which
   scene each shows, pending agent commands). All of it is rebuilt after a
@@ -557,8 +592,8 @@ kurviq.com's Worker stores anything:
 **Agents work through your open tab.** They read, edit and render scenes in
 the Kurviq tab you have open (any scene), with the real Excalidraw; your tab
 merges their edits into what you have open and saves them to Drive with
-your sign-in. Without sign-in, agents work on local-only scenes the same
-way. `SCENES_AGENT_MODE=live` in `.env` lets agents co-edit the open canvas
+your sign-in (or to Kurviq cloud). Without sign-in, agents work on
+local-only scenes the same way. `SCENES_AGENT_MODE=live` in `.env` lets agents co-edit the open canvas
 live (undoable with ⌘Z).
 
 Only the app and the MCP tools may write scenes: the scenes server refuses
@@ -577,9 +612,23 @@ names a different scene than the one it is saved as.
 | `rename_scene` / `clone_scene` / `delete_scene` | in the user's app and Drive |
 | `app_status` / `open_scene` | what the user's app shows, whether Drive is connected (`drive`) and each scene's sync status; switch it to a scene (only on request) |
 | `get_conflict` / `resolve_conflict` | show a merge conflict (each clashing element in both versions, plus images) and resolve it element by element, or wholesale |
+| `set_local_only` | keep a scene only in this browser, or sync it again |
+| `short_link` | a scene's links (long, short `kurviq.com/pub/<name>`, presentation) and its link access; Google Drive scenes only |
+| `validate_deck` / `measure_text` / `add_font` | check a presentation, measure text with the real fonts, add a Google font |
+| `export_pdf` | a deck as PDF (local install only) |
+| `send_feedback` | a bug report or change request to Kurviq's developers (kurviq.com only) |
 
 Typical flows: new drawing `read_me` → `create_view` → `save_scene`;
 changing a scene `read_scene` → `edit_scene(basedOn: revision)`.
+
+**Kurviq cloud scenes** (`app_status` → `home`: "Kurviq cloud"): the same
+tools and flow. A `revision` is the scene's version number; the server
+records each agent edit, so `read_scene` (without `since`) reports what
+changed since the last one and `read_scene(since: revision)` since that
+version. Others may draw in the scene at the same moment: `edit_scene` with
+`basedOn` returns their clashing changes as `conflicts` instead of
+overwriting them. Agents act with the user's role (Can view: no edits; Can
+comment: comments only); `delete_scene` moves a scene to the trash.
 
 ## Updating upstream
 

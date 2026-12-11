@@ -49,12 +49,6 @@ export declare const commenterRefusal: (before: SceneComment | null, after: Scen
 /** the `u` of a change to a comment: now, but after the version it changes */
 export declare const changeStamp: (comment: { u?: number } | null | undefined, now?: number) => number;
 
-export type CommentReadable = { id: string; thread: string; key: string; at: number; t: string; p: string; gone?: true };
-export declare const commentReadable: (comment: SceneComment) => CommentReadable;
-export declare const cleanCommentReadable: (raw: unknown) => CommentReadable | null;
-export declare const readableMatches: (comment: unknown, readable: unknown) => boolean;
-export declare const commenterReadableRefusal: (before: CommentReadable | null, after: CommentReadable | null, key: string) => string | null;
-
 export type CommentOp =
   | { action: "add"; text: string; element?: string; x?: number; y?: number }
   | { action: "reply"; thread: string; text: string }

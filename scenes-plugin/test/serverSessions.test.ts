@@ -62,7 +62,7 @@ describe("the session cookie", () => {
     expect(isSessionToken("a".repeat(42))).toBe(false);
     expect(isSessionToken("abc.def")).toBe(false);
     expect(hashSessionToken("x".repeat(43))).toEqual(hashSessionToken("x".repeat(43)));
-    expect(hashSessionToken("x".repeat(43)).length).toBe(32);
+    expect(hashSessionToken("x".repeat(43))).toHaveLength(32);
   });
 });
 
@@ -135,7 +135,7 @@ describe("the switch (SERVER_STATE)", () => {
       expect(FORWARDED_PATH.test(path), path).toBe(true);
       expect(STATE_PATH.test(path) || path.startsWith("/live/"), path).toBe(true);
     }
-    for (const path of ["/auth/logout-all", "/live/drain", "/internal/session", "/internal/stats/add", "/api/scenes", "/relay/x/ticket", "/contact", "/"]) {
+    for (const path of ["/auth/logout-all", "/internal/session", "/internal/stats/add", "/api/scenes", "/relay/x/ticket", "/contact", "/"]) {
       expect(FORWARDED_PATH.test(path), path).toBe(false);
     }
   });
@@ -308,7 +308,7 @@ describe.skipIf(!BASE)("session rows in Postgres", () => {
     expect(await touchSession(sql, session, now + TOUCH_MS + 1)).toBe(true);
     expect(session.expiresAt).toBe(now + TOUCH_MS + 1 + SLIDING_MS);
     expect(await findSession(sql, token, { kind: "web", now: session.expiresAt + 1 })).toBeNull();
-    expect((await sql`select 1 from sessions where user_id = ${userId}`).length).toBe(0);
+    expect(await sql`select 1 from sessions where user_id = ${userId}`).toHaveLength(0);
   });
 
   it("the local install's session works only from its own page", async () => {
@@ -382,7 +382,7 @@ describe.skipIf(!BASE)("session rows in Postgres", () => {
     expect(second.newToken).not.toBe(first.newToken);
     expect(second.session.idHash).toEqual(hashSessionToken(second.newToken!));
     const userId = second.session.user.id;
-    expect((await sql`select 1 from sessions where user_id = ${userId}`).length).toBe(1);
+    expect(await sql`select 1 from sessions where user_id = ${userId}`).toHaveLength(1);
     expect(await findSession(sql, first.newToken!, { kind: "web" })).toBeNull();
     expect(openSessionToken(settings.tokenKeys, second.session)).toBe("legacy-refresh");
 
@@ -390,7 +390,7 @@ describe.skipIf(!BASE)("session rows in Postgres", () => {
     expect(await take(old)).toBeNull(); // the memo's token is gone with its row
     forgetTakeovers();
     expect(await take(old)).toBeNull(); // signed in before the sign-out: not taken over
-    expect((await sql`select 1 from sessions where user_id = ${userId}`).length).toBe(0);
+    expect(await sql`select 1 from sessions where user_id = ${userId}`).toHaveLength(0);
     const newer = await sealed(Date.now() + 1_000);
     expect(await take(newer)).not.toBeNull();
     const noTime = await seal(settings.sealKeys, { a: "old", ae: 0, r: "legacy-refresh", user: { email, name: null, avatarUrl: null }, drive: false, sub }, "kq_google");

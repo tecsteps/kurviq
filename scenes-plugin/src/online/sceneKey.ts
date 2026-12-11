@@ -8,12 +8,6 @@
 
 export const KEY_PROPERTY = "kurviqKey";
 
-/**
- * The mark of a file the retired live sync saved (appProperties.kurviqSync):
- * the drain of its old scene object removes it (online/worker/scene.ts).
- */
-export const LIVE_MARKER = "do-1";
-
 const IV_BYTES = 12;
 
 /** bytes -> base64 (in slices: a spread of megabytes overflows the call stack) */

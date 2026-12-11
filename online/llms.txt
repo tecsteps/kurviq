@@ -1,6 +1,6 @@
 # Kurviq
 
-> Kurviq (https://kurviq.com) is a free online whiteboard built on Excalidraw (unofficial), with named scenes, slides and formatted text. No account needed: drawings live in the user's browser and can optionally be synced with the user's Google Drive (Sign in with Google) and shared per scene. AI agents draw and edit with the user through a remote MCP server that works via the user's open Kurviq tab.
+> Kurviq (https://kurviq.com) is a free online whiteboard built on Excalidraw (unofficial), with named scenes, slides and formatted text. No account needed: drawings live in the user's browser and can optionally be synced with the user's Google Drive (Sign in with Google) or, for accounts that moved there, kept in Kurviq cloud on Kurviq's own server, and shared per scene. AI agents draw and edit with the user through a remote MCP server that works via the user's open Kurviq tab.
 
 ## Connect an agent (MCP)
 
@@ -26,7 +26,7 @@ The MCP server's instructions (sent on connect) explain everything in detail. In
 - Slides: every frame is a slide; a "Template" frame holds header/footer/logo. `validate_deck` checks a deck (text that doesn't fit, cut-off elements, contrast, …).
 - Formatted text: write `markdown` instead of `text` (bold, italic, lists, checklists, links, sizes); a plain `text` update drops the formatting.
 - Images and icons: `{ "type": "image", "src": "<http(s) or data URL>" }`, `"svg": "<svg…>"` or `"icon": "lucide:database"`.
-- `app_status`: which scene the user has open, whether Google Drive is connected (`drive`), each scene's sync status. `open_scene` switches what the user sees: only when they ask.
+- `app_status`: which scene the user has open, where the scenes are kept (`home`: "Google Drive" or "Kurviq cloud"), whether that is connected (`drive`), each scene's sync status. `open_scene` switches what the user sees: only when they ask.
 - Don't push, write files or call HTTP APIs yourself: the tools and the user's app do all syncing and merging.
 - Something in Kurviq doesn't work, or a tool is missing? `send_feedback(kind: "bug" | "change", title, text)` reports it to Kurviq's developers (plain text, no personal data). Users report the same way with the Feedback link at the bottom right.
 
@@ -37,7 +37,26 @@ The MCP server's instructions (sent on connect) explain everything in detail. In
 - Sharing is per scene (no teams): Share… adds people by email (Can view / Can edit) and sets general access ("Only people added here", "Anyone with the link can view" or "can edit"). Drive's permissions decide who may do what. Scenes shared with the user that Kurviq may open are listed in the scene list with the owner's name.
 - Fonts: besides Excalidraw's own, any Google font works by its exact name, e.g. `"fontFamily": "Inter"` (fetched on first use, then carried by the scene); `add_font("Inter")` adds one ahead. `app_status` lists added fonts as `customFonts`. Font files are added by the user (font picker → "Add font…").
 - Links: the user's own scenes `https://kurviq.com/<scene>`, shared scenes `https://kurviq.com/s/<fileId>/<name>`, and optionally a short link `https://kurviq.com/pub/<name>` (unique on Kurviq, chosen in Share… or with the MCP tool `short_link`). Scenes open to "anyone with the link" open for everyone without an account; their raw JSON: `https://kurviq.com/api/public/<fileId>`. Others need Sign in with Google and access in Drive. Add `?present` (and `&slide=3`) to a scene link to open it presenting. Old links `https://kurviq.com/@<owner>/<scene>` no longer work.
-- The sign-in stays: Kurviq keeps Google's refresh token in an encrypted, httpOnly cookie of the browser (nothing is stored on Kurviq's server). Sign out any time under "Google Drive…" in the scene list.
+- The sign-in stays (an httpOnly cookie of the browser). Sign out any time under "Google Drive…" in the scene list.
+
+## Kurviq cloud (rolling out)
+
+Kurviq cloud keeps an account's scenes on Kurviq's own server (Hetzner, Germany) instead of in Google Drive. It is offered to signed-in accounts step by step; nobody moves without agreeing in the app. Until an account has moved, the Google Drive section above applies. `app_status` → `home` tells which one the user has.
+
+- Live collaboration: several people edit a scene at the same time and see each other's cursors and selections; they can follow someone's view.
+- Sharing per scene: add people by email (Can view, Can comment, Can edit) and set link access; scenes shared with the user are under "Shared with me" in the scene list. Comments live in the scene; which ones were read is kept per account, so it is the same on every device.
+- Moving in: Kurviq imports the user's Drive scenes. It only reads the Drive files and never changes them.
+- Drive backup (optional, Settings): Kurviq copies the user's cloud scenes into a Drive folder "Kurviq backup" and keeps it up to date (renames and trash too).
+- Settings also shows usage and limits, "Download all my scenes" (a zip) and "Delete my account".
+- History keeps one version per hour with changes; deleted scenes go to the trash (the owner restores them).
+- Scenes can still be local-only (kept only in the browser).
+
+For agents nothing changes in how to call the tools:
+
+- `read_scene` returns a `revision` (the scene's version number). `read_scene(name, since: revision)` reports what changed since then (`userChanges`); without `since`, since the last version an agent saved (Kurviq cloud records agent edits).
+- `edit_scene(name, basedOn: revision, …)`: if someone changed the scene since `basedOn`, the answer starts with a WARNING, and updates of properties they changed come back in `conflicts` (`yours` / `theirs`) instead of being applied. Rebase them on their version and send them again; `onConflict: "overwrite"` only if the user wants your version. Other people may be drawing in the same scene at that moment: always pass `basedOn`.
+- You act with the user's role in the scene: "Can view" refuses every edit, "Can comment" allows only `comments`.
+- `delete_scene` moves the scene to the trash. `short_link` works only for Google Drive scenes; in Kurviq cloud the user shares in the app (Share…).
 
 ## Limits of the online version
 

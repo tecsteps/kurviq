@@ -45,15 +45,6 @@ export type AuthEnv = GoogleEnv & ServerStateEnv & {
   COOKIE_KEY_PREVIOUS?: string;
   /** wrangler dev only (.dev.vars): this server's real address; wrangler dev gives the Worker the first route's (kurviq.com) */
   DEV_ORIGIN?: string;
-  /**
-   * the retired live sync: base64 of 32 random bytes, unseals the refresh
-   * tokens its scene objects still hold while they are drained (./scene.ts),
-   * and seals a sign-out-everywhere revocation to retry; TOKEN_KEY_PREVIOUS:
-   * the one before a rotation. Unread once the follow-up release removed the
-   * scene objects (docs/relay/CONCEPT.md)
-   */
-  TOKEN_KEY?: string;
-  TOKEN_KEY_PREVIOUS?: string;
   /** "sign out everywhere" epochs (./account.ts), checked when a session's account is known */
   ACCOUNT?: DurableObjectNamespace;
 };
@@ -323,65 +314,6 @@ const tokenAnswer = (session: Session) => ({
   user: session.sub ? { ...session.user, sub: session.sub } : session.user,
   drive: session.drive,
 });
-
-// -----------------------------------------------------------------------------
-// the retired live sync: refresh tokens sealed for one scene's Durable Object
-// -----------------------------------------------------------------------------
-
-const tokenKeys = new Map<string, { id: string; key: CryptoKey }>();
-
-/** TOKEN_KEY (or TOKEN_KEY_PREVIOUS) as an AES key, with its id: the first 8 characters of its SHA-256 */
-const tokenKey = async (raw64: string | undefined) => {
-  if (!raw64) {
-    return null;
-  }
-  let entry = tokenKeys.get(raw64);
-  if (!entry) {
-    const raw = bytesFromBase64(raw64);
-    if (raw.length !== 32) {
-      throw new Error("TOKEN_KEY must be base64 of 32 bytes");
-    }
-    const id = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", raw))).slice(0, 8);
-    entry = { id, key: await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]) };
-    tokenKeys.set(raw64, entry);
-  }
-  return entry;
-};
-
-const tokenAad = (fileId: string, sub: string, exp: number, keyId: string) =>
-  new TextEncoder().encode(`kurviq-scene-token:${fileId}:${sub}:${exp}:${keyId}`);
-
-/**
- * An author's refresh token, sealed by the retired live sync for one scene's
- * Durable Object: "<keyId>.<exp>.<iv>.<ciphertext>", bound to the file, the
- * account and the expiry (the lease). Only read now (the drain); nothing seals
- * new ones. `iat`: when the session was signed in (sign out everywhere).
- */
-export type SceneToken = { r: string; iat: number; exp: number };
-
-/** a sealed scene token's content, or null (another file or account, run out, or not sealed with our keys) */
-export const unsealSceneToken = async (env: AuthEnv, sealed: string, fileId: string, sub: string): Promise<SceneToken | null> => {
-  try {
-    const [keyId, expText, iv, data] = sealed.split(".");
-    const exp = Number(expText);
-    if (exp <= Date.now() || Number.isNaN(exp)) {
-      return null;
-    }
-    for (const raw of [env.TOKEN_KEY, env.TOKEN_KEY_PREVIOUS]) {
-      const entry = await tokenKey(raw);
-      if (entry?.id === keyId) {
-        const plain = await crypto.subtle.decrypt(
-          { name: "AES-GCM", iv: fromB64url(iv), additionalData: tokenAad(fileId, sub, exp, keyId) },
-          entry.key,
-          fromB64url(data),
-        );
-        const value = JSON.parse(new TextDecoder().decode(plain));
-        return { r: String(value.r), iat: Number(value.iat) || 0, exp };
-      }
-    }
-  } catch {}
-  return null;
-};
 
 /** Kurviq's grant at Google ends (sign out everywhere) */
 export const revokeAtGoogle = async (env: AuthEnv, refreshToken: string, timeoutMs = 15_000) => {
@@ -692,7 +624,10 @@ export const withoutEndedLegacy = async (request: Request, env: AuthEnv): Promis
     if (body && isSealed(body.session) && !(await legacyPassed(env, body.session, LOCAL_SESSION))) {
       const rest = { ...body };
       delete rest.session;
-      out = new Request(out, { body: JSON.stringify(rest) });
+      // a new body: the old Content-Length would no longer match it
+      const headers = new Headers(out.headers);
+      headers.delete("Content-Length");
+      out = new Request(out, { method: "POST", headers, body: JSON.stringify(rest) });
     }
   }
   return out;

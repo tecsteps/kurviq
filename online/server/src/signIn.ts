@@ -239,7 +239,7 @@ export const freshAccess = async (ctx: StateCtx, settings: SignInSettings, sessi
   }
   // the address' verification can change (the ID token of a refresh says)
   const claims = userOfIdToken(access.idToken);
-  if (claims && claims.email.toLowerCase() === session.user.email.toLowerCase() && claims.verified !== session.user.verified) {
+  if (claims?.email.toLowerCase() === session.user.email.toLowerCase() && claims.verified !== session.user.verified) {
     await userOf(ctx.sql, { sub: session.user.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatar, verified: claims.verified === true });
     session.user.verified = claims.verified === true;
   }
@@ -298,7 +298,7 @@ const takeOver = async (ctx: StateCtx, settings: SignInSettings, legacy: LegacyS
   if (await signedOutSince(ctx.sql, sub, legacy.iat)) {
     return null;
   }
-  const sameAddress = claims && claims.email.toLowerCase() === legacy.user.email.toLowerCase();
+  const sameAddress = claims?.email.toLowerCase() === legacy.user.email.toLowerCase();
   const verified = sameAddress ? claims.verified === true : legacy.user.verified === true;
   const row = await userOf(ctx.sql, { sub, email: legacy.user.email, name: legacy.user.name, avatar: legacy.user.avatarUrl, verified });
   const drive = access.scope ? grantsDrive(access.scope) : legacy.drive;
@@ -613,6 +613,18 @@ const sessionOfRoute = async ({ ctx, settings, request, origin, local }: RouteCt
   return resolveSession(ctx, settings, { kind: "web", presented: cookieToken(request, pageOrigin), legacyCookie: readCookie(request, LEGACY_COOKIE), origin: null });
 };
 
+/**
+ * The cookies of a browser's token answer: the new session's after a takeover
+ * (the old sealed cookie goes), the same one with its new expiry when the
+ * session was extended, else none.
+ */
+const tokenCookies = (request: Request, pageOrigin: string, session: Session, newToken: string | undefined, touched: boolean) => {
+  if (newToken) {
+    return [sessionCookie(pageOrigin, newToken, SLIDING_MS), plainCookie(pageOrigin, LEGACY_COOKIE, "", 0)];
+  }
+  return touched ? [sessionCookie(pageOrigin, cookieToken(request, pageOrigin)!, session.expiresAt - Date.now())] : [];
+};
+
 const authToken = async (route: RouteCtx) => {
   const { ctx, settings, local, origin } = route;
   const cors = local ? origin! : undefined;
@@ -642,12 +654,7 @@ const authToken = async (route: RouteCtx) => {
     // the token the install keeps: a new one after a takeover, else the same
     return json(200, { ...tokenAnswer(session, access), ...(newToken ? { session: newToken } : {}) }, [], cors);
   }
-  const cookies = newToken
-    ? [sessionCookie(pageOrigin, newToken, SLIDING_MS), plainCookie(pageOrigin, LEGACY_COOKIE, "", 0)]
-    : touched
-      ? [sessionCookie(pageOrigin, cookieToken(route.request, pageOrigin)!, session.expiresAt - Date.now())]
-      : [];
-  return json(200, tokenAnswer(session, access), cookies);
+  return json(200, tokenAnswer(session, access), tokenCookies(route.request, pageOrigin, session, newToken, touched));
 };
 
 const authLogout = async (route: RouteCtx) => {
@@ -788,7 +795,7 @@ const internalLogoutAll = async (request: Request, ctx: StateCtx, settings: Sign
 export const grantRevokerOf = async (ctx: StateCtx, userId: string): Promise<() => Promise<boolean>> => {
   const settings = signInSettings(ctx.config);
   if (!settings) {
-    return async () => false;
+    return () => Promise.resolve(false);
   }
   const tokens = new Set<string>();
   for (const session of await sealedTokensOf(ctx.sql, userId)) {

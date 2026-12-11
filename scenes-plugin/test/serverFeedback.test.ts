@@ -6,6 +6,8 @@
 //
 // The Postgres part needs a Postgres where it may make a scratch database:
 //   KURVIQ_TEST_PG=postgres://kurviq@127.0.0.1:55432/postgres
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -23,7 +25,7 @@ import { keyedHash as workerKeyedHash, senderKey as workerSenderKey } from "../.
 import { storeOnServer } from "../../online/worker/contact";
 import { pubFile } from "../../online/worker/pubLinks";
 import { runRetention as workerRetention } from "../../online/worker/retention";
-import { readTable, rowsOfWranglerJson } from "../../online/d1-export.mjs";
+import { exportTarget, readTable, rowsOfWranglerJson } from "../../online/d1-export.mjs";
 
 import type { Config } from "../../online/server/src/config";
 import type { Sql } from "../../online/server/src/db";
@@ -114,6 +116,30 @@ describe("the D1 export", () => {
     expect(rows).toHaveLength(1203);
     expect(asked).toHaveLength(3);
     expect(asked[0]).toBe("SELECT * FROM feedback ORDER BY id LIMIT 500 OFFSET 0");
+  });
+
+  it("writes only a .json file outside the repo, in a folder that exists", () => {
+    const outside = mkdtempSync(path.join(tmpdir(), "kq-d1-export-"));
+    const repo = mkdtempSync(path.join(tmpdir(), "kq-d1-repo-"));
+    try {
+      mkdirSync(path.join(repo, "online"));
+      symlinkSync(repo, path.join(outside, "into-repo"));
+      symlinkSync(path.join(repo, "x.json"), path.join(outside, "link.json"));
+      expect(exportTarget(path.join(outside, "d1.json"), repo)).toBe(path.join(realpathSync(outside), "d1.json"));
+      const refused = (argument: unknown) => exportTarget(argument, repo);
+      expect(refused(undefined)).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, "d1.txt"))).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, ".json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, "missing", "d1.json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(repo, "d1.json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(repo, "online", "..", "online", "d1.json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, "..", path.basename(repo), "d1.json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, "into-repo", "d1.json"))).toBeInstanceOf(Error);
+      expect(refused(path.join(outside, "link.json"))).toBeInstanceOf(Error);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 

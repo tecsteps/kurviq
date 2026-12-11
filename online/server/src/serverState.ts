@@ -37,8 +37,10 @@ export type WebHandler = (request: Request, ctx: StateCtx) => Promise<Response |
 
 const HANDLERS: WebHandler[] = [handleSignIn, handleAgentRoutes, handleFeedbackRoutes, handleStatsRoutes];
 
-/** the paths served here (anything else goes on to the scene API) */
-export const STATE_PATH = /^\/(?:auth\/|oauth\/|\.well-known\/(?:oauth-|openid-)|mcp(?:\/|$)|api\/feedback\/?$|api\/pub(?:\/|$)|internal\/(?:session|logout-all|stats|contact|pub)(?:\/|$))/;
+/** the paths served here (anything else goes on to the scene API): sign-in and agents, the APIs */
+const SIGN_IN_PATH = /^\/(?:auth\/|oauth\/|\.well-known\/(?:oauth-|openid-)|mcp(?:\/|$))/;
+const API_PATH = /^\/(?:api\/feedback\/?$|api\/pub(?:\/|$)|internal\/(?:session|logout-all|stats|contact|pub)(?:\/|$))/;
+export const STATE_PATH = { test: (path: string) => SIGN_IN_PATH.test(path) || API_PATH.test(path) };
 
 /** true when the request was one of these routes (answered) */
 export const handleServerState = async (ctx: StateCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {

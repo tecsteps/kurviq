@@ -351,9 +351,9 @@ const move = (n, version) => ({ el: rect("r1", n, version), base: 1, fields: ["x
   const inRoom = await socket(id, who);
   const waiting = await socket(id, who, false, { hello: false });
   assert.equal(await request("DELETE", `/api/scenes/${id}`, owner), 200);
-  check(await until(() => inRoom.closed.code !== null), "trash: the member's open socket is closed", inRoom.closed);
+  check(await until(() => inRoom.closed.code !== 0), "trash: the member's open socket is closed", inRoom.closed);
   await sayHello(waiting);
-  check(!waiting.inbox.some((m) => m.t === "init") && (await until(() => waiting.closed.code !== null)), "trash: a socket opened before it can't join after it", { inbox: waiting.inbox.map((m) => m.t), closed: waiting.closed });
+  check(!waiting.inbox.some((m) => m.t === "init") && (await until(() => waiting.closed.code !== 0)), "trash: a socket opened before it can't join after it", { inbox: waiting.inbox.map((m) => m.t), closed: waiting.closed });
   check((await socket(id, who)) === null, "trash: no new socket for a member");
   const save = { json: sceneJson([rect("r1", 500)]), batch: `t-${crypto.randomUUID()}` };
   check((await request("PUT", `/api/scenes/${id}`, who, { body: save })) === 404, "trash: a member's save is refused (404)");

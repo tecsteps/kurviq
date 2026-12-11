@@ -191,7 +191,7 @@ class Pairing {
   /** a tab went: the commands it was working on get no answer, the agent hears it now */
   closed(tab: Tab) {
     this.tabs.delete(tab);
-    for (const [id, entry] of [...this.pending]) {
+    for (const [id, entry] of this.pending) {
       if (entry.tab === tab) {
         this.settle(id, httpError(409, "The Kurviq tab was closed (or reloaded) while it worked on this. Check the scene with read_scene and try again."));
       }

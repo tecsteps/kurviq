@@ -57,13 +57,9 @@ export const readFile = async (file: unknown) => {
   throw missing(file);
 };
 
-export const writeFile = async (file: unknown) => {
-  throw missing(file);
-};
+export const writeFile = (file: unknown): Promise<never> => Promise.reject(missing(file));
 
 // scenes-mcp/media.mjs confines local paths with realpath first: no local files here either
-export const realpath = async (file: unknown) => {
-  throw missing(file);
-};
+export const realpath = (file: unknown): Promise<never> => Promise.reject(missing(file));
 
 export default { readFile, writeFile, realpath };

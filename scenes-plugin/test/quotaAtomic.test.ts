@@ -43,7 +43,7 @@ describe.skipIf(!BASE)("quotas in Postgres", () => {
     const owner = await user();
     const made = await Promise.all(Array.from({ length: 12 }, (_, i) => createSceneWithin(sql, owner, `Scene ${i}`, 5)));
     expect(made.filter(Boolean)).toHaveLength(5);
-    expect((await sql`select 1 from scenes where owner_id = ${owner}`).length).toBe(5);
+    expect(await sql`select 1 from scenes where owner_id = ${owner}`).toHaveLength(5);
   });
 
   it("stores no more image bytes than a scene and an account may hold; a refused image is left for files-gc", async () => {
@@ -57,7 +57,7 @@ describe.skipIf(!BASE)("quotas in Postgres", () => {
     expect(answers.filter((answer) => answer === "scene")).toHaveLength(5);
     expect(Number((await sql<{ bytes: number }[]>`select bytes from scenes where id = ${scene.id}`)[0].bytes)).toBe(300);
     const refused = files.filter((_, i) => answers[i] === "scene").map((one) => one.sha256);
-    expect((await sql`select 1 from file_blobs where sha256 in ${sql(refused)} and unused_since is not null`).length).toBe(5);
+    expect(await sql`select 1 from file_blobs where sha256 in ${sql(refused)} and unused_since is not null`).toHaveLength(5);
     // the same image again: already there, nothing to refuse
     const kept = files[answers.indexOf(null)];
     expect(await addFileWithin(sql, scene, kept, owner, limits)).toBeNull();

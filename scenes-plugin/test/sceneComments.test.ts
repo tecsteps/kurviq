@@ -5,10 +5,7 @@ import {
   authorKey,
   changeStamp,
   cleanComment,
-  commentReadable,
-  commenterReadableRefusal,
   commentsForAgents,
-  readableMatches,
   sha256Fallback,
   commenterRefusal,
   commentsKey,
@@ -222,26 +219,6 @@ describe("agents' comment operations", () => {
       expect.objectContaining({ element: "box", x: 188, y: 50, comments: [expect.objectContaining({ by: "Fabian (agent)", text: "Here" })] }),
     ]);
     expect(commentsForAgents(list, new Map())[0]).toMatchObject({ elementDeleted: true });
-  });
-});
-
-describe("readable parts (the server's check without the key)", () => {
-  const comment = cleanComment(reply("reply001", "thread01"))!;
-  it("match only the comment they describe", () => {
-    const readable = commentReadable(comment);
-    expect(readableMatches(comment, readable)).toBe(true);
-    expect(readableMatches({ ...comment, text: "forged" }, readable)).toBe(false);
-    expect(readableMatches({ ...comment, by: ann }, readable)).toBe(false);
-  });
-  it("let a commenter change only what is theirs", () => {
-    const before = commentReadable(comment);
-    expect(commenterReadableRefusal(null, before, bob.key)).toBeNull();
-    expect(commenterReadableRefusal(null, before, ann.key)).toMatch(/own/);
-    const edited = commentReadable({ ...comment, text: "Changed", u: 300 });
-    expect(commenterReadableRefusal(before, edited, bob.key)).toBeNull();
-    expect(commenterReadableRefusal(before, edited, ann.key)).toMatch(/author/);
-    const thread = cleanComment(root("thread01"))!;
-    expect(commenterReadableRefusal(commentReadable(thread), commentReadable({ ...thread, done: { name: "Bob", at: 1 }, u: 300 }), bob.key)).toBeNull();
   });
 });
 

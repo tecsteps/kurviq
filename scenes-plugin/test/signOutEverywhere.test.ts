@@ -90,11 +90,11 @@ describe("the revocation at Google", () => {
 
 describe("the answer of sign out everywhere", () => {
   it("says plainly what to do when Google couldn't be reached", () => {
-    const failed = logoutAllAnswer(false, 2);
-    expect(failed).toMatchObject({ ok: false, revokedAtGoogle: false, scenes: 2, removeAccess: GOOGLE_PERMISSIONS_URL });
+    const failed = logoutAllAnswer(false);
+    expect(failed).toMatchObject({ ok: false, revokedAtGoogle: false, removeAccess: GOOGLE_PERMISSIONS_URL });
     expect(failed.message).toContain("Google couldn't be reached");
     expect(failed.message).toContain("https://myaccount.google.com/permissions");
-    expect(logoutAllAnswer(true, 0)).toEqual({ ok: true, revokedAtGoogle: true, scenes: 0 });
+    expect(logoutAllAnswer(true)).toEqual({ ok: true, revokedAtGoogle: true });
   });
 });
 
@@ -119,6 +119,37 @@ describe("the account guard", () => {
     expect(metaKeys(db)).toEqual(["epoch", "sub"]);
     expect(await (await guard.fetch(new Request("https://account/epoch"))).json()).toEqual({ epoch: 5 });
   });
+
+  it("drops the retired live sync's scene lists and revocations (migration); the epoch stays", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+      CREATE TABLE scenes (id TEXT PRIMARY KEY, at INTEGER) WITHOUT ROWID;
+      CREATE TABLE connected (id TEXT PRIMARY KEY, at INTEGER) WITHOUT ROWID;
+      CREATE TABLE revocations (id TEXT PRIMARY KEY, epoch INTEGER) WITHOUT ROWID;
+    `);
+    db.prepare("INSERT INTO meta (k, v) VALUES ('epoch', '9'), ('sub', 'sub-1')").run();
+    db.prepare("INSERT INTO scenes (id, at) VALUES ('file-0123456789', 1)").run();
+    db.prepare("INSERT INTO revocations (id, epoch) VALUES ('file-0123456789', 9)").run();
+    const fake = fakeAccountCtx(db);
+    const guard = new AccountGuard(fake.ctx as any, {} as any);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as any[]).map((row) => String(row.name));
+    expect(tables).toEqual(["meta"]);
+    expect(await (await guard.fetch(new Request("https://account/epoch"))).json()).toEqual({ epoch: 9 });
+    expect((await guard.fetch(new Request("https://account/scenes-list", { method: "POST", body: "{}" }))).status).toBe(404);
+  });
+
+  it("raises the epoch on each sign out everywhere and lets it run out after 400 days", async () => {
+    const fake = fakeAccountCtx();
+    const guard = new AccountGuard(fake.ctx as any, {} as any);
+    const first = (await (await guard.fetch(new Request("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub: "sub-1" }) }))).json()) as any;
+    const second = (await (await guard.fetch(new Request("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub: "sub-1" }) }))).json()) as any;
+    expect(second.epoch).toBeGreaterThan(first.epoch);
+    expect(await fake.ctx.storage.getAlarm()).toBe(first.epoch + 400 * 24 * 3_600_000);
+    vi.spyOn(Date, "now").mockReturnValue(second.epoch + 401 * 24 * 3_600_000);
+    await guard.alarm();
+    expect(metaKeys(fake.db)).toEqual([]);
+  });
 });
 
 describe("POST /auth/logout-all", () => {
@@ -130,11 +161,10 @@ describe("POST /auth/logout-all", () => {
       get: () => ({
         fetch: async (_url: string, init: any) => {
           toAccount.push(JSON.parse(init.body));
-          return Response.json({ epoch: 7, scenes: [] });
+          return Response.json({ epoch: 7 });
         },
       }),
     };
-    env.SCENE = { idFromName: (name: string) => name, get: () => ({ fetch: async () => new Response("{}") }) };
     env.RELAY = {};
     const session = await sealLocalSession(env, {
       a: "access",
@@ -169,7 +199,7 @@ describe("POST /auth/logout-all", () => {
   it("Google answers: revoked, no further note", async () => {
     const { body, toAccount, calls } = await route([200]);
     expect(calls).toHaveLength(1);
-    expect(body).toEqual({ ok: true, revokedAtGoogle: true, scenes: 0 });
+    expect(body).toEqual({ ok: true, revokedAtGoogle: true });
     expect(toAccount).toEqual([{ sub: "sub-1" }]);
   });
 });

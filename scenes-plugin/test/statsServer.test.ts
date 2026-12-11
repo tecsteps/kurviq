@@ -249,7 +249,7 @@ describe.skipIf(!BASE)("the statistics in Postgres", () => {
     await store.flush();
     expect(await hourly("scenes_active")).toEqual([{ hour: "2026-12-10T10", dim: "all", value: 2 }]);
     expect(await hourly("live_sessions")).toEqual([{ hour: "2026-12-10T10", dim: "all", value: 3 }]);
-    expect((await sql`select period from stats_hll where period like 'scenes_hour|%'`).length).toBe(0);
+    expect(await sql`select period from stats_hll where period like 'scenes_hour|%'`).toHaveLength(0);
 
     now = Date.parse("2026-12-11T00:00:05Z");
     await store.close();
@@ -258,8 +258,8 @@ describe.skipIf(!BASE)("the statistics in Postgres", () => {
       ["scenes_active", 2],
       ["visitors", 2],
     ]);
-    expect((await sql`select 1 from stats_hll`).length).toBe(0);
-    expect((await sql`select 1 from stats_keys`).length).toBe(0);
+    expect(await sql`select 1 from stats_hll`).toHaveLength(0);
+    expect(await sql`select 1 from stats_keys`).toHaveLength(0);
   });
 
   it("answers the Worker's routes while statistics are on", async () => {
@@ -289,9 +289,9 @@ describe.skipIf(!BASE)("the statistics in Postgres", () => {
     await sql`insert into stats_hll (period, idx, rank) values ('v:2026-12-09', 1, 3) on conflict do nothing`;
     const before = (await sql`select 1 from stats_hourly`).length;
     await forgetOpenDays(sql);
-    expect((await sql`select 1 from stats_keys`).length).toBe(0);
-    expect((await sql`select 1 from stats_hll`).length).toBe(0);
-    expect((await sql`select 1 from stats_hourly`).length).toBe(before);
+    expect(await sql`select 1 from stats_keys`).toHaveLength(0);
+    expect(await sql`select 1 from stats_hll`).toHaveLength(0);
+    expect(await sql`select 1 from stats_hourly`).toHaveLength(before);
     const stop = initStats(sql, false, { close: false });
     await stop();
   });

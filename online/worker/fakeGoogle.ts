@@ -77,8 +77,9 @@
 //     X-Goog-Channel-ID, -Channel-Token, -Channel-Expiration, -Resource-ID,
 //     -Resource-URI, -Resource-State (sync, update, trash, untrash, remove),
 //     -Changed (content, properties, permissions, parents), -Message-Number.
-//   (Revisions, keepForever and watch channels serve live sync's scene object;
-//   they go when it goes.)
+//   (Watch channels served the retired live sync's scene objects, removed
+//   2026-12-11; they go with this fake's shrink in the phase 8 cleanup.
+//   Revisions and keepForever serve the agents' change tracking on Drive.)
 //
 // Not like Google (where a green test says least):
 //   - Everything is consistent at once: a new file is in files.list in the same

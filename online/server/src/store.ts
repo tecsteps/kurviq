@@ -252,7 +252,10 @@ export const addFile = async (sql: Sql, sceneId: string, file: FileRow, by: stri
  * checks and the write that follows them happen one at a time per account,
  * so parallel requests can't each see room for one more.
  */
-const lockQuota = (tx: Sql, userId: string) => tx`select pg_advisory_xact_lock(hashtextextended(${`quota:${userId}`}, 0))`;
+const lockQuota = (tx: Sql, userId: string) => {
+  const key = `quota:${userId}`;
+  return tx`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+};
 
 /** a scene of the account, if it has fewer than `max` (the trash counts); null: it has as many as it may */
 export const createSceneWithin = (sql: Sql, ownerId: string, name: string, max: number): Promise<SceneRow | null> =>

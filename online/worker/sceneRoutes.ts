@@ -1,13 +1,10 @@
 // Working together on a Drive scene (docs/relay/CONCEPT.md): the Worker's
-// routes in front of the scenes' memory-only relays (./relay.ts), the drain
-// of the retired live sync (./scene.ts) and the account guards (./account.ts).
+// routes in front of the scenes' memory-only relays (./relay.ts) and the
+// account guards (./account.ts).
 //
 //   POST /relay/<fileId>/ticket  a short-lived signed ticket for the scene's relay, after
 //                                asking Drive what the person may do (edit / comment / read)
 //   GET  /relay/<fileId>/live    the tab's WebSocket to the relay (?ticket=…)
-//   POST /live/drain             the retired live sync: the signed-in account's old scene
-//                                objects save what they still hold to Drive, then delete everything
-//   POST /drive/notify           Drive's push notifications for the retired live sync: answered, ignored
 //   POST /auth/logout-all        sign out everywhere
 //
 // Nothing is written here: Google's token comes from the encrypted session
@@ -40,11 +37,9 @@ import type { DriveAnswer } from "./driveApi";
 import { CLAIMS_HEADER } from "./relay";
 import type { RelayClaims, RelayRole } from "./relayRoom";
 import { authorKey } from "../../scenes-mcp/sceneComments.mjs";
-import { KEY_PROPERTY, LIVE_MARKER, keyIdOf, keyProperty, newKey, parseKeyProperty } from "../../scenes-plugin/src/online/sceneKey";
+import { KEY_PROPERTY, keyIdOf, keyProperty, newKey, parseKeyProperty } from "../../scenes-plugin/src/online/sceneKey";
 
 export type SceneRoutesEnv = AuthEnv & {
-  /** the retired live sync's scene objects (drain only, ./scene.ts) */
-  SCENE: DurableObjectNamespace;
   ACCOUNT: DurableObjectNamespace;
   /** one memory-only relay per Drive file (./relay.ts) */
   RELAY: DurableObjectNamespace;
@@ -85,7 +80,6 @@ export const answer = (ctx: Ctx, status: number, body: unknown) => {
 
 export const fail = (ctx: Ctx, status: number, code: string, error: string) => answer(ctx, status, { error, code });
 
-const sceneStub = (env: SceneRoutesEnv, fileId: string) => env.SCENE.get(env.SCENE.idFromName(fileId));
 const accountStub = (env: SceneRoutesEnv, sub: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(sub));
 
 /** the account's revocation epoch; throws when the guard can't be asked (callers answer 503: fail closed) */
@@ -100,6 +94,14 @@ const accountEpoch = async (env: SceneRoutesEnv, sub: string) => {
 /** this site's pages, or the local install */
 export const sameSite = (ctx: Ctx) =>
   ctx.origin === ctx.url.origin || (devGate(ctx.env, ctx.request) && !!ctx.env.DEV_ORIGIN && ctx.origin === ctx.env.DEV_ORIGIN);
+
+/** a sign-in that is over: 401, and a browser's cookie goes (the local install keeps none) */
+const signedOut = (ctx: Ctx, code: string, error: string) => {
+  if (!ctx.local) {
+    ctx.cookies.push(clearSessionCookie(ctx.request));
+  }
+  return fail(ctx, 401, code, error);
+};
 
 /**
  * The signed-in session with an access token good for 10 more minutes and a
@@ -116,10 +118,7 @@ export const signedIn = async (ctx: Ctx): Promise<{ session: Session; sealedLoca
     return fail(ctx, 503, "google-unreachable", "Google is not reachable");
   }
   if (fresh === "expired") {
-    if (!ctx.local) {
-      ctx.cookies.push(clearSessionCookie(ctx.request));
-    }
-    return fail(ctx, 401, "signed-out", "The sign-in has expired");
+    return signedOut(ctx, "signed-out", "The sign-in has expired");
   }
   // the account's id and the sign-in's time (sign out everywhere): older sessions sign in again
   if (!fresh.session.sub || !fresh.session.iat) {
@@ -136,10 +135,7 @@ export const signedIn = async (ctx: Ctx): Promise<{ session: Session; sealedLoca
   }
   const epoch = await accountEpoch(ctx.env, fresh.session.sub);
   if (epoch && (fresh.session.iat ?? 0) < epoch) {
-    if (!ctx.local) {
-      ctx.cookies.push(clearSessionCookie(ctx.request));
-    }
-    return fail(ctx, 401, "signed-out-everywhere", "Signed out everywhere: sign in again");
+    return signedOut(ctx, "signed-out-everywhere", "Signed out everywhere: sign in again");
   }
   return { session: fresh.session, sealedLocal };
 };
@@ -195,32 +191,6 @@ const sceneKeyOf = async (ctx: Ctx, fileId: string, token: string, file: any, cr
   return stored && !stored.copy ? { key: stored.key, keyId: stored.keyId } : null;
 };
 
-/**
- * A file the retired live sync saved (marked kurviqSync): its old scene
- * object saves what it still holds and deletes everything, with the token
- * of this request (an editor's), before anyone works on the file.
- */
-const drainMarked = async (ctx: Ctx, fileId: string, session: Session, file: any, role: RelayRole) => {
-  if (file.appProperties?.kurviqSync !== LIVE_MARKER || role !== "edit") {
-    return;
-  }
-  const result = await drainScene(ctx.env, fileId, session.sub!, session.a).catch(() => null);
-  if (result?.state === "empty" || result?.state === "drained") {
-    await accountStub(ctx.env, session.sub!)
-      .fetch("https://account/scene-drained", { method: "POST", body: JSON.stringify({ fileId }) })
-      .catch(() => null);
-  }
-};
-
-export type DrainResult = { fileId: string; state: "empty" | "drained" | "kept"; saved?: "version" | "copy"; reason?: string };
-
-/** one old scene object: save what it holds to Drive (with this token, or one it still holds), then delete everything */
-const drainScene = async (env: SceneRoutesEnv, fileId: string, sub: string, token: string): Promise<DrainResult> => {
-  const res = await sceneStub(env, fileId).fetch("https://scene/drain", { method: "POST", body: JSON.stringify({ fileId, sub, token }) });
-  const body = (await res.json().catch(() => ({}))) as Partial<DrainResult>;
-  return { fileId, state: body.state ?? "kept", ...(body.saved ? { saved: body.saved } : {}), ...(body.reason ? { reason: body.reason } : {}) };
-};
-
 // -----------------------------------------------------------------------------
 // routes
 // -----------------------------------------------------------------------------
@@ -236,7 +206,6 @@ const ticket = async (ctx: Ctx, fileId: string) => {
     return fileProblem(ctx, file);
   }
   const role = roleOf(file.data);
-  await drainMarked(ctx, fileId, session, file.data, role);
   const key = await sceneKeyOf(ctx, fileId, session.a, file.data, ctx.body.createKey === true && role === "edit");
   const whoKey = await authorKey(session.user.email);
   const claims: RelayTicket = {
@@ -282,35 +251,13 @@ const connect = async (ctx: Ctx, fileId: string) => {
   return ctx.env.RELAY.get(ctx.env.RELAY.idFromName(fileId)).fetch("https://relay/live", { headers });
 };
 
-/** the retired live sync: every old scene object the account guard knows drains (saves, then deletes everything) */
-const drain = async (ctx: Ctx) => {
-  const who = await signedIn(ctx);
-  if (who instanceof Response) {
-    return who;
-  }
-  const sub = who.session.sub!;
-  const account = accountStub(ctx.env, sub);
-  const listed = await account.fetch("https://account/scenes-list", { method: "POST", body: "{}" });
-  const { scenes = [] } = (await listed.json().catch(() => ({}))) as { scenes?: string[] };
-  const results: DrainResult[] = [];
-  for (const fileId of scenes.filter((id) => FILE_ID_RE.test(id))) {
-    const result = await drainScene(ctx.env, fileId, sub, who.session.a).catch(() => ({ fileId, state: "kept" as const, reason: "unavailable" })); // NOSONAR S9382: one at a time on purpose (each may upload to Drive)
-    results.push(result);
-    if (result.state !== "kept") {
-      await account.fetch("https://account/scene-drained", { method: "POST", body: JSON.stringify({ fileId }) }); // NOSONAR S9382: one at a time on purpose (follows its drain)
-    }
-  }
-  return answer(ctx, 200, { results, ...(who.sealedLocal ? { session: who.sealedLocal } : {}) });
-};
-
 /** where a person removes Kurviq's access at Google themselves */
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
 /** what sign out everywhere answers: whether Google confirmed, and if not, what the person can do */
-export const logoutAllAnswer = (revoked: boolean, scenes: number) => ({
+export const logoutAllAnswer = (revoked: boolean) => ({
   ok: revoked,
   revokedAtGoogle: revoked,
-  scenes,
   ...(revoked
     ? {}
     : {
@@ -321,10 +268,6 @@ export const logoutAllAnswer = (revoked: boolean, scenes: number) => ({
       }),
 });
 
-/**
- * Sign out everywhere: epoch raised, Kurviq revoked at Google (tried a few times within this request; the token
- * is never kept for a later try), the old scene objects told to drop this account's tokens
- */
 /** sign out everywhere with the sessions on the server (SERVER_STATE on): it ends them all, agents' tokens too, and revokes at Google */
 const logoutAllServer = async (ctx: Ctx) => {
   const ended = await logoutAllOnServer(
@@ -337,19 +280,19 @@ const logoutAllServer = async (ctx: Ctx) => {
   if (!ended) {
     return fail(ctx, 401, "signed-out", "Not signed in");
   }
-  return forgetOldScenes(ctx, ended.sub, ended.revoked);
+  return raiseEpoch(ctx, ended.sub, ended.revoked);
 };
 
-/** the account guard tells every old scene object it knows (tokens they still hold go) and retries until each confirmed */
-const forgetOldScenes = async (ctx: Ctx, sub: string, revoked: boolean) => {
-  const res = await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
-  const { scenes = [], epoch } = (await res.json().catch(() => ({}))) as { scenes?: string[]; epoch?: number };
-  await Promise.all(
-    scenes.map((fileId) => sceneStub(ctx.env, fileId).fetch("https://scene/forget", { method: "POST", body: JSON.stringify({ fileId, sub, epoch }) }).catch(() => null)),
-  );
-  return answer(ctx, 200, logoutAllAnswer(revoked, scenes.length));
+/** the account guard's epoch goes up: every session and relay ticket from before ends */
+const raiseEpoch = async (ctx: Ctx, sub: string, revoked: boolean) => {
+  await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
+  return answer(ctx, 200, logoutAllAnswer(revoked));
 };
 
+/**
+ * Sign out everywhere: epoch raised, Kurviq revoked at Google (tried a few times within this request; the token
+ * is never kept for a later try)
+ */
 const logoutAll = async (ctx: Ctx) => {
   if (serverStateOn(ctx.env)) {
     return logoutAllServer(ctx);
@@ -368,18 +311,15 @@ const logoutAll = async (ctx: Ctx) => {
   }
   const revoked = await revokeAtGoogleNow(ctx.env, session.r);
   if (!sub) {
-    return answer(ctx, 200, logoutAllAnswer(revoked, 0));
+    return answer(ctx, 200, logoutAllAnswer(revoked));
   }
-  return forgetOldScenes(ctx, sub, revoked);
+  return raiseEpoch(ctx, sub, revoked);
 };
 
 const dispatch = async (ctx: Ctx, action: string, fileId: string | null) => {
   try {
     if (action === "logout-all") {
       return await logoutAll(ctx);
-    }
-    if (action === "drain") {
-      return await drain(ctx);
     }
     return await ticket(ctx, fileId!);
   } catch (error: any) {
@@ -429,18 +369,11 @@ const routeOf = (pathname: string): { action: string; fileId: string | null } | 
   if (relay) {
     return { action: relay[2], fileId: relay[1] };
   }
-  if (pathname === "/auth/logout-all") {
-    return { action: "logout-all", fileId: null };
-  }
-  return pathname === "/live/drain" ? { action: "drain", fileId: null } : null;
+  return pathname === "/auth/logout-all" ? { action: "logout-all", fileId: null } : null;
 };
 
 export const handleSceneRoutes = async (request: Request, env: SceneRoutesEnv): Promise<Response | null> => {
   const url = new URL(request.url);
-  if (url.pathname === "/drive/notify") {
-    // channels the retired live sync opened run out within a day: answered (Google retries otherwise), never acted on
-    return new Response(null, { status: request.method === "POST" ? 200 : 405 });
-  }
   const route = routeOf(url.pathname);
   if (!route) {
     return null;

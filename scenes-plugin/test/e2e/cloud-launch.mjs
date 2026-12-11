@@ -108,7 +108,7 @@ ok(await inSpace(O, `a:${OWNER}`), "owner: still in the Drive space (not agreed 
 const me = await call(O, "GET", "/api/scenes/me");
 ok(me.json?.enabled === true && me.json?.consented === false, "the server offers the cloud, not agreed yet", me.json);
 ok(await until(O, () => /Import your 2 scenes from Google Drive\./.test(document.querySelector("[data-launch-banner]")?.textContent ?? "")), "the banner", await banner(O));
-ok(/^Kurviq now keeps scenes in its own cloud, with live collaboration\./.test((await banner(O)) ?? ""), "its words");
+ok(((await banner(O)) ?? "").startsWith("Kurviq now keeps scenes in its own cloud, with live collaboration."), "its words");
 
 // 2. someone who isn't an owner: nothing (flag owner)
 const ctxN = await browser.createIncognitoBrowserContext();

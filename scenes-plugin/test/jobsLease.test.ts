@@ -77,13 +77,13 @@ describe.skipIf(!BASE)("jobs with a lease in Postgres", () => {
     }
     expect(started).toBe(true);
     // the job is claimed, not locked: the deletion goes through while it runs
-    expect((await sql`select 1 from jobs where key = ${`drive-backup:${scene.id}`} and claim is not null`).length).toBe(1);
+    expect(await sql`select 1 from jobs where key = ${`drive-backup:${scene.id}`} and claim is not null`).toHaveLength(1);
     expect(await within(deleteAccountRows(sql, user.id), 5_000)).toBeTruthy();
     release();
     expect(await within(run, 5_000)).toBe(true);
     expect(wrote).toBe("ok"); // nothing to write any more: the scene is gone
-    expect((await sql`select 1 from jobs where key = ${`drive-backup:${scene.id}`}`).length).toBe(0);
-    expect((await sql`select 1 from drive_backup_scenes where user_id = ${user.id}`).length).toBe(0);
+    expect(await sql`select 1 from jobs where key = ${`drive-backup:${scene.id}`}`).toHaveLength(0);
+    expect(await sql`select 1 from drive_backup_scenes where user_id = ${user.id}`).toHaveLength(0);
   });
 
   it("a job moved while it runs runs again; a run that died is taken again after its lease; errors wait and are noted", async () => {
@@ -101,7 +101,7 @@ describe.skipIf(!BASE)("jobs with a lease in Postgres", () => {
     expect((await sql`select claim from jobs where key = 'test-moved'`)[0]).toEqual({ claim: null });
     expect(await runOneJob(ctx())).toBe(true);
     expect(runs).toBe(2);
-    expect((await sql`select 1 from jobs where key = 'test-moved'`).length).toBe(0);
+    expect(await sql`select 1 from jobs where key = 'test-moved'`).toHaveLength(0);
 
     // a claim whose run died: not taken before its lease ends, then again
     registerJob("test-died", async () => {});
@@ -110,7 +110,7 @@ describe.skipIf(!BASE)("jobs with a lease in Postgres", () => {
     expect(await runOneJob(ctx())).toBe(false);
     await sql`update jobs set claimed_until = now() - interval '1 second' where key = 'test-died'`;
     expect(await runOneJob(ctx())).toBe(true);
-    expect((await sql`select 1 from jobs where key = 'test-died'`).length).toBe(0);
+    expect(await sql`select 1 from jobs where key = 'test-died'`).toHaveLength(0);
 
     registerJob("test-fails", async () => {
       throw new Error("Drive said no");

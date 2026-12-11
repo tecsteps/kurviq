@@ -97,7 +97,8 @@ ok(me.user?.email === anna, "the Worker's cloud proxy knows the session (asked t
 
 // 2. the local install
 const state = "s".repeat(20);
-const local = await signIn(anna, `/auth/login?return=${encodeURIComponent(`${LOCAL}/x`)}&state=${state}`);
+const localReturn = encodeURIComponent(`${LOCAL}/x`);
+const local = await signIn(anna, `/auth/login?return=${localReturn}&state=${state}`);
 const fragment = new URLSearchParams(new URL(local.location ?? `${LOCAL}/`).hash.slice(1));
 const installToken = fragment.get("session");
 ok(fragment.get("kurviq-google") === "connected" && fragment.get("kurviq-state") === state && /^[A-Za-z0-9_-]{43}$/.test(installToken ?? ""), "the local install gets its session token in the fragment", local.location);

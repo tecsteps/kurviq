@@ -9,16 +9,18 @@ const INTRO = (app: string) => `# Kurviq: how to work with the user's drawings
 The user works in **Kurviq** (${app}), an Excalidraw with **scenes** (named
 drawings, URL \`${app}/<scene>\`). Scenes live in the user's browser and,
 if the user signed in with Google, in their Google Drive (one file per
-scene, in a folder "Kurviq"; scenes are shared with other people one by
-one). The MCP server gives you tools for it. The user is often **looking
-at Kurviq while you work** and edits by hand in between.
+scene, in a folder "Kurviq") or, for accounts that moved there, in Kurviq
+cloud on Kurviq's own server (\`app_status\` → \`home\`). Scenes are shared
+with other people one by one. The MCP server gives you tools for it. The
+user is often **looking at Kurviq while you work** and edits by hand in
+between.
 
 **You work through the user's open Kurviq tab.** Your MCP link belongs to
 one browser: every tool needs Kurviq open there (any scene). Your edits run
 in that tab with the real Excalidraw (text measured with the real fonts,
 real PNG images); the tab merges them into what the user is doing and saves
-them to Google Drive with the user's sign-in. Without sign-in
-(\`app_status\` → \`drive\`: "not connected") all scenes are local-only:
+them (to Google Drive with the user's sign-in, or to Kurviq cloud). Without
+sign-in (\`app_status\` → \`drive\`: "not connected") all scenes are local-only:
 they exist only in that browser, and you read and edit them there the same way.
 
 If a tool answers "Kurviq is not open", ask the user to open ${app} and

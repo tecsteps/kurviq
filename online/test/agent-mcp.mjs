@@ -156,17 +156,15 @@ ok(closed.status === 200 && /could not reach the user's browser/.test(toolText(c
 
 // ---- the tab connects
 const strangerPath = `/live/${b64url(randomBytes(24))}`;
+const strangerHeaders = await signed("GET", strangerPath);
 const stranger = await new Promise((resolve) => {
-  const signedHeaders = signed("GET", strangerPath);
-  signedHeaders.then((headers) => {
-    const ws = new WebSocket(BASE.replace(/^http/, "ws") + strangerPath, { headers: { Origin: "https://evil.example", ...headers } });
-    ws.once("unexpected-response", (_req, res) => resolve(res.statusCode));
-    ws.once("open", () => {
-      ws.close();
-      resolve("opened");
-    });
-    ws.once("error", (error) => resolve(error.message));
+  const ws = new WebSocket(BASE.replace(/^http/, "ws") + strangerPath, { headers: { Origin: "https://evil.example", ...strangerHeaders } });
+  ws.once("unexpected-response", (_req, res) => resolve(res.statusCode));
+  ws.once("open", () => {
+    ws.close();
+    resolve("opened");
   });
+  ws.once("error", (error) => resolve(error.message));
 });
 ok(stranger === 403, "a tab socket from another site is refused", stranger);
 const tab = await openTab(key);
@@ -218,7 +216,8 @@ if (SERVER && process.env.DATABASE_URL) {
   const postgres = require("postgres");
   const sql = postgres(process.env.DATABASE_URL, { onnotice: () => {} });
   const sub = `agent-e2e-${Date.now()}`;
-  const [user] = await sql`insert into users (google_sub, email, email_verified, name) values (${sub}, ${`${sub}@example.com`}, true, 'Agent E2E') returning id`;
+  const email = `${sub}@example.com`;
+  const [user] = await sql`insert into users (google_sub, email, email_verified, name) values (${sub}, ${email}, true, 'Agent E2E') returning id`;
   const sessionToken = b64url(randomBytes(32));
   await sql`insert into sessions (id_hash, user_id, kind, sealed_refresh_token, expires_at)
             values (${createHash("sha256").update(sessionToken).digest()}, ${user.id}, 'web', 'v1.unused.unused', now() + interval '1 day')`;

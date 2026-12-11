@@ -4,8 +4,7 @@
 //   /api/scenes/…    Kurviq cloud scenes: forwarded to the server on Hetzner (./cloud.ts)
 //   /relay/<fileId>/…  working together on a Drive scene: a ticket, the WebSocket to the
 //                    scene's memory-only relay (./sceneRoutes.ts, ./relay.ts)
-//   /live/drain      the retired live sync's scene objects save what they hold, then empty (./scene.ts)
-//   /drive/notify    Drive's push notifications of the retired live sync: answered, ignored
+//   /live/export/<id>  owners only: what one of the retired live sync's objects still holds (./sceneRoom.ts)
 //   /live/<key>      WebSocket of a Kurviq tab to its agent pairing (./pairing.ts)
 //   /mcp             remote MCP for agents (scenes-mcp/tools.mjs), answered
 //                    through the pairing's open Kurviq tab; agents sign in
@@ -43,6 +42,8 @@ import { base64FromBytes, readBytes } from "./bytes";
 import { FILE_ID_RE } from "./driveApi";
 import { AGENT_KEY_RE, bearerPairing, handleOAuth, pairingName, unauthorized, uploadPairing, uploadToken } from "./oauth";
 import { handleSceneRoutes } from "./sceneRoutes";
+import { handleSceneExport } from "./sceneRoom";
+import type { SceneExportEnv } from "./sceneRoom";
 import type { SceneRoutesEnv } from "./sceneRoutes";
 import { handlePublicApi, handleSharedPage } from "./shared";
 import { handlePubApi } from "./pubLinks";
@@ -66,7 +67,7 @@ import type { AuthEnv } from "./auth";
 import type { SharedEnv } from "./shared";
 
 export { Pairing } from "./pairing";
-export { SceneRoom } from "./scene";
+export { SceneRoom } from "./sceneRoom";
 export { SceneRelay } from "./relay";
 export { AccountGuard } from "./account";
 export { Stats } from "./stats";
@@ -84,7 +85,7 @@ declare const __KURVIQ_DEV__: boolean;
  */
 export const FakeGoogle = __KURVIQ_DEV__ ? FakeGoogleStore : class extends DurableObject {};
 
-type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
+type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & SceneExportEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
   ASSETS: Fetcher;
   PAIRING: DurableObjectNamespace;
   /** canonical host (www and workers.dev redirect there), e.g. kurviq.com */
@@ -460,6 +461,24 @@ const countedRoute = async (request: Request, env: Env): Promise<Response | null
 /** Kurviq's server: R2 for it, signed by it (./blobs.ts), and the cloud scenes on Hetzner (./cloud.ts) */
 const serverRoute = async (request: Request, env: Env, url: URL): Promise<Response | null> => (await handleBlobs(request, env, url)) ?? handleCloud(request, env, url);
 
+/** the remote MCP's routes (/mcp, its uploads, the old upload link); null: none of them */
+const mcpRoute = async (request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null> => {
+  // uploads of a signed-in agent: /mcp/upload/<token> (curl can't sign in; the token names the pairing, for a week)
+  const signedUpload = /^\/mcp\/upload\/([^/]+)\/?$/.exec(url.pathname);
+  if (signedUpload) {
+    return handleSignedUpload(request, env, signedUpload[1]);
+  }
+  // the old link: /mcp/<key>/upload (refused without reading the body)
+  if (/^\/mcp\/[^/]+\/upload\/?$/.test(url.pathname)) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS });
+    }
+    return withCors(new Response(JSON.stringify({ error: legacyRefused(url.origin) }), { status: 410, headers: { "Content-Type": "application/json" } }));
+  }
+  const mcp = /^\/mcp(?:\/([^/]*))?\/?$/.exec(url.pathname);
+  return mcp ? handleMcpRoute(request, env, ctx, url, mcp) : null;
+};
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // a development configuration (the fake Google) never serves a non-local host
@@ -495,6 +514,11 @@ export default {
       return counted;
     }
 
+    const exported = await handleSceneExport(request, env);
+    if (exported) {
+      return exported;
+    }
+
     const live = /^\/live\/([^/]+)$/.exec(url.pathname);
     if (live) {
       return handleLiveRoute(request, env, url, live[1]);
@@ -505,25 +529,7 @@ export default {
       return oauth;
     }
 
-    // uploads of a signed-in agent: /mcp/upload/<token> (curl can't sign in; the token names the pairing, for a week)
-    const signedUpload = /^\/mcp\/upload\/([^/]+)\/?$/.exec(url.pathname);
-    if (signedUpload) {
-      return handleSignedUpload(request, env, signedUpload[1]);
-    }
-    // the old link: /mcp/<key>/upload (refused without reading the body)
-    if (/^\/mcp\/[^/]+\/upload\/?$/.test(url.pathname)) {
-      if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: CORS });
-      }
-      return withCors(new Response(JSON.stringify({ error: legacyRefused(url.origin) }), { status: 410, headers: { "Content-Type": "application/json" } }));
-    }
-
-    const mcp = /^\/mcp(?:\/([^/]*))?\/?$/.exec(url.pathname);
-    if (mcp) {
-      return handleMcpRoute(request, env, ctx, url, mcp);
-    }
-
-    return handlePageRoutes(request, env, ctx, url);
+    return (await mcpRoute(request, env, ctx, url)) ?? handlePageRoutes(request, env, ctx, url);
   },
 
   // hourly (wrangler.jsonc triggers): feedback older than 2 years, contact messages older than 1 year are deleted,
