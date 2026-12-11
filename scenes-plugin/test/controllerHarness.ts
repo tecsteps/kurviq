@@ -297,6 +297,8 @@ export const controllerHarness = async ({ online = false, setup, attached }: {
     "./homes/drive": { driveHome: drive.home },
     // a "c:" space would take the cloud home: these tests run in Drive spaces
     "./homes/cloud": { cloudHome: drive.home },
+    // and the words of a Drive space (./remoteWords.ts)
+    "./remoteWords": { REMOTE: { cloud: false, name: "Google Drive", short: "Drive", start: "Drive", your: "your Google Drive" } },
     "./merge": mergeModule,
     "./opQueue": { OpQueue },
     "./spaces": { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, spaceAccountOf, UNTITLED },

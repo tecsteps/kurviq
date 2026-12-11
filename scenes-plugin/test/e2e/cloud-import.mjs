@@ -2,6 +2,10 @@
 // Drive" by its address (?dialog=import), sees its scene files in (fake) Drive, imports them (one with an
 // image and a comment, one whose name it has in the cloud already), finds them on the server, imports again
 // (unchanged), imports a file changed in Drive (merged), and can only copy a file someone else owns.
+// Then the old links of an imported file (concept, "Import": they lead to the imported scene): the owner's
+// /s/<driveFileId>/… and short link open the cloud scene; someone without access (signed in or out) gets
+// the Drive page as before and learns nothing of the cloud scene (no id, no name); added to the scene, or
+// with the scene link-readable, they are led to it too.
 // Real Worker (CLOUD_SCENES on, CLOUD_ORIGIN = a local server) + fake Google: KURVIQ_URL
 // (default http://localhost:8790), CHROME.
 // Usage: node cloud-import.mjs
@@ -203,6 +207,71 @@ ok(((await serverJson(P, copy?.id)).elements ?? []).length === 2, "the copy has 
 // 6. Drive files are never written by the import (their content)
 const after = await admin(`file?fileId=${theirs.id}`);
 ok(after.md5Checksum === theirs.md5Checksum && after.headRevisionId === theirs.headRevisionId, "the other's file in Drive is unchanged", after);
+
+// 7. old links of the imported file
+const LINK = `/s/${plan.id}/${encodeURIComponent(PLAN)}`;
+const sceneId = planScene.id;
+/** a page load without a sign-in: where it goes (302) and whether it names the cloud scene */
+const signedOut = async (path) => {
+  const res = await fetch(`${BASE}${path}`, { redirect: "manual" });
+  const body = res.status === 200 ? await res.text() : "";
+  return { status: res.status, location: res.headers.get("location"), names: body.includes(sceneId) || body.includes(PLAN) };
+};
+const lookup = (page) => page.evaluate(async (id) => (await fetch(`/api/scenes/drive/${id}/scene`)).status, plan.id);
+/** opens a link in the page: where the app ends up */
+const visit = async (page, path) => {
+  await page.goto(`${BASE}${path}`, { waitUntil: "domcontentloaded" });
+  await until(page, () => !!window.__scenes?.getApi() && !window.__scenes.getState().busy);
+  await sleep(1500);
+  await until(page, () => !!window.__scenes?.getApi() && !window.__scenes.getState().busy);
+  return page.evaluate(() => ({ path: decodeURIComponent(location.pathname), space: localStorage.getItem("kurviq-space") ?? localStorage.getItem("kurviq-own-space"), current: window.__scenes?.getState().current ?? null, html: document.documentElement.outerHTML }));
+};
+
+let out = await signedOut(LINK);
+ok(out.status === 200 && !out.location && !out.names, "signed out, the scene private: the Drive page, naming no cloud scene", out);
+ok((await fetch(`${BASE}/api/scenes/drive/${plan.id}/scene`)).status === 404, "signed out: the lookup says nothing");
+
+let seen = await visit(P, LINK);
+ok(seen.path === `/${PLAN}` && seen.current === PLAN && seen.space === `c:${A}`, "the owner's old link opens the imported cloud scene", { path: seen.path, current: seen.current, space: seen.space });
+
+const Q = await (await browser.createIncognitoBrowserContext()).newPage();
+watch(Q, "Q");
+await Q.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+await signIn(Q, B);
+ok(await inSpace(Q, `c:${B}`), "someone else signed in with Kurviq cloud");
+ok((await lookup(Q)) === 404, "without access: the lookup is a 404 like for any file");
+seen = await visit(Q, LINK);
+ok(seen.path.startsWith(`/s/${plan.id}/`) && !seen.html.includes(sceneId), "without access: the Drive link stays (no cloud scene named)", { path: seen.path, space: seen.space });
+
+// a short link to the imported file (claimed in Drive's time, with the person's Google token)
+const SHORT = `imported-${RUN}`;
+const claimed = await fetch(`${BASE}/api/pub`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${await tokenOf(A)}`, Origin: BASE },
+  body: JSON.stringify({ fileId: plan.id, name: SHORT }),
+});
+ok(claimed.status === 200, "a short link for the Drive file", claimed.status);
+out = await signedOut(`/pub/${SHORT}`);
+ok(out.status === 200 && !out.names, "signed out: the short link names no private cloud scene", out);
+seen = await visit(P, `/pub/${SHORT}`);
+ok(seen.path === `/${PLAN}` && seen.current === PLAN, "the owner's short link opens the cloud scene", { path: seen.path, current: seen.current });
+
+// added to the scene: led there too
+const added = await P.evaluate(async ([id, email]) => (await fetch(`/api/scenes/${id}/members`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, role: "read" }) })).status, [sceneId, B]);
+ok(added === 200, "the owner adds the other account (Can view)", added);
+ok((await lookup(Q)) === 200, "with access: the lookup names the scene");
+seen = await visit(Q, LINK);
+ok(seen.path.startsWith(`/s/${sceneId}/`) && seen.space === `k:${sceneId}`, "with access: the old link opens the cloud scene", { path: seen.path, space: seen.space });
+
+// link-readable: everyone is led to it, signed out too
+const opened = await P.evaluate(async (id) => (await fetch(`/api/scenes/${id}/sharing`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ linkAccess: "read" }) })).status, sceneId);
+ok(opened === 200, "the owner opens the link access", opened);
+out = await signedOut(LINK);
+ok(out.status === 302 && out.location === `/s/${sceneId}/${encodeURIComponent(PLAN)}`, "signed out, link-readable: to the cloud scene's link", out);
+out = await signedOut(`${LINK}?present`);
+ok(out.location?.endsWith("?present"), "the query comes along", out);
+out = await signedOut(`/pub/${SHORT}`);
+ok(out.status === 200 && out.names, "the short link names the link-readable cloud scene", out);
 
 ok(errors.length === 0, "no page errors", errors);
 await browser.close();

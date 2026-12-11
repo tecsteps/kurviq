@@ -11,6 +11,8 @@
   },
   "devDependencies": {
     "esbuild": "0.25.10",
+    "lucide-static": "1.90.0",
+    "simple-icons": "16.40.0",
     "wrangler": "4.42.0"
   }
 }

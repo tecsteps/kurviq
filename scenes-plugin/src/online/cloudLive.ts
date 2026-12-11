@@ -512,6 +512,7 @@ class CloudLive implements HomeLive {
         stashing: (name) => this.stashing(name),
         settle: (name) => this.settle(name),
         agentEdit: this.agentEdit,
+        agentLive: (name) => this.agentLive(name),
       };
       scenesController.subscribe(() => this.follow());
       connection.subscribe(() => this.follow());
@@ -544,6 +545,10 @@ class CloudLive implements HomeLive {
   private follow() {
     const name = this.target();
     if (name !== this.ended) {
+      // the ended session's word ("moved to the trash") was about that scene: not about one kept here now, or another
+      if (this.ended !== null && !this.session && this.view.get().notice) {
+        this.setView({ ...this.view.get(), notice: null });
+      }
       this.ended = null;
     }
     const s = this.session;
@@ -2055,6 +2060,11 @@ class CloudLive implements HomeLive {
    * right now (offline, reconnecting, paused): applied, and sent later as
    * ordinary changes (the agent's presence is only for the moment).
    */
+  private agentLive(name: string) {
+    const s = this.session;
+    return !!s && s.name === name && s.joined && !s.closed && !s.paused && this.api?.getAppState().name === name;
+  }
+
   readonly agentEdit = (apply: () => void) => {
     const s = this.session;
     if (!s?.joined || s.closed || s.paused || this.api?.getAppState().name !== s.name) {

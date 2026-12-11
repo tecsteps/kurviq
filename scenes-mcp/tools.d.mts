@@ -13,4 +13,6 @@ export declare const createScenesMcp: (options: {
   leanReads?: boolean;
   localFiles?: boolean;
   sendFeedback?: ((report: unknown) => Promise<{ id: number } | { error: string }>) | null;
+  /** where "lucide:" / "simple-icons:" icons come from: <iconBase>/<set>/<name>.svg (null: the icon sets' CDNs) */
+  iconBase?: string | null;
 }) => unknown;

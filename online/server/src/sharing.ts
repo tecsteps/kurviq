@@ -10,6 +10,8 @@
 //   GET    /api/scenes/unread                unread comment threads per scene ({scenes: {<id>: n}})
 //   GET    /api/scenes/drive/<driveFileId>   the link-readable cloud scene imported from that Drive file, or (a cloud
 //                                            scene's id) that scene itself (short links)
+//   GET    /api/scenes/drive/<driveFileId>/scene  the cloud scene imported from that Drive file, for whoever may
+//                                            read it (old /s/<driveFileId>/… links lead there); 404 for everyone else
 //   GET    /api/scenes/<id>/short-link       {name, role, entry, linkAccess}: its short link kurviq.com/pub/<name> (null: none)
 //   PUT    /api/scenes/<id>/short-link       {name}: give it this short link (Can edit by their own entry; its old one is freed)
 //   DELETE /api/scenes/<id>/short-link       free its short link (Can edit by their own entry)
@@ -32,7 +34,7 @@ import { refreshRoles, requireUser, sceneFor } from "./api";
 import { HttpError, json, readJson } from "./http";
 import { claimPubName, pubNameOf, publicCloudScene } from "./pubLinks";
 import { accountLimits } from "./rateLimit";
-import { inviteeOf, sceneById } from "./store";
+import { inviteeOf, sceneById, userOf } from "./store";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -313,6 +315,36 @@ const importedPublic = async (ctx: Ctx, res: ServerResponse, driveFileId: string
   json(res, 200, scene);
 };
 
+/**
+ * GET /api/scenes/drive/<driveFileId>/scene: the cloud scene its owner
+ * imported from that Drive file (concept, "Import": old /s/<driveFileId>/…
+ * links lead to it), {id, name}, for whoever may read it now: the owner,
+ * people added, anyone through the link access. Not imported, in the trash,
+ * or not readable by me: the same 404, so no one without access learns the
+ * scene's id or name, or that it exists.
+ */
+const importedScene = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, driveFileId: string) => {
+  const none = new HttpError(404, "No cloud scene for this file");
+  if (!DRIVE_ID_RE.test(driveFileId)) {
+    throw none;
+  }
+  const [row] = await ctx.sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
+  if (!row) {
+    throw none;
+  }
+  const me = id.user ? await userOf(ctx.sql, id.user) : null;
+  const found = await sceneFor(ctx, row.scene_id, me, "scene.read").catch((error: unknown) => {
+    if (error instanceof HttpError) {
+      return null; // no access: answered as if there were no such scene
+    }
+    throw error;
+  });
+  if (!found || found.scene.trashed_at) {
+    throw none;
+  }
+  json(res, 200, { id: found.scene.id, name: found.scene.name });
+};
+
 /** GET /api/scenes/<id>/short-link: its short name, my role, the link access */
 const readShortLink = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
   const me = await requireUser(ctx, id);
@@ -347,7 +379,7 @@ const freeShortLink = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sc
 };
 
 const SCENE_ROUTE = /^\/api\/scenes\/([0-9a-f-]{36})\/(members|sharing|reads|public|short-link)\/?$/;
-const DRIVE_ROUTE = /^\/api\/scenes\/drive\/([^/]+)$/;
+const DRIVE_ROUTE = /^\/api\/scenes\/drive\/([^/]+)(\/scene)?$/;
 
 type Handler = (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL, sceneId: string) => Promise<void>;
 
@@ -384,7 +416,7 @@ export const handleSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: Inco
     if (method !== "GET") {
       throw new HttpError(405, "Not allowed");
     }
-    await importedPublic(ctx, res, drive[1]);
+    await (drive[2] ? importedScene(ctx, id, res, drive[1]) : importedPublic(ctx, res, drive[1]));
     return true;
   }
   const match = SCENE_ROUTE.exec(url.pathname);

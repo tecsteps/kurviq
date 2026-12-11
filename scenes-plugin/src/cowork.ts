@@ -1084,6 +1084,44 @@ export const editSceneOnDrive = async (
   }
 };
 
+/** a cloud scene open and live in this tab: an agent's edit of it by name goes through the room (D58) */
+export const editsLive = (name: string) =>
+  inCloud && scenesController.getState().current === name && !!scenesController.liveHooks?.agentLive?.(name);
+
+/**
+ * edit_scene(name) of the cloud scene open and live in this tab: the edit
+ * goes onto the canvas the way edit_open_scene's does (merged with what the
+ * user does, sent to the room as the agent's, so the others see the agent),
+ * checked first against the agent's version (conflictBase) like the REST
+ * save. The result is a detached edit's: the version is the room's seq once it
+ * confirmed the edit (null: the connection went meanwhile, the edit goes when
+ * it is back). The scene closed meanwhile: saved through the REST API instead.
+ */
+export const editLiveScene = async (command: SceneEditCommand, convert: (elements: any[]) => Promise<any[]>) => {
+  const { name } = command;
+  // the check and the edit see the same canvas (nothing is awaited between them)
+  const checked = checkConflictsHere(command, requireApi().getSceneElementsIncludingDeleted());
+  const { type: _type, conflictBase: _base, ...operations } = checked.command;
+  let edited;
+  try {
+    edited = await editOpenScene({ ...operations, type: "edit", expectScene: name }, convert);
+  } catch (error) {
+    if (scenesController.getState().current !== name) {
+      return editSceneOnDrive(command, convert); // switched before anything was applied
+    }
+    throw error;
+  }
+  const { scene: _scene, dirty: _dirty, autoSync: _autoSync, syncStatus: _status, ...result } = edited;
+  const version = (await scenesController.liveHooks?.flush(name)) ?? null;
+  return {
+    ...result,
+    ...(checked.conflicts.length ? { conflicts: checked.conflicts } : {}),
+    ...(version === null ? {} : versionNames(version, null)),
+    changed: true,
+    home: "Kurviq cloud",
+  };
+};
+
 type CommentAuthor = { name: string; key: string };
 
 /** comments an agent writes carry the signed-in person's name (marked as agent) */

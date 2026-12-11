@@ -7,5 +7,5 @@ import { currentSpace } from "./storage";
 const cloud = isCloudSpace(currentSpace);
 
 export const REMOTE = cloud
-  ? { cloud: true, name: "Kurviq cloud", short: "the cloud", your: "your Kurviq cloud" }
-  : { cloud: false, name: "Google Drive", short: "Drive", your: "your Google Drive" };
+  ? { cloud: true, name: "Kurviq cloud", short: "the cloud", start: "Kurviq cloud", your: "your Kurviq cloud" }
+  : { cloud: false, name: "Google Drive", short: "Drive", start: "Drive", your: "your Google Drive" };

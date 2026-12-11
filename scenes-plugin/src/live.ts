@@ -45,6 +45,8 @@ import {
   editLocalScene,
   editOpenScene,
   editSceneOnDrive,
+  editLiveScene,
+  editsLive,
   readLocalScene,
   readOpenScene,
   saveLocalScene,
@@ -573,25 +575,37 @@ const showLive = async (elements: any[]) => {
   }
 };
 
+/** where this tab's scenes are kept, as agents are told: "Kurviq cloud" (Kurviq's server) or "Google Drive" */
+const HOME = inCloud ? "Kurviq cloud" : "Google Drive";
+/** the same, short: in sentences about syncing */
+const HOME_SHORT = inCloud ? "Kurviq cloud" : "Drive";
+
+/** how scenes sync, for agents (app_status): cloud scenes are live, Drive scenes have the pen */
+const AUTO_SYNC_INFO = inCloud
+  ? `The scene open in the app is live in Kurviq cloud: its changes (the user's and agents') reach everyone who has it open at once. Other scenes: the app saves local changes to Kurviq cloud by itself (about ${IDLE_PUSH_MS / 1000} s after the last edit) and takes in changes made elsewhere, unless auto-sync is off for that scene. Local-only scenes are never synced. Agents don't need to push. ` +
+    "Several people (and agents) can edit a cloud scene at the same time; what each may do follows their role in it (Can view, Can comment, Can edit)."
+  : `The app pushes local changes of a scene to Drive by itself (about ${IDLE_PUSH_MS / 1000} s after the last edit) and pulls/merges Drive changes within about a minute (agent edits at once), unless auto-sync is off for that scene. Local-only scenes are never synced. Agents don't need to push. ` +
+    "One person edits a Drive scene at a time (the pen): everyone else who has it open sees it read only and follows the changes live. Agent edits go only through the tab that holds the pen; otherwise the tool says who is editing.";
+
 const driveStatus = (sync: ReturnType<typeof scenesController.getState>["sync"]) => {
   if (sync.notConnected) return "not connected (all scenes stay in the user's browser, local-only)";
   if (sync.readOnly) return `read only: ${sync.readOnly} (scenes can be read, not changed)`;
   if (sync.driveOnline === false) return "offline";
   if (sync.driveOnline) return "online";
   if (sync.lastCheckedAt) return "unknown";
-  return `checking (the first check with ${inCloud ? "Kurviq cloud" : "Drive"} hasn't finished yet)`;
+  return `checking (the first check with ${HOME_SHORT} hasn't finished yet)`;
 };
 
 /** a scene's row in the status: its sync status, local-only as its own field, notes for agents */
 const sceneRow = ({ name, status, pendingRename, localOnly }: ReturnType<typeof scenesController.getState>["list"][number]) => {
   const notes: string[] = [];
   if (localOnly) {
-    notes.push("only in the user's browser, never synced to Drive");
+    notes.push(`only in the user's browser, never synced to ${HOME_SHORT}`);
   } else if (!scenesController.autoSyncFor(name!)) {
     notes.push("auto-sync off");
   }
   if (pendingRename) {
-    notes.push(`rename in Drive pending, still "${pendingRename}" there`);
+    notes.push(`rename in ${HOME_SHORT} pending, still "${pendingRename}" there`);
   }
   return { name: name!, status, localOnly: !!localOnly, ...(notes.length ? { note: notes.join("; ") } : {}) };
 };
@@ -610,7 +624,7 @@ const status = () => {
     customFonts: customFonts.list().map((font) => font.family),
     drive: driveStatus(sync),
     // where the user's scenes are kept: "Kurviq cloud" (Kurviq's server) or "Google Drive"; the field "drive" is its status
-    home: inCloud ? "Kurviq cloud" : "Google Drive",
+    home: HOME,
     // whose scenes this tab shows: each Google account has its own in the browser (null: scenes made signed out)
     account: spaceAccount ?? connection.getState().user?.email ?? null,
     space: spaceOf(),
@@ -625,9 +639,7 @@ const status = () => {
     visible: document.visibilityState === "visible",
     // one row per scene: status synced / ahead (not pushed) / behind / diverged / conflict / local-only
     scenes: list.filter((item) => item.name !== null).map(sceneRow),
-    autoSyncInfo:
-      `The app pushes local changes of a scene to Drive by itself (about ${IDLE_PUSH_MS / 1000} s after the last edit) and pulls/merges Drive changes within about a minute (agent edits at once), unless auto-sync is off for that scene. Local-only scenes are never synced. Agents don't need to push. ` +
-      "One person edits a Drive scene at a time (the pen): everyone else who has it open sees it read only and follows the changes live. Agent edits go only through the tab that holds the pen; otherwise the tool says who is editing.",
+    autoSyncInfo: AUTO_SYNC_INFO,
   };
 };
 
@@ -937,15 +949,17 @@ const runCommand = async (command: Command) => {
   if (command.type === "upload") return uploadCommandFile(command);
   switch (command.type) {
     case "flush":
-      return scenesController.flush(command.name);
+      // where the scene is kept goes with it: the agent's answers name it (scenes-mcp/tools.mjs homeOf)
+      return { ...(await scenesController.flush(command.name)), home: HOME };
     case "scene-edit": {
       // comments alone: also where the user may only comment (live sync checks that)
       if (!commentsOnly(command)) {
         await refuseIfReadOnly(command.name);
       }
+      // the cloud scene open and live here: through the room, so the others see the agent (D58)
       const run = onceForRequest(
         command.requestId,
-        () => queueEdit(() => editSceneOnDrive(command, convertMcpElements)),
+        () => queueEdit(() => (editsLive(command.name) ? editLiveScene : editSceneOnDrive)(command, convertMcpElements)),
         async () => JSON.parse((await remoteScenes.load(command.name)).json).elements || [],
       );
       // saved to Drive from this tab: no server announces it, sync right away

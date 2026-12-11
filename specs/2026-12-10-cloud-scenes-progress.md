@@ -366,12 +366,12 @@ Fixes of 1–5 and the comment-thread URL of 6 (2026-12-11, live room, comments 
 | 4a | read_scene / edit_scene while drawing by hand | passed | A concurrent edit with an old basedOn is applied, with a WARNING that lists exactly the hand-drawn diamond |
 | 4b | read_scene(since) reports exactly the hand changes | passed | 1 modified ellipse, changedFields [x,y] |
 | 4c | Stale basedOn returns conflicts | passed | The update was rejected as a conflict; the scene is unchanged |
-| 4d | Agent cursor and glow in a second context | **failed** | See failure 1 |
+| 4d | Agent cursor and glow in a second context | **failed**, fixed locally (2026-12-11, not yet deployed) | See failure 1. `edit_scene(name)` of the scene open and live in the tab now goes the live way (`editLiveScene`, cowork.ts). The server's REST save of kind `agent` now carries the agent in `applied`, as `api-<user>:agent`, so a scene that is not open shows the agent as well. cloud-agent.mjs 2b/2c. Check again on prod after the deploy |
 | 4e | Remote MCP | skipped | Needs pairing again (/mcp) |
 | 5a | Import of the real Drive folder (`?dialog=import`) | passed, 10/10 | 14:40:50–14:43:20 (about 2.5 min). Table below |
 | 5b | Re-import is a no-op | passed | "Imported, unchanged" ×10. Forcing all 10 again gave "Unchanged: 10", and every scene stayed at version 1 |
-| 5c | Old `/s/<driveFileId>/…` links | **failed / not built** | See failure 2. Signed out, the Drive viewer works (the cloud copies are private, so no redirect per D19) |
-| 5d | Short links | partly | `/pub/oredev` and `/pub/how-to-make-your-whole-company-ai-ready` still open the Drive files. A short link to a link-readable cloud scene was not tested: it needs sharing changed on one of Fabian's scenes (declined) |
+| 5c | Old `/s/<driveFileId>/…` links | **failed / not built**, fixed locally (2026-12-11, not yet deployed) | See failure 2. The Worker now answers 302 to `/s/<sceneId>/<name>` (query kept) for anyone who may read the imported scene: link-readable through the public lookup, otherwise signed in through the server's `GET /api/scenes/drive/<id>/scene` (same 404 for no access, trashed, never imported). Everyone else gets the Drive page as before, which names no cloud scene. Works in both SERVER_STATE modes. Tests: importedLinks.test.ts, cloud-import.mjs step 7. Signed out, the Drive viewer works (the cloud copies are private, so no redirect per D19) |
+| 5d | Short links | partly; locally covered (2026-12-11) | A short link to an imported Drive file now leads whoever may read the cloud scene there (the URL stays `/pub/<name>`; the page names the cloud id only to them). cloud-import.mjs step 7, cloud-agent.mjs step 3. `/pub/oredev` and `/pub/how-to-make-your-whole-company-ai-ready` still open the Drive files. A short link to a link-readable cloud scene was not tested: it needs sharing changed on one of Fabian's scenes (declined) |
 | 5e | md5 of the originals before and after | passed | All 11 unchanged (14:38, 14:43, 15:01, 15:07). The server's `--drive-backup-check` agrees: md5AtImport = md5Now for all 10 |
 | 5f | Side-by-side render | passed | PHP2Shell and MyScene, Drive file vs cloud scene (26-render-*.png). The only difference is the PHP2Shell custom fonts, which are missing in the guest render of the Drive file because that context lacks the account's fonts. The cloud render is the correct one |
 | 6a | Drive backup on in Settings | passed | On at 14:59:39. 11/12 files written by 15:00:39 (the first at 14:59:42); qa-toggle waited for 2 quiet minutes (last edit 15:00:35, file 15:02:41) |
@@ -415,6 +415,17 @@ AnotherTmpScene (owned by another account, fabian.wesner@enstoke.com) was not im
   - the status chip says "This scene was moved to the trash" while the scene is local after the toggle;
   - tool texts say "Done in Google Drive…", "Scene … not found in Google Drive", and autoSyncInfo mentions Drive.
 - CSP `connect-src` blocks icon loading from unpkg.com, so `lucide:` icons fail in prod.
+
+Minor findings fixed locally (2026-12-11, not yet deployed):
+- **Wording.** Cloud tabs now say "Kurviq cloud" (`REMOTE`, remoteWords.ts) in:
+  - the delete confirm (the trash of your Kurviq cloud, restorable for 30 days);
+  - the history note;
+  - the sync bar, pill and conflict texts;
+  - the controller's log lines and errors;
+  - the agent tools' answers (`home` from the tab; `notFound` and "Done in …").
+  - `autoSyncInfo` describes live editing.
+- **The trash notice after the toggle to local.** It is cleared once the tab follows another scene (cloudLive.ts `follow`).
+- **Icons.** lucide and simple-icons are served from Kurviq's own origin (`/icons/<set>/…`, copied from pinned npm packages at build time, sandboxed with their own CSP, not precached). The in-page tools read them there (`iconBase`). The CSP is unchanged, and no visitor's request goes to a third party. The local install and the remote MCP still use the CDNs.
 
 **Left behind.**
 - The Drive backup stays **on** for Fabian. Folder "Kurviq backup" (https://drive.google.com/drive/folders/1tqwgs1qaltRknc9aQu-BHmduB760UhVG) holds 10 live files, plus 2 qa files in Drive's bin.

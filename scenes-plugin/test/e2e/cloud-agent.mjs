@@ -5,6 +5,11 @@
 //     ("Agent (for …)"), with a cursor and the changed element highlighted, and the glow's tag;
 //     A doesn't show its own agent as someone else; the server stored the edit as an agent's
 //     (agent-version); a few seconds later the agent is gone from B; a user's edit shows no agent;
+//   2b edit_scene by name ("scene-edit", as the remote MCP sends it) of the scene open and live in
+//     A: the live way too (B sees the agent of A's connection, the result's version is the room's
+//     seq the server stored as the agent's);
+//   2c edit_scene by name of a scene not open in A (A has another one open): the REST save, and
+//     the room still shows the agent to B (named after the account, "api-<user>:agent");
 //   3 short_link on the cloud scene (window.__agentCommand "short-link"): a short name is
 //     claimed, the links are the cloud scene's; while the scene is private, /pub/<name> names
 //     nothing to a stranger and the public snapshot is refused; another account can neither read
@@ -126,6 +131,44 @@ await draw(A, [rect("user1", 800)]);
 ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "user1")), "B shows A's own next edit");
 await sleep(300);
 ok((await agentsIn(B)).length === 0, "the user's own edit shows no agent");
+
+/** an agent shown in the tab: by its key's kind (live: "<connection>:agent", REST: "api-<user>:agent"), with an element highlighted */
+const agentShown = (page, element, rest) =>
+  until(page, ([element, rest]) =>
+    [...window.__scenes.getApi().getAppState().collaborators.entries()].some(
+      ([key, c]) => key.endsWith(":agent") && key.startsWith("api-") === rest && !!c.selectedElementIds?.[element],
+    ), [element, rest], 50);
+const agentVersionOf = (page) => page.evaluate(async (id) => (await (await fetch(`/api/scenes/${id}/agent-version`)).json()).version, sceneId);
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "no agent shown before the next edit");
+
+// 2b. edit_scene by name, the scene open and live in A: through the room as well
+const named = await agent(A, { type: "scene-edit", name: NAME, requestId: `named-${RUN}`, add: [{ type: "rectangle", id: "agent2", x: 700, y: 300, width: 100, height: 100 }] });
+ok(named?.ok === true && named.result?.home === "Kurviq cloud", "edit_scene(name) of the open scene is applied", named?.error ?? named?.result?.home);
+ok(named?.result?.elements?.some((el) => el.id === "agent2") && named.result.addedIds?.includes("agent2"), "its result has the edit", named?.result?.addedIds);
+ok(await until(A, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "agent2")), "it is on A's canvas at once");
+ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "agent2")), "B shows it");
+ok(await agentShown(B, "agent2", false), "B shows the agent of A's connection (the live way), its element highlighted", await agentsIn(B));
+ok((await agentsIn(A)).length === 0, "A doesn't show its own agent");
+const namedVersion = await agentVersionOf(A);
+ok(!!named?.result?.md5 && namedVersion?.version === named.result.md5, "its version is the room's seq, stored as the agent's", { md5: named?.result?.md5, namedVersion });
+const again = await agent(A, { type: "scene-edit", name: NAME, requestId: `named-${RUN}`, add: [{ type: "rectangle", id: "agent2", x: 700, y: 300, width: 100, height: 100 }] });
+ok(again?.ok === true && !!again.result?.alreadyApplied, "sent again with its requestId: not applied twice", again?.result?.alreadyApplied ?? again?.error);
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "the agent is gone from B again");
+
+// 2c. edit_scene by name of a scene not open in A: saved through the REST API, the room still shows the agent
+const ELSEWHERE = `Elsewhere ${RUN}`;
+await A.evaluate((name) => window.__scenes.create(name), ELSEWHERE);
+ok(await until(A, (name) => window.__scenes.getState().current === name && !window.__scenes.getState().busy, ELSEWHERE), "A has another scene open");
+const rest = await agent(A, { type: "scene-edit", name: NAME, requestId: `rest-${RUN}`, add: [{ type: "rectangle", id: "agent3", x: 1000, y: 300, width: 100, height: 100 }] });
+ok(rest?.ok === true && rest.result?.home === "Kurviq cloud", "edit_scene(name) of a scene not open is saved", rest?.error ?? rest?.result);
+ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "agent3")), "B shows the saved edit");
+ok(await agentShown(B, "agent3", true), "B shows the agent of the REST save, its element highlighted", await agentsIn(B));
+const restShown = (await agentsIn(B)).find((shown) => shown.key.startsWith("api-"));
+ok(/^Agent \(for .+\)$/.test(restShown?.username ?? "") && !!restShown?.pointer, "named after the account, with a cursor", restShown);
+ok((await agentVersionOf(B))?.version === rest?.result?.md5, "the REST save is the agent's version", rest?.result?.md5);
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "and gone a few seconds later");
+await A.goto(`${BASE}/${encodeURIComponent(NAME)}`, { waitUntil: "domcontentloaded" });
+ok(await ready(A), "A back in the scene");
 
 // 3. short_link on the cloud scene
 const linked = await agent(A, { type: "short-link", name: NAME, shortName: SHORT });

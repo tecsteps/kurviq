@@ -95,6 +95,18 @@ const firstName = (name: string) => {
 export const agentOf = (person: Person): RoomAgent => ({ id: `${person.id}:agent`, name: `Agent (for ${firstName(person.name)})`, color: AGENT_COLOR });
 
 /**
+ * An agent's whole-scene save through the REST API (edit_scene of a scene
+ * not live in the agent's tab, ./api.ts saveWhole): the room's tabs see it
+ * like an agent working through a tab, labelled from the account. Its
+ * `origin` is the account's (`api-<user id>`), never a connection's, so every
+ * tab in the room shows it, the account's own included.
+ */
+export const restAgentOf = (user: UserRow): { origin: string; agent: RoomAgent } => {
+  const origin = `api-${user.id}`;
+  return { origin, agent: agentOf(personOf(origin, user, "write")) };
+};
+
+/**
  * A socket into a scene's room. `roomOf` names the scene's room when the tab
  * says hello (the one open then: a room dropped or unloaded since the socket
  * opened is never joined); the room reads the tab's access again as it joins.

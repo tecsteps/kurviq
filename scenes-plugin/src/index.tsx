@@ -381,7 +381,7 @@ export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => {
   const pillStatus = () => {
     if (state.checking) {
       return (
-        <QuickTip tip="Local copy, read-only while Drive is checked" className="scenes-pill__status" label={false}>
+        <QuickTip tip={`Local copy, read-only while ${REMOTE.short} is checked`} className="scenes-pill__status" label={false}>
           checking…
         </QuickTip>
       );
@@ -1013,13 +1013,13 @@ const SyncBar = ({ state, now }: { state: ScenesState; now: number }) => {
       </div>
       {pending > 0 && (
         <div className="scenes-syncbar__pending">
-          {pending} scene{pending === 1 ? "" : "s"} with changes not in Drive yet
+          {pending} scene{pending === 1 ? "" : "s"} with changes not in {REMOTE.short} yet
           {isOffline(state) ? ", will sync when back online" : ""}
         </div>
       )}
       {deletes.length > 0 && (
         <div className="scenes-syncbar__pending">
-          Deleted here, still in Drive: {deletes.map((name) => `“${name}”`).join(", ")}. Deleted there once
+          Deleted here, still in {REMOTE.short}: {deletes.map((name) => `“${name}”`).join(", ")}. Deleted there once
           reachable
         </div>
       )}
@@ -1206,24 +1206,24 @@ const ConflictBox = ({ name, clashes }: { name: string; clashes: number }) => {
     <div className="scenes-conflict">
       <div className="scenes-conflict__title">Conflict</div>
       <div className="scenes-conflict__text">
-        You and Drive both changed {clashes} element{clashes === 1 ? "" : "s"} of this scene.
+        You and {REMOTE.short} both changed {clashes} element{clashes === 1 ? "" : "s"} of this scene.
         Nothing is lost until you choose:
       </div>
       <div className="scenes-conflict__actions">
         <button type="button" className="scenes-btn" onClick={() => scenesController.keepMine(name).catch(ignore)}>
           {"Keep mine"}
-          <span className="scenes-btn__hint">overwrite Drive</span>
+          <span className="scenes-btn__hint">overwrite {REMOTE.short}</span>
         </button>
         <button
           type="button"
           className="scenes-btn"
           onClick={() => {
-            if (window.confirm(`Discard your version of "${name}" and take the one from Drive?`)) {
+            if (window.confirm(`Discard your version of "${name}" and take the one from ${REMOTE.short}?`)) {
               scenesController.takeTheirs(name).catch(ignore);
             }
           }}
         >
-          {"Take Drive's"}
+          {`Take ${REMOTE.short}'s`}
           <span className="scenes-btn__hint">discard mine</span>
         </button>
         <button
@@ -1298,12 +1298,14 @@ const confirmDelete = (item: SceneListItem) => {
   const deleteDescription = () => {
     if (item.localOnly) {
       if (item.inDrive) {
-        return "It is local only: it is deleted in this browser. The older copy in Drive is not touched.";
+        return `It is local only: it is deleted in this browser. The older copy in ${REMOTE.name} is not touched.`;
       }
       return "It only exists in this browser. It will be gone.";
     }
     if (item.inDrive) {
-      return "It is deleted here and moved to the trash of your Google Drive (restorable there for 30 days).";
+      return REMOTE.cloud
+        ? "It is deleted here and moved to the trash of your Kurviq cloud (Trash in the scene list: restorable there for 30 days)."
+        : "It is deleted here and moved to the trash of your Google Drive (restorable there for 30 days).";
     }
     return "It only exists in this browser. It will be gone.";
   };
@@ -1313,7 +1315,7 @@ const confirmDelete = (item: SceneListItem) => {
   const lines = [
     `Delete “${name}”?`,
     deleteDescription(),
-    unpushed && !item.localOnly ? "Its changes that are not in Drive yet are lost." : null,
+    unpushed && !item.localOnly ? `Its changes that are not in ${REMOTE.short} yet are lost.` : null,
   ];
   return window.confirm(lines.filter(Boolean).join("\n\n"));
 };
@@ -1484,7 +1486,7 @@ const SceneHistory = ({ item }: { item: SceneListItem }) => {
                       Restore this version
                     </button>
                   )}
-                  {index === 0 && <div className="scenes-history__note">The newest version in Drive.</div>}
+                  {index === 0 && <div className="scenes-history__note">The newest version in {REMOTE.name}.</div>}
                 </div>
               )}
             </li>

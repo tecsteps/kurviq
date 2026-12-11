@@ -9,6 +9,7 @@
 import { kurviqPageReference } from "../../../online/worker/skill";
 import { connectInProcess } from "../../../scenes-mcp/inProcess.mjs";
 import { createScenesMcp } from "../../../scenes-mcp/tools.mjs";
+import { IS_ONLINE } from "../api";
 import { agentTabState, runAgentCommand } from "../live";
 
 import { localServerFetch, registerReadMeOnly, webTool } from "./adapter";
@@ -34,6 +35,8 @@ export const registerSceneTools = async (context: ModelContext): Promise<() => v
     unreachable: `This Kurviq page could not answer. Reload ${app} and try again.`,
     serverFetch: localServerFetch(runAgentCommand, agentTabState),
     registerUpstream: registerReadMeOnly,
+    // kurviq.com serves the icon sets itself (its CSP allows no CDN); the local install fetches them from the CDNs
+    iconBase: IS_ONLINE ? `${app}/icons` : null,
   });
   const client = await connectInProcess(server);
   const { tools } = await client.listTools();

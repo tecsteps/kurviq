@@ -5,6 +5,10 @@
 //   /s/<fileId>/<slug>     the app, with the scene's title for link previews
 //                          (Slack, Teams, …)
 //   /pub/<name>            the same for a short link (./pubLinks.ts)
+//   /s/<driveFileId>/…     a Drive file imported into Kurviq cloud: 302 to the cloud
+//                          scene's /s/<sceneId>/<name> for whoever may read it (anyone,
+//                          if it is link-readable); the rest get the Drive page as before.
+//                          A short link to such a file names the cloud scene instead
 //   /api/public/<fileId>   a public scene's name, author and version (metadata
 //                          only, never its content; not cached)
 //   /api/public/<fileId>/version   its version alone (Drive's MD5)
@@ -18,7 +22,7 @@
 import { BYLINE_PROPERTY, SCENE_MIME, cleanByline } from "../../scenes-plugin/src/online/driveNames";
 import { pubNameFromPath } from "../../scenes-plugin/src/online/pubName";
 
-import { cloudSceneOfDriveFile } from "./cloud";
+import { cloudSceneOfDriveFile, importedSceneFor } from "./cloud";
 import type { CloudEnv } from "./cloud";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
@@ -95,19 +99,29 @@ const uncached = (page: Response) => {
 };
 
 /**
- * What a shared page names: a link-readable cloud scene (a cloud scene's own
- * id, or through a short link a Drive file imported into one, phase 4), else
- * a public Drive file. A cloud scene only its people may open is never named,
- * and never asked of Drive.
+ * What a shared page names: a cloud scene (its own id, if link-readable; a
+ * Drive file imported into one, if the person asking may read that, D19 and
+ * the concept's "Old links keep working"), else a public Drive file. A cloud
+ * scene the person can't open is never named, and a cloud id never asked of
+ * Drive.
  */
-const pageMeta = async (env: SharedEnv & PubEnv, fileId: string, short: boolean, origin: string): Promise<(PublicMeta & { cloudId?: string }) | null> => {
+const pageMeta = async (request: Request, env: SharedEnv & PubEnv, fileId: string, origin: string): Promise<(PublicMeta & { cloudId?: string; open?: boolean }) | null> => {
   const isCloud = CLOUD_ID_RE.test(fileId);
-  const cloud = short || isCloud ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, origin) : null;
+  const cloud = isCloud
+    ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, origin).then((scene) => scene && { ...scene, open: true })
+    : await importedSceneFor(request, env as CloudEnv, fileId, origin);
   if (cloud) {
-    return { name: cloud.name, by: "", version: null, cloudId: cloud.id };
+    return { name: cloud.name, by: "", version: null, cloudId: cloud.id, open: cloud.open };
   }
   return isCloud ? null : publicMeta(fileId, env);
 };
+
+/** an old Drive link /s/<driveFileId>/… of a scene imported into Kurviq cloud: to the cloud scene's link (the app opens it) */
+const toCloudScene = (url: URL, sceneId: string, name: string) =>
+  new Response(null, {
+    status: 302,
+    headers: { Location: `/s/${sceneId}/${encodeURIComponent(name)}${url.search}`, "Cache-Control": "no-store", Vary: "Cookie" },
+  });
 
 /**
  * /s/<fileId>/<slug> and the short link /pub/<name> (./pubLinks.ts): the app
@@ -142,9 +156,12 @@ export const handleSharedPage = async (
     }
     return page;
   }
-  const meta = await pageMeta(env, fileId, !!pubName, url.origin);
+  const meta = await pageMeta(request, env, fileId, url.origin);
+  if (meta?.cloudId && !pubName && meta.cloudId !== fileId) {
+    return toCloudScene(url, meta.cloudId, meta.name);
+  }
   const cloud = meta?.cloudId ? { id: meta.cloudId } : null;
-  if (meta) {
+  if (meta && meta.open !== false) {
     onPublic();
   }
   const name = meta?.name ?? "";

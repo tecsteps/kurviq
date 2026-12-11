@@ -37,11 +37,23 @@ const readLocalFile = async (file, encoding) => {
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
-/** icon sets by prefix: "lucide:arrow-right", "simple-icons:github" */
+/** icon sets by prefix: "lucide:arrow-right", "simple-icons:github" (from their CDNs) */
 const ICON_SETS = {
   lucide: (name) => `https://unpkg.com/lucide-static/icons/${name}.svg`,
   "simple-icons": (name) => `https://cdn.jsdelivr.net/npm/simple-icons/icons/${name}.svg`,
 };
+const LUCIDE_TAGS = "https://unpkg.com/lucide-static/tags.json";
+
+/**
+ * Where icons come from: the CDNs (iconBase null), or a site that serves
+ * the same sets itself at <iconBase>/<set>/<name>.svg (and
+ * <iconBase>/lucide/tags.json): kurviq.com for the page's own tools, whose
+ * CSP allows no CDN (scenes-plugin/vite.config.mts copyIcons). Such a base
+ * is the tools' own setting, never an agent's input, so it is fetched as is
+ * (the page's own origin may well be localhost).
+ */
+const iconUrl = (iconBase, set, name) => (iconBase ? `${iconBase}/${set}/${name}.svg` : ICON_SETS[set](name));
+const fetchIcon = (iconBase, url) => (iconBase ? fetchBytes(url, { own: true }) : fetchBytes(url));
 
 /** remote images per call, and how long one may take */
 const MAX_REMOTE = 20;
@@ -133,8 +145,9 @@ const fetchChecked = async (url, signal) => {
 };
 
 /** download with a deadline and a byte limit (stops reading at the limit) */
-const fetchBytes = async (url) => {
-  const res = await fetchChecked(url, AbortSignal.timeout(FETCH_TIMEOUT_MS));
+const fetchBytes = async (url, { own = false } = {}) => {
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const res = own ? await fetch(url, { signal }) : await fetchChecked(url, signal);
   if (!res.ok) {
     throw new Error(`${url}: HTTP ${res.status}`);
   }
@@ -282,9 +295,9 @@ const tintSvg = (svg, color, set) => {
 
 /** lucide's icon names with their tags (for suggestions), loaded once */
 let lucideTags = null;
-const loadLucideTags = async () => {
+const loadLucideTags = async (iconBase) => {
   if (!lucideTags) {
-    lucideTags = fetchBytes("https://unpkg.com/lucide-static/tags.json")
+    lucideTags = fetchIcon(iconBase, iconBase ? `${iconBase}/lucide/tags.json` : LUCIDE_TAGS)
       .then(({ bytes }) => JSON.parse(bytes.toString("utf8")))
       .catch(() => {
         lucideTags = null;
@@ -295,8 +308,8 @@ const loadLucideTags = async () => {
 };
 
 /** lucide icons whose name or tags match the words of a missing name */
-const suggestIcons = async (name) => {
-  const tags = await loadLucideTags();
+const suggestIcons = async (name, iconBase) => {
+  const tags = await loadLucideTags(iconBase);
   const words = name.split("-").filter((word) => word.length > 2);
   const nameScore = (icon, word) => {
     if (icon.split("-").includes(word)) return 3;
@@ -316,7 +329,7 @@ const suggestIcons = async (name) => {
     .map(([icon]) => `lucide:${icon}`);
 };
 
-const loadSource = async (el) => {
+const loadSource = async (el, iconBase) => {
   if (el.svg) {
     return { bytes: Buffer.from(String(el.svg)), mimeType: "image/svg+xml", what: "inline svg" };
   }
@@ -325,9 +338,14 @@ const loadSource = async (el) => {
     if (!ICON_SETS[set] || !/^[a-z0-9-]+$/.test(name || "")) {
       throw new Error(`icon "${el.icon}": use "lucide:<name>" or "simple-icons:<slug>" (e.g. "lucide:database", "simple-icons:github")`);
     }
-    const { bytes } = await fetchBytes(ICON_SETS[set](name)).catch(() => {
-      throw new Error(`icon "${el.icon}" not found (lucide names: lucide.dev/icons, simple-icons slugs: simpleicons.org)`);
+    const notFound = () => new Error(`icon "${el.icon}" not found (lucide names: lucide.dev/icons, simple-icons slugs: simpleicons.org)`);
+    const { bytes, mimeType } = await fetchIcon(iconBase, iconUrl(iconBase, set, name)).catch(() => {
+      throw notFound();
     });
+    // a site serving the sets answers an unknown name with its app page (single-page app): only an SVG is one
+    if (mimeType !== "image/svg+xml" && !/^\s*(<\?xml[^>]*>\s*)?<svg\b/i.test(bytes.toString("utf8", 0, 200))) {
+      throw notFound();
+    }
     const svg = tintSvg(bytes.toString("utf8"), el.color || "#1e1e1e", set);
     return { bytes: Buffer.from(svg), mimeType: "image/svg+xml", what: el.icon, icon: true };
   }
@@ -413,7 +431,7 @@ const imageElement = (el, source, files) => {
  * Turn image elements with src / svg / icon into Excalidraw image elements
  * (fileId) and collect their files. Other elements pass through unchanged.
  */
-export const resolveImages = async (elements) => {
+export const resolveImages = async (elements, { iconBase = null } = {}) => {
   const files = {};
   const out = [];
   const wanted = (el) => el?.type === "image" && !el.fileId && (el.src || el.svg || el.icon);
@@ -423,14 +441,14 @@ export const resolveImages = async (elements) => {
   }
   // load all sources first, so every unknown icon is reported at once
   const loaded = await Promise.all(
-    elements.map((el) => (wanted(el) ? loadSource(el).catch((error) => ({ error, el })) : null)),
+    elements.map((el) => (wanted(el) ? loadSource(el, iconBase).catch((error) => ({ error, el })) : null)),
   );
   const failed = loaded.filter((source) => source?.error);
   if (failed.length) {
     const lines = await Promise.all(
       failed.map(async ({ error, el }) => {
         const [set, name] = String(el.icon || "").split(":");
-        const ideas = set === "lucide" && name ? await suggestIcons(name) : [];
+        const ideas = set === "lucide" && name ? await suggestIcons(name, iconBase) : [];
         const prefix = el.id ? `${el.id}: ` : "";
         const suffix = ideas.length ? `; similar: ${ideas.join(", ")}` : "";
         return `- ${prefix}${error.message}${suffix}`;

@@ -686,7 +686,8 @@ const kurviqOnline = () => ({
       fileName: "third-party-licenses.txt",
       source: thirdPartyNotices({
         title: "Kurviq app (kurviq.com): third-party licenses",
-        files: [...this.getModuleIds()],
+        // the icon sets served at /icons (copyIcons) with them
+        files: [...this.getModuleIds(), ...ICON_SETS.map(({ from }) => path.join(ONLINE_DIR, "node_modules", from, "x.svg"))],
         fonts: true,
       }),
     });
@@ -752,6 +753,7 @@ const kurviqOnline = () => ({
         }
       }
     }
+    copyIcons(out);
     // security headers for every page and asset (Cloudflare applies _headers
     // to what the Worker serves from ASSETS and to the assets it serves itself).
     // Excalidraw's font subsetting (SVG / PDF export) runs in a worker whose
@@ -843,6 +845,37 @@ const commentTool = () => ({
   },
 });
 
+/** the icon sets agents name ("lucide:<name>", "simple-icons:<slug>", scenes-mcp/media.mjs), from online/node_modules */
+const ICON_SETS = [
+  { set: "lucide", from: "lucide-static/icons", extra: ["lucide-static/tags.json"] },
+  { set: "simple-icons", from: "simple-icons/icons", extra: [] as string[] },
+];
+
+/**
+ * The icons agents put in scenes, served by kurviq.com itself at
+ * /icons/<set>/<name>.svg (lucide's tags too, for suggestions): the page's
+ * tools (WebMCP) fetch them from here, as the CSP allows, instead of from a
+ * CDN. The versions are the ones in online/package-lock.json (checked by its
+ * integrity hashes when installed), nothing is fetched from a third party at
+ * run time. Not precached (globIgnores).
+ */
+const copyIcons = (out: string) => {
+  for (const { set, from, extra } of ICON_SETS) {
+    const source = path.join(ONLINE_DIR, "node_modules", from);
+    if (!existsSync(source)) {
+      throw new Error(`${source} is missing: run npm ci in online/ (the icon sets agents use come from there)`);
+    }
+    const target = path.join(out, "icons", set);
+    mkdirSync(target, { recursive: true });
+    for (const file of readdirSync(source).filter((name) => /^[a-z0-9-]+\.svg$/.test(name))) {
+      copyFileSync(path.join(source, file), path.join(target, file));
+    }
+    for (const file of extra) {
+      copyFileSync(path.join(ONLINE_DIR, "node_modules", file), path.join(target, path.basename(file)));
+    }
+  }
+};
+
 /**
  * Content-Security-Policy for kurviq.com. Scripts only from this site (the
  * page's few inline scripts by their hash, Google's Picker), Google's APIs
@@ -891,6 +924,11 @@ const securityHeaders = (html: string) => {
 /assets/*
   Access-Control-Allow-Origin: *
 
+/icons/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
+  Cache-Control: public, max-age=86400
+
 /assets/subset-worker.chunk-*
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self' data:
@@ -912,7 +950,7 @@ const kurviqPwa = () =>
       // the precache must not answer page loads itself ("/" is not index.html; the plain pages are not
       // precached at all, they always come from the network); index.html stays precached as the offline shell
       directoryIndex: null,
-      globIgnores: ["fonts.css", "**/locales/**", "service-worker.js", "**/*.chunk-*.js", "**/CodeMirrorEditor-*.js", "**/bridge-*.js", "about.html", "imprint.html", "privacy.html", "terms.html", "contact.html"],
+      globIgnores: ["icons/**", "fonts.css", "**/locales/**", "service-worker.js", "**/*.chunk-*.js", "**/CodeMirrorEditor-*.js", "**/bridge-*.js", "about.html", "imprint.html", "privacy.html", "terms.html", "contact.html"],
       // only this site's own files, matched by path (a pattern on the whole URL
       // would also catch API requests that happen to contain "woff2");
       // new cache names, so entries of the old, too broad rules are never served

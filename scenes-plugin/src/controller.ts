@@ -43,6 +43,7 @@ import { driveHome } from "./homes/drive";
 import { changedFields, live, mergeElements, mergeSceneSettings, MERGE_VERSION, newestWins } from "./merge";
 import type { ClashChoice } from "./merge";
 import { OpQueue } from "./opQueue";
+import { REMOTE } from "./remoteWords";
 import { canvasBelongsTo, freeName, isCloudSpace, otherDraftSpace, sharedCloudIdOf, spaceAccountOf, UNTITLED } from "./spaces";
 import {
   CANVAS_OWNER_KEY,
@@ -1017,10 +1018,10 @@ class ScenesController implements LiveHost {
     const inDrive = await this.exclusive(async () => {
       const status = this.statusOf(name);
       if (status === "behind" || status === "diverged" || status === "conflict") {
-        throw new Error(`Drive has changes to "${name}" that aren't here yet: sync it first`);
+        throw new Error(`${REMOTE.start} has changes to "${name}" that aren't here yet: sync it first`);
       }
       if (this.meta.scenes[name]?.renamedFrom) {
-        throw new Error(`The rename of "${name}" is not in Drive yet. Try again once it is`);
+        throw new Error(`The rename of "${name}" is not in ${REMOTE.short} yet. Try again once it is`);
       }
       // out of Drive first: if that fails, nothing changed here
       const there = !!this.remoteMd5Of(name);
@@ -1037,7 +1038,7 @@ class ScenesController implements LiveHost {
       this.refresh();
       return there;
     });
-    this.log("info", `"${name}" is only in this browser now${inDrive ? " (removed from Google Drive)" : ""}`);
+    this.log("info", `"${name}" is only in this browser now${inDrive ? ` (removed from ${REMOTE.name})` : ""}`);
     void this.syncNow({ refresh: true });
   };
 
@@ -1070,7 +1071,7 @@ class ScenesController implements LiveHost {
     }
     this.persistMeta();
     for (const name of toDrive) {
-      await this.putInDrive(name).catch((error) => this.log("error", `"${name}" not put in Drive: ${error.message}`)); // NOSONAR S9382: in order on purpose (scene reads and writes observe prior scene operations)
+      await this.putInDrive(name).catch((error) => this.log("error", `"${name}" not put in ${REMOTE.short}: ${error.message}`)); // NOSONAR S9382: in order on purpose (scene reads and writes observe prior scene operations)
     }
   };
 
@@ -1142,7 +1143,7 @@ class ScenesController implements LiveHost {
         throw new Error(`"${name}" has a conflict: resolve it first`);
       }
       if (on && meta.renamedFrom) {
-        throw new Error(`The rename of "${name}" is not in Drive yet. Try again once it is`);
+        throw new Error(`The rename of "${name}" is not in ${REMOTE.short} yet. Try again once it is`);
       }
       if (on) {
         this.makeLocalOnly(name);
@@ -1160,9 +1161,9 @@ class ScenesController implements LiveHost {
       let message: string;
       if (on) {
         const suffix = this.remoteMd5Of(name) ? " (the copy there stays as it is)" : "";
-        message = `"${name}" is local only now: not synced to Drive${suffix}`;
+        message = `"${name}" is local only now: not synced to ${REMOTE.short}${suffix}`;
       } else {
-        message = `"${name}" is synced with Drive again`;
+        message = `"${name}" is synced with ${REMOTE.short} again`;
       }
       this.log("info", message);
     }).then(() => {
@@ -1217,6 +1218,8 @@ class ScenesController implements LiveHost {
     settle?(name: string): Promise<"drop" | null>;
     /** an agent's edit of the open scene: `apply` puts it on the canvas, the session sends it as the agent's */
     agentEdit?(apply: () => void): void;
+    /** the open scene `name` is in its room right now (an agent's edit by name can go the live way) */
+    agentLive?(name: string): boolean;
   } | null = null;
 
   private liveOwns(name: string | null) {
@@ -1696,7 +1699,7 @@ class ScenesController implements LiveHost {
           if (name === this.meta.current) {
             await this.stashCurrent(); // its comments for a reload (see writeLocal)
           }
-          this.log("pull", `Updated "${name}" from Drive`);
+          this.log("pull", `Updated "${name}" from ${REMOTE.short}`);
           this.refresh();
         }),
       )
@@ -1853,7 +1856,7 @@ class ScenesController implements LiveHost {
   readonly fileForSharing = (name: string) =>
     this.withBusy("saving", async () => {
       if (this.isLocalOnly(name)) {
-        throw new Error(`"${name}" is kept in this browser only: sync it with Google Drive first`);
+        throw new Error(`"${name}" is kept in this browser only: sync it with ${REMOTE.name} first`);
       }
       if (this.isDirty(name) || this.statusOf(name) !== "synced") {
         await this.pushScene(name, { manual: true });
@@ -1861,7 +1864,7 @@ class ScenesController implements LiveHost {
       await this.refreshListing();
       const fileId = this.listedOf(name)?.id;
       if (!fileId) {
-        throw new Error(`"${name}" is not in Google Drive yet`);
+        throw new Error(`"${name}" is not in ${REMOTE.name} yet`);
       }
       return fileId;
     });
@@ -2138,9 +2141,9 @@ class ScenesController implements LiveHost {
       await this.refreshSyncListing(false);
     }
     if (this.state.sync.notConnected) {
-      return Object.assign(new Error("Google Drive is not connected"), { status: 0, offline: true, notConnected: true });
+      return Object.assign(new Error(`${REMOTE.name} is not connected`), { status: 0, offline: true, notConnected: true });
     }
-    return Object.assign(new Error(`"${name}" was never downloaded to this browser and Drive is not reachable`), { status: 503 });
+    return Object.assign(new Error(`"${name}" was never downloaded to this browser and ${REMOTE.short} is not reachable`), { status: 503 });
   }
 
   /** Drive's listing: true if Drive answered (sync can go on) */
@@ -2159,7 +2162,7 @@ class ScenesController implements LiveHost {
         return false;
       }
       if (this.state.sync.driveOnline !== false) {
-        this.log("error", `Drive not reachable: working locally (${error.message})`);
+        this.log("error", `${REMOTE.start} not reachable: working locally (${error.message})`);
       }
       this.setState({ sync: { ...this.state.sync, driveOnline: false, lastError: error.message } });
       return false;
@@ -2179,12 +2182,12 @@ class ScenesController implements LiveHost {
     });
     if (status.online === false) {
       if (wasOnline !== false) {
-        this.log("error", `Drive not reachable: working locally (${status.lastError})`);
+        this.log("error", `${REMOTE.start} not reachable: working locally (${status.lastError})`);
       }
       return false;
     }
     if (wasOnline === false) {
-      this.log("info", "Drive reachable again");
+      this.log("info", `${REMOTE.start} reachable again`);
     }
     return true;
   }
@@ -2317,7 +2320,7 @@ class ScenesController implements LiveHost {
       record.baseMd5 = null;
       record.dirty = false;
       this.persistMeta();
-      this.log("info", `"${name}" now exists in Drive, loading it`);
+      this.log("info", `"${name}" now exists in ${REMOTE.short}, loading it`);
     }
     this.refresh();
   }
@@ -2413,7 +2416,7 @@ class ScenesController implements LiveHost {
       this.sceneMeta(name).remoteMd5 = apiError.remoteVersion ?? null;
       this.persistMeta();
       this.updateRemoteMd5(name, apiError.remoteVersion ?? null);
-      this.log("info", `"${name}" changed in Drive meanwhile, merging`);
+      this.log("info", `"${name}" changed in ${REMOTE.short} meanwhile, merging`);
       await this.mergeScene(name, { pushAfter: true });
       return null;
     }
@@ -2436,7 +2439,7 @@ class ScenesController implements LiveHost {
     if (apiError.offline) {
       this.setState({ sync: { ...this.state.sync, driveOnline: false } });
       if (manual) {
-        throw new Error(`Saved locally. Drive not reachable, will sync when back online`);
+        throw new Error(`Saved locally. ${REMOTE.start} not reachable, will sync when back online`);
       }
       return null;
     }
@@ -2488,7 +2491,7 @@ class ScenesController implements LiveHost {
         await setSnapshot(name, { json, baseline: hashJson(json), dirty: false });
       }
     }
-    this.log("push", result.changed ? `Saved "${name}" to Drive` : `"${name}" already up to date`);
+    this.log("push", result.changed ? `Saved "${name}" to ${REMOTE.short}` : `"${name}" already up to date`);
     this.refresh();
     return result;
   }
@@ -2496,7 +2499,7 @@ class ScenesController implements LiveHost {
   private renameReachedDrive(name: string, manual: boolean) {
     if (this.meta.scenes[name]?.renamedFrom) {
       if (manual) {
-        throw new Error(`Saved locally. The rename of "${name}" is not in Drive yet, will retry`);
+        throw new Error(`Saved locally. The rename of "${name}" is not in ${REMOTE.short} yet, will retry`);
       }
       return false;
     }
@@ -2572,7 +2575,7 @@ class ScenesController implements LiveHost {
     const wasKnown = !!this.meta.scenes[name]?.baseMd5;
     await this.writeLocal(name, latest.json, { dirty: false });
     this.setBase(name, latest.version);
-    this.log("pull", wasKnown ? `Updated "${name}" from Drive` : `Downloaded "${name}" from Drive`);
+    this.log("pull", wasKnown ? `Updated "${name}" from ${REMOTE.short}` : `Downloaded "${name}" from ${REMOTE.short}`);
     this.refresh();
   }
 
@@ -2599,12 +2602,12 @@ class ScenesController implements LiveHost {
     const deletedHere =
       name === this.meta.current && this.api ? this.api.getSceneElementsIncludingDeleted().some((el) => el.isDeleted) : false;
     if (deletedHere) {
-      this.log("error", `Not pushed: "${name}" is empty here but not in Drive. Save it in the sidebar if you really want to empty it.`);
+      this.log("error", `Not pushed: "${name}" is empty here but not in ${REMOTE.short}. Save it in the sidebar if you really want to empty it.`);
       return true;
     }
     await this.writeLocal(name, latest.json, { dirty: false });
     this.setBase(name, latest.version, { settled: true });
-    this.log("pull", `"${name}" was empty here (not by an edit): loaded it from Drive instead of pushing the empty version`);
+    this.log("pull", `"${name}" was empty here (not by an edit): loaded it from ${REMOTE.short} instead of pushing the empty version`);
     this.refresh();
     return true;
   }
@@ -2649,7 +2652,7 @@ class ScenesController implements LiveHost {
       // content): taken as it is, nothing to push
       await this.writeLocal(name, theirs.json, { dirty: false });
       this.setBase(name, theirs.version, { settled: true });
-      this.log("pull", `Updated "${name}" from Drive (nothing of yours to merge)`);
+      this.log("pull", `Updated "${name}" from ${REMOTE.short} (nothing of yours to merge)`);
       this.refresh();
       return null;
     }
@@ -2705,7 +2708,7 @@ class ScenesController implements LiveHost {
     }
     await this.writeLocal(name, theirs.json, { dirty: false });
     this.setBase(name, theirs.version, { settled: true });
-    this.log("pull", `"${name}" was empty here: took Drive's version`);
+    this.log("pull", `"${name}" was empty here: took ${REMOTE.short}'s version`);
     this.refresh();
     return true;
   }
@@ -2808,16 +2811,16 @@ class ScenesController implements LiveHost {
     }
     try {
       await this.drive.remove(name, version);
-      this.log("push", `Deleted "${name}" in Drive`);
+      this.log("push", `Deleted "${name}" in ${REMOTE.short}`);
     } catch (error) {
       const apiError = error as HomeError;
       if (apiError.offline) {
         return "offline";
       }
       if (apiError.status === 409) {
-        this.log("info", `"${name}" was changed in Drive after you deleted it, so it is kept in Drive`);
+        this.log("info", `"${name}" was changed in ${REMOTE.short} after you deleted it, so it is kept in ${REMOTE.short}`);
       } else if (apiError.status !== 404) {
-        this.log("error", `Could not delete "${name}" in Drive: ${apiError.message}`);
+        this.log("error", `Could not delete "${name}" in ${REMOTE.short}: ${apiError.message}`);
         return "failed";
       }
     }
@@ -2837,7 +2840,7 @@ class ScenesController implements LiveHost {
       const result = await this.drive.rename(from, name);
       this.sceneMeta(name).remoteMd5 = result.version;
       this.renameRemote(from, name, result.version);
-      this.log("push", `Renamed "${from}" to "${name}" in Drive`);
+      this.log("push", `Renamed "${from}" to "${name}" in ${REMOTE.short}`);
     } catch (error) {
       const apiError = error as HomeError;
       if (apiError.offline) {
@@ -2891,10 +2894,10 @@ class ScenesController implements LiveHost {
         continue;
       }
       if (this.isDirty(name)) {
-        this.log("info", `"${name}" was deleted in Drive, but you changed it here, so it is kept`);
+        this.log("info", `"${name}" was deleted in ${REMOTE.short}, but you changed it here, so it is kept`);
         meta.baseMd5 = null;
       } else if (name === this.meta.current) {
-        this.log("info", `"${name}" was deleted in Drive, still open here as a local scene`);
+        this.log("info", `"${name}" was deleted in ${REMOTE.short}, still open here as a local scene`);
         meta.baseMd5 = null;
         this.meta.baseline = null;
       } else {
@@ -2902,7 +2905,7 @@ class ScenesController implements LiveHost {
         this.persistMeta(); // (before the awaits: the metadata may be taken over meanwhile)
         await deleteSnapshot(name); // NOSONAR S9382: in order on purpose (scene reads and writes observe prior scene operations)
         await deleteAgentBaseline(name); // NOSONAR S9382: in order on purpose (scene reads and writes observe prior scene operations)
-        this.log("pull", `"${name}" was deleted in Drive, removed here too`);
+        this.log("pull", `"${name}" was deleted in ${REMOTE.short}, removed here too`);
       }
       this.persistMeta();
     }
@@ -2977,7 +2980,7 @@ class ScenesController implements LiveHost {
       } else if (!apiError.offline) {
         throw apiError;
       } else if (!(await this.hasLocalContent(from))) {
-        throw new Error(`"${from}" was never downloaded to this browser and Drive is not reachable. Try again online`);
+        throw new Error(`"${from}" was never downloaded to this browser and ${REMOTE.short} is not reachable. Try again online`);
       } else {
         next.renamedFrom = driveName; // Drive follows when reachable
       }
@@ -3120,7 +3123,7 @@ class ScenesController implements LiveHost {
       } else {
         this.updateRemoteMd5(from, null);
       }
-      this.log("info", `"${from}" was renamed to "${to}" in Drive`);
+      this.log("info", `"${from}" was renamed to "${to}" in ${REMOTE.short}`);
     });
 
   /** delete a scene here and in Drive (only the version you know of there) */
@@ -3140,7 +3143,7 @@ class ScenesController implements LiveHost {
         } catch (error) {
           const apiError = error as HomeError;
           if (apiError.status === 409) {
-            throw new Error(`"${name}" was just changed in Drive, not deleted. Have a look at the new version first.`);
+            throw new Error(`"${name}" was just changed in ${REMOTE.short}, not deleted. Have a look at the new version first.`);
           } else if (apiError.offline) {
             this.meta.pendingDeletes[driveName] = driveMd5;
             this.persistMeta();
@@ -3287,7 +3290,7 @@ class ScenesController implements LiveHost {
       this.persistMeta();
       await this.writeLocal(name, latest.json, { dirty: false });
       this.setBase(name, latest.version);
-      this.log("pull", `"${name}": took the version from Drive`);
+      this.log("pull", `"${name}": took the version from ${REMOTE.short}`);
       this.refresh();
     });
 

@@ -8,7 +8,8 @@ import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
-import { AGENT_COLOR, agentOf, attachSocket, personOf } from "../../online/server/src/live";
+import { saveWhole } from "../../online/server/src/api";
+import { AGENT_COLOR, agentOf, attachSocket, personOf, restAgentOf } from "../../online/server/src/live";
 import { Room } from "../../online/server/src/room/room";
 import { AGENT_PRESENCE_MS, agentPresenceOf, collaboratorsOf, expiredAgents, middleOf } from "../src/online/livePresence";
 
@@ -69,7 +70,7 @@ const twoTabs = async () => {
   mine.say({ t: "hello", v: 1 });
   theirs.say({ t: "hello", v: 1 });
   await settle();
-  return { mine, theirs, me, kinds };
+  return { mine, theirs, me, kinds, room };
 };
 
 const update = (id: string, agent?: unknown) => ({ t: "update", batch: { id, elements: [{ el: rect("a", 40, 2), base: 1, fields: ["x"] }] }, ...(agent === undefined ? {} : { agent }) });
@@ -124,6 +125,43 @@ describe("the room: an agent's change", () => {
     await settle();
     expect(kinds).toEqual([]);
     expect(ws.sent.find((message) => message.t === "refused")).toMatchObject({ batch: "b-read", retry: false });
+  });
+});
+
+/** a whole scene saved through the REST API (PUT /api/scenes/<id>) into the room */
+const restSave = (room: Room, kind: "user" | "agent", batchId: string) =>
+  saveWhole(
+    { rooms: { get: () => room } } as any,
+    { scene: { id: "s" } as any, user: fabian as any, role: "write" },
+    { text: JSON.stringify({ type: "excalidraw", version: 2, elements: [rect("a", 70, 3)], appState: {}, files: {} }), batchId, base: undefined, kind },
+  );
+
+describe("the room: an agent's whole-scene save (edit_scene of a scene not live in its tab)", () => {
+  it("is named after the account, with an origin no tab has", () => {
+    expect(restAgentOf(fabian as any)).toEqual({ origin: "api-u-f", agent: { id: "api-u-f:agent", name: "Agent (for Fabian)", color: AGENT_COLOR } });
+  });
+
+  it("is stored as an agent's and every tab in the room sees the agent, the account's own too", async () => {
+    const { mine, theirs, me, kinds, room } = await twoTabs();
+    await restSave(room, "agent", "s-rest-agent");
+    await settle();
+    expect(kinds).toEqual(["agent"]);
+    for (const tab of [theirs, mine]) {
+      const applied = tab.sent.find((message) => message.t === "applied");
+      expect(applied).toMatchObject({ by: "api-u-f", batch: "s-rest-agent", agent: { id: "api-u-f:agent", name: "Agent (for Fabian)" } });
+    }
+    const applied = mine.sent.find((message) => message.t === "applied");
+    expect(agentPresenceOf(applied, me.id, 0)?.agent.id).toBe("api-u-f:agent");
+  });
+
+  it("a person's own save carries no agent", async () => {
+    const { theirs, kinds, room } = await twoTabs();
+    await restSave(room, "user", "s-rest-user");
+    await settle();
+    expect(kinds).toEqual(["user"]);
+    const applied = theirs.sent.find((message) => message.t === "applied");
+    expect(applied).toMatchObject({ by: null, batch: "s-rest-user" });
+    expect(applied).not.toHaveProperty("agent");
   });
 });
 

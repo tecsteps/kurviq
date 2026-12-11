@@ -76,6 +76,37 @@ describe("images from the web", () => {
   });
 });
 
+describe("icons from the page's own site (iconBase: kurviq.com serves the sets, its CSP allows no CDN)", () => {
+  const LUCIDE = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke="currentColor"><path d="M1 1h22"/></svg>`;
+  const icon = (name: string, base: string | null) => resolveImages([{ type: "image", id: "i", x: 0, y: 0, icon: name, color: "#ff0000" }], { iconBase: base });
+
+  it("are fetched from <iconBase>/<set>/<name>.svg, also from localhost (the base is the tools' setting, not an agent's)", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(LUCIDE, { headers: { "content-type": "image/svg+xml" } }));
+    const { elements, files } = await icon("lucide:database", "http://localhost:8970/icons");
+    expect(String(fetch.mock.calls[0][0])).toBe("http://localhost:8970/icons/lucide/database.svg");
+    expect(elements[0]).toMatchObject({ type: "image", width: 48, height: 48 });
+    expect(Buffer.from(String((Object.values(files)[0] as any).dataURL).split(",")[1], "base64").toString()).toContain('stroke="#ff0000"');
+    await icon("simple-icons:github", "https://kurviq.com/icons");
+    expect(String(fetch.mock.calls[1][0])).toBe("https://kurviq.com/icons/simple-icons/github.svg");
+  });
+
+  it("an unknown name answered with the app's page (single-page app) is not found, with suggestions from the site's tags", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      String(url).endsWith("/tags.json")
+        ? new Response(JSON.stringify({ database: ["storage", "db"], "database-backup": ["storage"] }), { headers: { "content-type": "application/json" } })
+        : new Response("<!doctype html><title>Kurviq</title>", { headers: { "content-type": "text/html" } }),
+    );
+    await expect(icon("lucide:databse-storage", "https://kurviq.com/icons")).rejects.toThrow(/not found.*similar: lucide:database/s);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toContain("https://kurviq.com/icons/lucide/tags.json");
+  });
+
+  it("without a base: the sets' CDNs, as before", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(LUCIDE, { headers: { "content-type": "image/svg+xml" } }));
+    await icon("lucide:database", null);
+    expect(String(fetch.mock.calls[0][0])).toBe("https://unpkg.com/lucide-static/icons/database.svg");
+  });
+});
+
 describe("local files", () => {
   it("are inside the root, also when the root is /", () => {
     expect(insideRoot("/", "/Users/me/a.png")).toBe(true);

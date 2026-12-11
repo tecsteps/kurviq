@@ -77,6 +77,12 @@ export const createScenesMcp = ({
   localFiles = true,
   /** Kurviq online: store a bug report / change request ({ id } | { error }); absent: no send_feedback tool */
   sendFeedback = null,
+  /**
+   * where "lucide:" / "simple-icons:" icons come from: a site serving them at
+   * <iconBase>/<set>/<name>.svg (the Kurviq page's own tools: its CSP allows
+   * no CDN); null: the icon sets' CDNs
+   */
+  iconBase = null,
 }) => {
   const LOCAL_FILES = !!localFiles;
   const APP_HINT = appHint;
@@ -217,8 +223,11 @@ export const createScenesMcp = ({
     return !answered && (!!flushed?.failed || rows.some((r) => r?.error));
   };
 
+  /** where the user's scenes are kept, as their app says when it flushes: "Kurviq cloud" or "Google Drive" (older tabs say nothing: Drive) */
+  const homeOf = (flushed) => (flushed?.results || []).find((r) => typeof r?.home === "string")?.home ?? "Google Drive";
+
   /**
-   * Where a scene lives: { local, flushed } after asking the user's app to
+   * Where a scene lives: { local, flushed, home } after asking the user's app to
    * push it. When the app didn't answer, it is unknown whether the scene is
    * local-only, and falling back to Google Drive could read (or edit) a copy
    * the user took out of sync: refused instead.
@@ -231,7 +240,7 @@ export const createScenesMcp = ({
         `The user's app did not answer (${why}), so it is unknown whether "${name}" is a local-only scene or which version is newest. Nothing was read or changed: try again in a moment; app_status shows whether the tab is busy.`,
       );
     }
-    return { local: isLocalOnly(flushed), flushed };
+    return { local: isLocalOnly(flushed), flushed, home: homeOf(flushed) };
   };
 
   const LOCAL_NOTE =
@@ -242,22 +251,22 @@ export const createScenesMcp = ({
 
   /** a scene's content: from the user's browser if it is local-only, else from Google Drive */
   const loadAnyScene = async (name, { lean = false } = {}) => {
-    const { local } = await sceneHome(name);
+    const { local, flushed } = await sceneHome(name);
     if (local) {
-      return { local: true, file: (await loadLocalScene(name, undefined, { lean })).file };
+      return { local: true, flushed, file: (await loadLocalScene(name, undefined, { lean })).file };
     }
-    return { local: false, file: await loadSceneFile(name, { lean }) };
+    return { local: false, flushed, file: await loadSceneFile(name, { lean }) };
   };
 
-  /** the user's app has this scene but it is not in Google Drive (never pushed: auto-sync off, or the push failed) */
+  /** the user's app has this scene but it is not in Google Drive / Kurviq cloud (never pushed: auto-sync off, or the push failed) */
   const unpushedInApp = (flushed) =>
     (flushed?.results || []).some((r) => r && !r.error && r.status === "local");
 
   const notFound = (name, flushed) =>
     new Error(
       unpushedInApp(flushed)
-        ? `Scene "${name}" exists in the user's app but was never pushed to Google Drive (auto-sync is off for it, or the push failed; app_status shows its state). Ask the user to push it (or turn auto-sync on), then try again. Don't re-create it with save_scene.`
-        : `Scene "${name}" not found in Google Drive. list_scenes shows what exists; new scenes are made with create_view + save_scene. (Local-only scenes live in the user's browser: they are only reachable while the app is open.)`,
+        ? `Scene "${name}" exists in the user's app but was never pushed to ${homeOf(flushed)} (auto-sync is off for it, or the push failed; app_status shows its state). Ask the user to push it (or turn auto-sync on), then try again. Don't re-create it with save_scene.`
+        : `Scene "${name}" not found in ${homeOf(flushed)}. list_scenes shows what exists; new scenes are made with create_view + save_scene. (Local-only scenes live in the user's browser: they are only reachable while the app is open.)`,
     );
 
   // -----------------------------------------------------------------------------
@@ -498,7 +507,7 @@ export const createScenesMcp = ({
       addElements.push(...parsed);
     }
     addElements = addElements.filter((el) => !PSEUDO_TYPES.has(el.type));
-    const { elements, files } = await resolveImages(addElements);
+    const { elements, files } = await resolveImages(addElements, { iconBase });
     const updates = [...(update || []), ...(fromFile.update || [])];
     const deletes = [...(remove || []), ...(fromFile.delete || [])];
     return { add: elements, update: updates, delete: deletes, files };
@@ -756,9 +765,9 @@ export const createScenesMcp = ({
       },
       tool(async ({ name, summary, region, elementIds, textsOffset, checkpoint }) => {
         // a checkpoint is a whole scene, pictures included: only then is the scene read with its image bytes
-        const { file, local } = await loadAnyScene(name, { lean: !checkpoint });
+        const { file, local, flushed } = await loadAnyScene(name, { lean: !checkpoint });
         if (!file) {
-          throw notFound(name);
+          throw notFound(name, flushed);
         }
         const elements = (file.elements || []).filter((el) => !el.isDeleted);
         const checkpointId = checkpoint ? await saveCheckpoint({ ...sceneOf(file), elements }) : null;
@@ -880,7 +889,7 @@ export const createScenesMcp = ({
         input = parsed.some((el) => el.type === "restoreCheckpoint") ? parsed : [...input, ...parsed];
       }
       const resolved = await resolveElements(input);
-      const withImages = await resolveImages(resolved.elements);
+      const withImages = await resolveImages(resolved.elements, { iconBase });
       const { elements: sceneElements, convertedBy } = await toSceneElements(withImages.elements, name);
       return { withImages, sceneElements, convertedBy, checkpoint: resolved.checkpoint };
     };
@@ -1599,8 +1608,8 @@ ${EDIT_HELP}
       }
       if (name) {
         // the tab reads and renders it itself: the scene doesn't travel here and back
-        const { local } = await sceneHome(name);
-        return { sceneName: name, source: `scene "${name}" (${local ? "local only, from the user's browser" : "Google Drive"})` };
+        const { local, home } = await sceneHome(name);
+        return { sceneName: name, source: `scene "${name}" (${local ? "local only, from the user's browser" : home})` };
       }
       const state = await callJson("/api/app/state");
       if (!state.connected) {
@@ -1658,9 +1667,9 @@ ${EDIT_HELP}
         annotations: { readOnlyHint: true },
       },
       tool(async ({ name }) => {
-        const { file } = await loadAnyScene(name, { lean: true });
+        const { file, flushed } = await loadAnyScene(name, { lean: true });
         if (!file) {
-          throw notFound(name);
+          throw notFound(name, flushed);
         }
         if (!presentationOf(file)) {
           return text({ isPresentation: false, slides: [], findings: [], note: "This scene is not marked as a presentation." });
@@ -1725,9 +1734,9 @@ ${EDIT_HELP}
         },
       },
       tool(async ({ name, slides, includeSkipped, file }) => {
-        const { file: scene } = await loadAnyScene(name);
+        const { file: scene, flushed } = await loadAnyScene(name);
         if (!scene) {
-          throw notFound(name);
+          throw notFound(name, flushed);
         }
         const { html, slides: exported } = await appCommand({
           type: "slides-html",
@@ -1820,10 +1829,11 @@ ${EDIT_HELP}
 
     const appConnected = async () => (await callJson("/api/app/state")).connected;
 
-    const viaDriveNote =
+    /** done without the app's own command: in the user's Google Drive or Kurviq cloud (`home`, from the flush) */
+    const viaHomeNote = (home) =>
       MODE === "detached"
-        ? "Done in Google Drive. The user's app follows within seconds (their unpushed changes were pushed first)."
-        : "The app is not open in a browser, so this was done in Google Drive directly; the app picks it up on its next sync.";
+        ? `Done in ${home}. The user's app follows within seconds (their unpushed changes were pushed first).`
+        : `The app is not open in a browser, so this was done in ${home} directly; the app picks it up on its next sync.`;
 
     server.registerTool(
       "rename_scene",
@@ -1836,7 +1846,8 @@ ${EDIT_HELP}
           return text(await appCommand({ type: "rename", name, to: newName }));
         }
         // the user's unpushed changes go along
-        if ((await sceneHome(name)).local) {
+        const { local, home } = await sceneHome(name);
+        if (local) {
           return text({ ...(await appCommand({ type: "rename", name, to: newName })), note: LOCAL_NOTE });
         }
         await callJson(`${sceneUrl(name)}/rename`, {
@@ -1844,7 +1855,7 @@ ${EDIT_HELP}
           headers: { "Content-Type": "application/json", "X-Scenes-Source": "agent", "X-Scenes-Client": "mcp" },
           body: JSON.stringify({ to: newName }),
         });
-        return text({ renamed: name, to: newName, note: viaDriveNote });
+        return text({ renamed: name, to: newName, note: viaHomeNote(home) });
       }),
     );
 
@@ -1859,14 +1870,15 @@ ${EDIT_HELP}
         if (MODE === "live" && (await appConnected())) {
           return text(await appCommand({ type: "delete", name }));
         }
-        if ((await sceneHome(name)).local) {
+        const { local, home } = await sceneHome(name);
+        if (local) {
           return text({ ...(await appCommand({ type: "delete", name })), note: "Deleted in the user's browser (it was local only, so there is no other copy)." });
         }
         await callJson(sceneUrl(name), {
           method: "DELETE",
           headers: { "X-Scenes-Source": "agent", "X-Scenes-Client": "mcp" },
         });
-        return text({ deleted: name, note: viaDriveNote });
+        return text({ deleted: name, note: viaHomeNote(home) });
       }),
     );
 
@@ -1884,12 +1896,13 @@ ${EDIT_HELP}
         if (MODE === "live" && (await appConnected())) {
           return text(await appCommand({ type: "clone", name, to: newName, open: !!open }));
         }
-        if ((await sceneHome(name)).local) {
+        const { local, home, flushed } = await sceneHome(name);
+        if (local) {
           return text({ ...(await appCommand({ type: "clone", name, to: newName, open: !!open })), note: "The copy is local only too." });
         }
         const file = await loadSceneFile(name);
         if (!file) {
-          throw notFound(name);
+          throw notFound(name, flushed);
         }
         const result = await callJson(sceneUrl(newName), {
           method: "PUT",
@@ -1897,7 +1910,7 @@ ${EDIT_HELP}
           body: JSON.stringify({ ...file, appState: { ...file.appState, name: newName } }, null, 2),
         });
         const app = open ? await appCommand({ type: "open", name: newName }).catch ((error) => ({ error: error.message })) : null;
-        return text({ cloned: name, to: newName, driveRevision: result.driveRevision ?? result.commit, note: viaDriveNote, ...(app ? { app } : {}) });
+        return text({ cloned: name, to: newName, driveRevision: result.driveRevision ?? result.commit, note: viaHomeNote(home), ...(app ? { app } : {}) });
       }),
     );
 

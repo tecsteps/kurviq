@@ -95,7 +95,7 @@ const noticePackages = (files) => {
   let usesExcalidrawMcp = false;
   for (const raw of files) {
     const file = path.resolve(raw.replace(/^\0/, "").split("?")[0]);
-    if (!file.startsWith(ROOT) || OWN.some((own) => file.startsWith(own))) {
+    if (!file.startsWith(ROOT) || (OWN.some((own) => file.startsWith(own)) && !file.includes(`${path.sep}node_modules${path.sep}`))) {
       continue;
     }
     if (file.startsWith(EXCALIDRAW_MCP + path.sep) && !file.includes(`${path.sep}node_modules${path.sep}`)) {

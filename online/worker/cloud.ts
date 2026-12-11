@@ -163,6 +163,39 @@ export const cloudSceneOfDriveFile = async (env: CloudEnv, driveFileId: string, 
   return typeof body?.id === "string" && typeof body.name === "string" ? { id: body.id, name: body.name } : null;
 };
 
+/** a cloud scene a Drive file was imported into, as found for the person asking; open: anyone with the link may read it */
+export type ImportedScene = { id: string; name: string; open: boolean };
+
+/**
+ * The cloud scene imported from a Drive file (concept, "Import": old
+ * /s/<driveFileId>/… links and short links lead there, ./shared.ts): the
+ * link-readable one for anyone; else, signed in with Kurviq cloud, the one
+ * this person may read (the server's GET /api/scenes/drive/<id>/scene, which
+ * answers everyone else the same 404). Null: none for them, or it can't be
+ * told now (the Drive page as before). Never names a scene to someone who
+ * can't open it.
+ */
+export const importedSceneFor = async (request: Request, env: CloudEnv, driveFileId: string, origin: string): Promise<ImportedScene | null> => {
+  const open = await cloudSceneOfDriveFile(env, driveFileId, origin);
+  if (open) {
+    return { ...open, open: true };
+  }
+  if (!cloudOn(env) || !/^[\w-]{10,200}$/.test(driveFileId)) {
+    return null;
+  }
+  const user = await userOf(request, env).catch(() => null);
+  if (!user || user === "unknown" || !cloudFor(env, user.email)) {
+    return null;
+  }
+  const url = new URL(`/api/scenes/drive/${driveFileId}/scene`, origin);
+  const response = await forward(new Request(url, { method: "GET" }), env, url, user, false).catch(() => null);
+  if (response?.status !== 200) {
+    return null;
+  }
+  const body = (await response.json().catch(() => null)) as { id?: unknown; name?: unknown } | null;
+  return typeof body?.id === "string" && typeof body.name === "string" ? { id: body.id, name: body.name, open: false } : null;
+};
+
 /** cloud scenes off for this user: /api/scenes/me says so (and who is signed in), everything else is not there */
 const cloudOff = (url: URL, user: EdgeUser | null) =>
   url.pathname === "/api/scenes/me"

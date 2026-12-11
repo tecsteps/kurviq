@@ -18,6 +18,7 @@ import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 import { accessOf, allowed, refusalOf } from "./access";
 import { consentOf } from "./accountStore";
 import { HttpError, json, readBody, readJson } from "./http";
+import { restAgentOf } from "./live";
 import { fileKey } from "./r2";
 import { accountLimits } from "./rateLimit";
 import { BatchRefused } from "./room/core";
@@ -197,7 +198,9 @@ export const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { t
     await storeSceneImages(ctx, scene, user, parsed.files);
   }
   try {
-    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind });
+    // an agent's save: the room's tabs show the agent (cursor, highlight), as for its live edits
+    const agent = kind === "agent" ? restAgentOf(user) : {};
+    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind, ...agent });
   } catch (error) {
     throw submitError(error);
   }
