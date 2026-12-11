@@ -30,10 +30,16 @@ browser ──https──▶ Cloudflare (kurviq.com, Worker online/worker)
 - **Database roles**: `kurviq` owns the schema (migrations, backups);
   `kurviq_app` (app, jobs) reads and writes rows only.
 
-Today the server is **allagentsgo** (188.34.203.29, shared with `kb` and
-`agent-relay`: never touch their containers, Caddy, ufw or the Docker daemon
-config; no `docker system prune`). Phase 6 moves Kurviq to its own CX23
-`kurviq-1` with the same compose file (see "Move to a new server").
+The server is **`kurviq-1`** (Hetzner Cloud id 175549775, CX33, `nbg1`,
+Ubuntu 24.04, IPv4 94.130.181.173, IPv6 2a01:4f8:1c16:f879::/64), Kurviq's
+own since 2026-12-11. Hetzner firewall `kurviq-1-fw` (id 12321097): inbound
+only 22/tcp; sshd keys only (`/etc/ssh/sshd_config.d/00-kurviq.conf`), root
+password locked, Hetzner SSH key `id_ed25519` (113146496). Reach it as
+`ssh kurviq-1` (an SSH host alias: `Host kurviq-1` / `HostName 94.130.181.173` /
+`User root` in `~/.ssh/config`; the stats commands in `CLAUDE.md` use it).
+Before, Kurviq ran on the shared prototype host `allagentsgo`
+(188.34.203.29); since the move nothing of Kurviq's is left there (progress
+log, 2026-12-11).
 
 ## Secrets
 
@@ -75,10 +81,12 @@ no scene is lost.
    every 2 minutes: if `server-release` moved, it builds the image from the
    public repo (`docker build -f online/server/Dockerfile`), runs `migrate`,
    then `docker compose up -d` (app and jobs restart; tabs reconnect).
-3. Check: `curl -s https://kurviq.com/api/health` shows `"build"` = the first
-   12 characters of the commit.
+3. Check: `ssh kurviq-1 'cd /opt/kurviq && docker compose exec -T app wget -qO- localhost:8080/api/health'`
+   shows `"build"` = the first 12 characters of the commit
+   (`https://kurviq.com/api/health` only says `{"ok":true}`); the deploy log
+   is `journalctl -u kurviq-deploy`.
 
-**Rollback**: `ssh root@<server> 'echo <older commit> > /opt/kurviq/pin && /opt/kurviq/kurviq-deploy.sh'`
+**Rollback**: `ssh kurviq-1 'echo <older commit> > /opt/kurviq/pin && /opt/kurviq/kurviq-deploy.sh'`
 (the last 3 images are kept, so no build). The timer keeps the pinned commit
 until `rm /opt/kurviq/pin`; then it goes back to `server-release`.
 Migrations only add (expand, then contract), so the older version runs on the
@@ -128,7 +136,7 @@ Only with a verified backup from the last hour, and after telling the owner.
    drill script and `KEEP=1`. The script always restores too, so give it an
    empty scratch database (Postgres 17 tools first in `PATH`, e.g.
    `PATH=/opt/homebrew/opt/postgresql@17/bin:$PATH`; it writes `./restore.dump`).
-   Copy it over: `scp restore.dump root@<server>:/opt/kurviq/restore.dump`,
+   Copy it over: `scp restore.dump kurviq-1:/opt/kurviq/restore.dump`,
    then delete the local copy.
 3. `docker compose --env-file .env exec -T db dropdb -U kurviq kurviq && docker compose --env-file .env exec -T db createdb -U kurviq kurviq`
 4. `docker compose --env-file .env exec -T db pg_restore -U kurviq -d kurviq --no-owner --exit-on-error < restore.dump && rm restore.dump`
@@ -146,7 +154,16 @@ everything) and the timer stays off until the cutover.
    Hetzner firewall: SSH only. sshd keys only:
    `/etc/ssh/sshd_config.d/00-kurviq.conf` with `PasswordAuthentication no`,
    `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`;
-   `systemctl reload ssh`.
+   `systemctl reload ssh`; `passwd -l root`. Easiest as cloud-init
+   `user_data` at creation (`write_files` for the drop-in, `runcmd` for the
+   rest). **Reusing a server** (rebuild): Hetzner keeps the server's original
+   `user_data` and SSH keys and applies them again on a rebuild, so a plain
+   rebuild brings back the old project's users, packages and keys. Rebuild
+   with Kurviq's own `user_data` (it replaces the stored one; let its
+   `runcmd` write `/root/.ssh/authorized_keys` with only Kurviq's key), then
+   check `/home`, `authorized_keys` and `sshd -T` before going on. The
+   project's primary IP limit (10) can block a new server: see the log.
+   Add the SSH alias (see "What runs where").
 2. Docker from Docker's apt repository (`docker-ce docker-ce-cli
    containerd.io docker-buildx-plugin docker-compose-plugin`, see
    docs.docker.com/engine/install/ubuntu) and `git`.
@@ -173,19 +190,34 @@ everything) and the timer stays off until the cutover.
    server.
 6. Cutover: take a backup on the old server
    (`docker compose --env-file .env run --rm backup node server.mjs --backup --once`)
-   and check it decrypts; stop the old `app jobs tunnel` (and its timer);
-   take the final dump there
-   (`docker compose exec -T db pg_dump -U kurviq --format=custom kurviq > final.dump`),
-   copy it to the new server and restore it (steps 3–4 above); then
+   and check it decrypts; stop the old timer, then `app jobs tunnel backup`;
+   take the final dump there with the backup's own options (no IP-derived
+   stats data: `DUMP_EXCLUDES` in `src/backup.ts`) and stream it to the new
+   server through your machine:
+
+   ```bash
+   ssh root@<old> 'cd /opt/kurviq && docker compose exec -T db pg_dump -U kurviq --format=custom --compress=6 --no-owner --no-privileges --no-unlogged-table-data --exclude-table-data=stats_hll --exclude-table-data=stats_keys kurviq' \
+     | ssh kurviq-1 'cat > /opt/kurviq/final.dump'
+   ```
+
+   restore it (steps 3–4 above, with `final.dump`); then
    `docker compose --env-file .env run --rm migrate && docker compose --env-file .env up -d`
    (the new `tunnel` with the same `TUNNEL_TOKEN` takes the traffic).
-7. Check `/api/health` (build), the origin without the Access token (403),
-   then `systemctl enable --now kurviq-deploy.timer` and watch
+7. Check: counts per table and an md5 of `scenes` and `elements` (rows as
+   text, ordered by key) equal on both; `https://kurviq.com/api/health` 200
+   and the server's own health (build, `uptimeS`); the tunnel's connections
+   come only from the new IP (Cloudflare API `cfd_tunnel/<id>/connections`);
+   `origin.kurviq.com` without the Access token 403, with it but unsigned
+   401; then
+   `systemctl enable --now kurviq-deploy.timer` and watch
    `journalctl -u kurviq-deploy` once.
 8. On the old server: `systemctl disable --now kurviq-deploy.timer`,
-   `docker compose down`; remove `/opt/kurviq`, its images and units only
-   after the new server served correctly and one of its own backups was
-   restored and checked.
+   `docker compose down` (data stays in `/opt/kurviq/pgdata`); remove
+   `/opt/kurviq`, the units (`daemon-reload`) and the `kurviq-server` and
+   `cloudflared` images only after the new server served correctly and one
+   of its own backups was restored and checked. Images other projects use
+   (e.g. `postgres:17-alpine`) stay; no `docker system prune` or
+   `builder prune` on a shared host.
 
 ## Local development
 
