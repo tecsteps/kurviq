@@ -75,7 +75,8 @@
     // feedback, contact messages, short links and retention live on the server (Postgres); "off" = the
     // Worker's Durable Objects and D1 as before. Kept for 30 days after the switch as the way back
     // (D1 stays read-only then); before switching on: docs/server/RUNBOOK.md, phase 6
-    "SERVER_STATE": "off"
+    // switched on 2026-12-11 (D1 copied once; way back: "off" until 2027-01-10)
+    "SERVER_STATE": "on"
   },
   // hourly: retention (worker/retention.ts): feedback deleted after 2 years, contact messages after 1 year,
   // their sender hashes blanked after 1 day
