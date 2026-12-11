@@ -1,0 +1,379 @@
+<!-- DRAFT for Fabian's approval, not served (the build only serves the pages it lists). Replaces privacy.html at the CLOUD_SCENES=on launch. -->
+<h1>Privacy <span class="muted">/ Datenschutz</span></h1>
+<p class="muted">Last updated / Stand: [Fabian: launch date] · <a href="#de">Deutsche Fassung unten</a></p>
+
+<p><strong>In short:</strong> When you sign in with Google, Kurviq keeps your scenes in its own cloud: scene content, comments,
+images and who has access are stored by us, on a server in Germany and in Cloudflare's EU storage. Scenes you keep local-only
+stay in your browser and never reach our server. We don't track you, we keep no request logs, and we count usage only as
+totals. You can download all your scenes and delete your account in Settings at any time. Details below.</p>
+
+<h2>What we store</h2>
+<ul>
+<li><strong>Your account</strong>: your Google account id, email address, whether Google verified that address, your name and
+profile picture.</li>
+<li><strong>Cloud scenes</strong>: their content (drawings, text, slides, settings, fonts), comments, images, and the scene's
+history: a record of every change (who changed it and which fields) and snapshots of earlier versions.</li>
+<li><strong>Access lists</strong>: the people added to a scene (by email address), their roles, who added them, and the scene's
+link access.</li>
+<li><strong>Comment read state</strong>: which comment threads you have seen, so unread comments show the same on every device.</li>
+<li><strong>Google Drive import and backup</strong>: which Drive files you imported into which scene, and, only if you turn the
+backup on, the backup setting with your Google refresh token, sealed (AES-256-GCM, see below).</li>
+<li><strong>Short links</strong> you make (kurviq.com/pub/&lt;name&gt;): the name, the scene it leads to and when it was made.</li>
+<li><strong>"Sign out everywhere"</strong>: your Google account id and the time you used it, so that sign-ins from before then stop
+working (400 days).</li>
+<li><strong>Usage statistics</strong>: anonymous counters per hour and day (see below).</li>
+<li><strong>Feedback and contact messages</strong> you send us on purpose (see below).</li>
+</ul>
+<p>[Fabian: short links and "Sign out everywhere" are described as today (Cloudflare D1); adjust if they move to the server
+before the launch.]</p>
+
+<h2>Controller</h2>
+<address>Tecsteps GmbH, Breitscheidstr. 42, 16321 Bernau bei Berlin, Germany<br />
+Email: <a href="mailto:fabian.wesner@tecsteps.com">fabian.wesner@tecsteps.com</a> · <a href="/contact">contact form</a> ·
+<a href="/imprint">imprint</a></address>
+
+<h2>Where your data is stored</h2>
+<ul>
+<li><strong>Database (Hetzner, Germany)</strong>: accounts, scenes, comments, access lists and history are stored in a database
+on a server of Hetzner Online GmbH in its Nürnberg data centre. The server has no open port: it is reached only through
+Cloudflare (a Cloudflare Tunnel protected by Cloudflare Access).</li>
+<li><strong>Files (Cloudflare R2, EU)</strong>: images, public snapshots of scenes and the encrypted backups of the database are
+stored in Cloudflare R2 with EU jurisdiction (data stored in the EU).</li>
+<li><strong>Delivery (Cloudflare)</strong>: Kurviq is delivered through Cloudflare (Cloudflare, Inc., USA). To deliver the website,
+Cloudflare processes your IP address and technical request data, and it also processes some network and security data for its
+own purposes. Transfers to the USA rely on the EU-U.S. Data Privacy Framework (Art. 45 GDPR) and Cloudflare's standard
+contractual clauses.</li>
+</ul>
+<p>Hetzner and Cloudflare are our processors (Art. 28 GDPR). Of what your browser sends, only your IP address reaches our server
+(Hetzner), signed by Cloudflare, and only to limit how many requests one sender can make (held in memory) and, for feedback and
+contact messages, as a keyed hash kept for about a day; your browser string and location data stay at Cloudflare. We keep no
+request logs with IP addresses or content. Server error
+logs hold only the route and the scene id and are deleted after 14 days. Legal basis for delivery and security: Art. 6(1)(f) GDPR
+(a secure, working website).</p>
+
+<h2>In your browser</h2>
+<p>Settings, your sign-in state, local-only scenes and a working copy of the cloud scenes you open are stored in your browser
+(localStorage, sessionStorage, IndexedDB, the service worker's cache). This is strictly necessary for the app (§25(2) No. 2
+TDDDG); you can delete it by clearing this site's data. <strong>Local-only scenes</strong> are stored only in your browser:
+nothing of them reaches our server unless you move them to the cloud or connect an agent. Embedded content in a scene (for
+example YouTube or Figma), linked images, the shared libraries and fallback fonts are loaded by your browser directly from their
+providers, whose privacy policies apply.</p>
+<p>[Fabian: check that "working copy of cloud scenes in the browser" matches the app at launch.]</p>
+
+<h2>Google sign-in</h2>
+<p>You sign in with Google (Google Ireland Limited; Google is responsible for your account itself). Kurviq gets your Google
+account id, name, email address (and whether Google verified it) and profile picture, and keeps them as your Kurviq account. Two
+cookies are set, both strictly necessary (§25(2) No. 2 TDDDG): <code>kq_google</code>, encrypted, holds Google's sign-in so you stay
+signed in (400 days, renewed on use; the local install keeps it in its browser storage for 90 days instead), and
+<code>kq_oauth_state</code> protects the sign-in (1 hour). Your Google sign-in itself stays in that cookie in your browser; our
+server stores it only if you turn on the Drive backup (see below). Legal basis: Art. 6(1)(b) GDPR. "Sign out" ends it in this
+browser; "Sign out everywhere" ends all your sessions and also asks Google to end Kurviq's access;
+<a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> removes Kurviq's access at Google.</p>
+
+<h2>Cloud scenes, comments and images</h2>
+<p>We store your cloud scenes, their comments and images, and their history so you can open them on any device, work on them with
+others and restore earlier versions. Every change is recorded with who made it (you, your agent, or an import) and which fields
+changed. Comments are stored with their author and the name shown at the time. Legal basis: Art. 6(1)(b) GDPR (the
+<a href="/terms">terms of use</a>). Per account we allow up to 2,000 scenes and 1 GB of images (50 MB of images per scene, 5 MB per
+image), and scenes have a size limit.</p>
+
+<h2>Working on a scene together</h2>
+<p>While people have the same cloud scene open, our server passes everyone's cursors, selections, names and profile pictures to
+the others in that scene. This is kept in the server's memory only, never stored, and gone when you leave. The changes themselves
+are stored as part of the scene (above). Legal basis: Art. 6(1)(b) GDPR.</p>
+
+<h2>Sharing and public links</h2>
+<ul>
+<li><strong>People you add</strong>: you can add people to a scene by email address with a role (view, comment or edit). We
+store their address, role and who added them. An address is linked to a Kurviq account only when Google has verified it for that
+account. Removing someone ends their access at once. No emails are sent by Kurviq; you share the link yourself.</li>
+<li><strong>Link access</strong>: if you let anyone with the link view, comment or edit, anyone who has the link can open the
+scene. For scenes anyone with the link can view, we keep a public snapshot (in Cloudflare R2), which Cloudflare may cache for up
+to 60 seconds; viewers without an account see it without signing in.</li>
+<li>People in a scene see each other's names and profile pictures. Those who may add people also see the list of people added
+(with email addresses).</li>
+</ul>
+<p>Legal basis: Art. 6(1)(b) GDPR for you; for people you add who don't use Kurviq yet, Art. 6(1)(f) GDPR (letting you share
+with them). [Fabian/lawyer: confirm the legal basis for email addresses of added people who have no account.]</p>
+<p>[Fabian: during the 8-week transition, Drive scenes that were not imported still open read-only from Google Drive, and the
+current page's sections on Drive sharing, shared folders and the relay may still apply. Decide whether to keep a short
+"Scenes still in Google Drive (until &lt;date&gt;)" section here and in German.]</p>
+
+<h2>Google Drive import and backup (optional)</h2>
+<p>Only for these two features Kurviq asks Google for access to Drive files it creates or that you open with it
+(<code>drive.file</code>).</p>
+<ul>
+<li><strong>Import</strong> reads the Drive files you choose and creates cloud scenes from them. We store which Drive file was
+imported into which scene. Kurviq never writes your imported originals.</li>
+<li><strong>Backup</strong> (off unless you turn it on) writes a copy of each scene you own into a new folder "Kurviq backup" in
+your Drive and keeps it up to date. For this, our server stores your Google refresh token, sealed with AES-256-GCM, so a copy of
+the database alone doesn't reveal it. Turning the backup off deletes the stored token; the files in your Drive stay. Files in
+your Drive are stored by Google under your Google account.</li>
+</ul>
+<p>Legal basis: Art. 6(1)(b) GDPR.</p>
+
+<h2>Fonts from Google Fonts (optional)</h2>
+<p>When you add a Google font, our server fetches it from Google (cached by Cloudflare for a day), so Google doesn't see you.</p>
+
+<h2>AI agents (optional)</h2>
+<p>Only if you connect an agent (MCP button) and allow it in Kurviq: the agent signs in with Kurviq (one-hour access tokens,
+renewable for up to 90 days) and acts through your open Kurviq tab, with the same role you have in the scene. Its requests and
+your tab's answers (for example drawing content and images) pass through our server without being stored; its changes are stored
+like yours and marked as your agent's. What the agent's provider does with the data is governed by its terms. "Sign out all
+agents" ends every agent's access.</p>
+
+<h2>Feedback and contact form (optional)</h2>
+<p>Feedback reports (bug reports, change requests, also sent by your agent) are stored with the scene name you had open and the
+time, and deleted after 2 years. Contact form messages are stored with your name (optional), email address and message, emailed
+to us, and deleted after 1 year. For both, a keyed hash of your IP address is kept for about a day to limit how many messages one
+sender can send. Legal basis: Art. 6(1)(f) GDPR (improving Kurviq) and Art. 6(1)(b) GDPR (answering you). Please don't put
+personal data into reports.</p>
+
+<h2>Usage statistics</h2>
+<p>From the page requests your browser makes anyway, our server counts totals per hour: page views by page type, country (from
+Cloudflare) and device class, and how often features are used (for example sign-ins, live connections, public scene links opened,
+agent tool calls by name, feedback and contact messages). Nothing is stored in or read from your browser for this. To estimate
+unique visitors per day, your IP address and browser string are turned into a one-way hash with a key that exists for one day only
+and added to a counter that cannot be reversed; at the end of the day the key is deleted and only the estimated number remains. We
+store no IP addresses, identifiers or scene data for statistics, only the totals. Legal basis: Art. 6(1)(f) GDPR (understanding
+how Kurviq is used).</p>
+
+<h2>Security and abuse</h2>
+<p>To keep Kurviq safe and fair we limit how often an account can add people, create scenes and change sharing, and we enforce the
+storage limits above. Our database backups are encrypted before they leave the server, with a key whose private half is kept
+offline. Legal basis: Art. 6(1)(f) GDPR (a secure service).</p>
+
+<h2>How long we keep data</h2>
+<ul>
+<li>Your account and cloud scenes: until you delete them or your account.</li>
+<li>Scenes in the trash: 30 days, then deleted for good.</li>
+<li>History (change records and earlier versions): up to 1 year.</li>
+<li>Images: deleted a day after no scene uses them any more (also when you delete your account).</li>
+<li>Encrypted database backups: 15 days.</li>
+<li>Server error logs (route and scene id only): 14 days.</li>
+<li>Feedback: 2 years; contact messages: 1 year; the IP hash for their limits: about a day.</li>
+<li>Usage statistics: anonymous totals only; the daily key is deleted when the day ends. [Fabian: decide whether the totals are
+kept indefinitely.]</li>
+</ul>
+
+<h2>Download your data and delete your account</h2>
+<p>In Settings, <strong>"Download all my scenes"</strong> gives you a zip of your scenes as .excalidraw files (images and comments
+included) and an <code>account.json</code> with your account's data. <strong>"Delete my account"</strong> (you confirm by typing
+your email address) deletes at once:</p>
+<ul>
+<li>your account and its data, including your access entries and comment read state;</li>
+<li>the scenes you own, and with them everyone else's access to them;</li>
+<li>their public snapshots (their images follow within a day, once no other scene uses them);</li>
+<li>your sealed Drive token and any pending backup or import jobs.</li>
+</ul>
+<p>It also signs your account out everywhere. Please note:</p>
+<ul>
+<li><strong>Comments you wrote in other people's scenes stay in those scenes</strong>, with the name shown when you wrote them.
+Delete them yourself before deleting your account if you don't want them to stay.</li>
+<li>Your data remains in our encrypted backups until they expire, within 15 days.</li>
+<li>Nothing in your Google Drive is touched: imported originals and the "Kurviq backup" folder stay there.</li>
+</ul>
+<p>[Fabian: changes made by you in other people's scenes stay part of those scenes and their history; decide whether to say so,
+and whether the history keeps your account id or name after deletion.]</p>
+
+<h2>Right to object</h2>
+<p><strong>Where we process data on the basis of Art. 6(1)(f) GDPR (hosting, security, feedback, statistics, addresses of people
+added to a scene), you can object at any time on grounds relating to your particular situation (Art. 21 GDPR); write to
+us.</strong></p>
+
+<h2>Your rights</h2>
+<p>You have the right to access, rectification, erasure, restriction, data portability and objection (Art. 15 to 21 GDPR), and to
+lodge a complaint with a supervisory authority, e.g. the Landesbeauftragte für den Datenschutz und für das Recht auf Akteneinsicht
+Brandenburg. You don't have to provide any data; without your IP address the website cannot be delivered, without Google sign-in
+cloud scenes are unavailable (local-only scenes still work). There is no automated decision-making.</p>
+
+<hr id="de" />
+
+<h1>Datenschutz</h1>
+
+<p><strong>Kurz gesagt:</strong> Wenn du dich mit Google anmeldest, bewahrt Kurviq deine Szenen in seiner eigenen Cloud auf:
+Szeneninhalte, Kommentare, Bilder und wer Zugriff hat, speichern wir, auf einem Server in Deutschland und im EU-Speicher von
+Cloudflare. Szenen, die du nur lokal behältst, bleiben in deinem Browser und erreichen unseren Server nie. Wir verfolgen dich
+nicht, speichern keine Zugriffsprotokolle und zählen Nutzung nur als Summen. Du kannst in den Einstellungen jederzeit alle deine
+Szenen herunterladen und dein Konto löschen. Einzelheiten unten.</p>
+
+<h2>Was wir speichern</h2>
+<ul>
+<li><strong>Dein Konto</strong>: deine Google-Konto-ID, deine E-Mail-Adresse, ob Google diese Adresse bestätigt hat, deinen Namen
+und dein Profilbild.</li>
+<li><strong>Cloud-Szenen</strong>: ihren Inhalt (Zeichnungen, Text, Folien, Einstellungen, Schriften), Kommentare, Bilder und den
+Verlauf der Szene: einen Eintrag zu jeder Änderung (wer sie gemacht hat und welche Felder) und Momentaufnahmen früherer Versionen.</li>
+<li><strong>Zugriffslisten</strong>: die Personen, die einer Szene hinzugefügt wurden (per E-Mail-Adresse), ihre Rollen, wer sie
+hinzugefügt hat, und den Linkzugriff der Szene.</li>
+<li><strong>Lesestand von Kommentaren</strong>: welche Kommentar-Threads du gesehen hast, damit ungelesene Kommentare auf jedem
+Gerät gleich angezeigt werden.</li>
+<li><strong>Import und Sicherung mit Google Drive</strong>: welche Drive-Dateien du in welche Szene importiert hast und, nur wenn du
+die Sicherung einschaltest, die Einstellung der Sicherung mit deinem Google-Refresh-Token, versiegelt (AES-256-GCM, siehe unten).</li>
+<li><strong>Kurzlinks</strong>, die du anlegst (kurviq.com/pub/&lt;name&gt;): der Name, die Szene, zu der er führt, und wann er
+angelegt wurde.</li>
+<li><strong>„Sign out everywhere"</strong>: deine Google-Konto-ID und der Zeitpunkt, damit Anmeldungen von davor nicht mehr gelten
+(400 Tage).</li>
+<li><strong>Nutzungsstatistik</strong>: anonyme Zähler pro Stunde und Tag (siehe unten).</li>
+<li><strong>Feedback und Kontaktnachrichten</strong>, die du uns bewusst schickst (siehe unten).</li>
+</ul>
+
+<h2>Verantwortlicher</h2>
+<address>Tecsteps GmbH, Breitscheidstr. 42, 16321 Bernau bei Berlin<br />
+E-Mail: <a href="mailto:fabian.wesner@tecsteps.com">fabian.wesner@tecsteps.com</a> · <a href="/contact">Kontaktformular</a> ·
+<a href="/imprint">Impressum</a></address>
+
+<h2>Wo deine Daten gespeichert werden</h2>
+<ul>
+<li><strong>Datenbank (Hetzner, Deutschland)</strong>: Konten, Szenen, Kommentare, Zugriffslisten und Verlauf liegen in einer
+Datenbank auf einem Server der Hetzner Online GmbH in deren Rechenzentrum in Nürnberg. Der Server hat keinen offenen Port: Er ist
+nur über Cloudflare erreichbar (ein Cloudflare Tunnel, geschützt durch Cloudflare Access).</li>
+<li><strong>Dateien (Cloudflare R2, EU)</strong>: Bilder, öffentliche Momentaufnahmen von Szenen und die verschlüsselten Sicherungen
+der Datenbank liegen in Cloudflare R2 mit EU-Jurisdiktion (Speicherung in der EU).</li>
+<li><strong>Auslieferung (Cloudflare)</strong>: Kurviq wird über Cloudflare ausgeliefert (Cloudflare, Inc., USA). Um die Website
+auszuliefern, verarbeitet Cloudflare deine IP-Adresse und technische Anfragedaten und verarbeitet einige Netzwerk- und
+Sicherheitsdaten auch für eigene Zwecke. Übermittlungen in die USA stützen sich auf das EU-US Data Privacy Framework (Art. 45 DSGVO)
+und die Standardvertragsklauseln von Cloudflare.</li>
+</ul>
+<p>Hetzner und Cloudflare sind unsere Auftragsverarbeiter (Art. 28 DSGVO). Von dem, was dein Browser sendet, erreicht nur deine
+IP-Adresse unseren Server (Hetzner), von Cloudflare signiert, und nur, um zu begrenzen, wie viele Anfragen ein Absender stellen
+kann (im Arbeitsspeicher), und bei Feedback und Kontaktnachrichten als mit Schlüssel gebildeter Hash für etwa einen Tag; deine
+Browserkennung und Standortdaten bleiben bei Cloudflare. Wir speichern keine Zugriffsprotokolle mit IP-Adressen
+oder Inhalten. Fehlerprotokolle des Servers enthalten nur die Route und die Szenen-ID und werden nach 14 Tagen gelöscht.
+Rechtsgrundlage für Auslieferung und Sicherheit: Art. 6 Abs. 1 lit. f DSGVO (eine sichere, funktionierende Website).</p>
+
+<h2>In deinem Browser</h2>
+<p>Einstellungen, dein Anmeldestatus, nur lokale Szenen und eine Arbeitskopie der Cloud-Szenen, die du öffnest, werden in deinem
+Browser gespeichert (localStorage, sessionStorage, IndexedDB, Service-Worker-Cache). Das ist für die App unbedingt erforderlich
+(§ 25 Abs. 2 Nr. 2 TDDDG); du kannst es löschen, indem du die Websitedaten dieser Seite löschst. <strong>Nur lokale Szenen</strong>
+liegen ausschließlich in deinem Browser: Nichts davon erreicht unseren Server, solange du sie nicht in die Cloud verschiebst oder einen
+Agenten verbindest. Eingebettete Inhalte in einer Szene (zum Beispiel YouTube oder Figma), verlinkte Bilder, die gemeinsamen
+Bibliotheken und Ersatzschriften lädt dein Browser direkt von deren Anbietern; dort gelten deren Datenschutzerklärungen.</p>
+
+<h2>Anmeldung mit Google</h2>
+<p>Du meldest dich mit Google an (Google Ireland Limited; für dein Konto selbst ist Google verantwortlich). Kurviq erhält deine
+Google-Konto-ID, deinen Namen, deine E-Mail-Adresse (und ob Google sie bestätigt hat) und dein Profilbild und bewahrt sie als dein
+Kurviq-Konto auf. Zwei Cookies werden gesetzt, beide unbedingt erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG): <code>kq_google</code>,
+verschlüsselt, enthält die Anmeldung bei Google, damit du angemeldet bleibst (400 Tage, bei Nutzung verlängert; die lokale
+Installation bewahrt sie stattdessen 90 Tage im Browserspeicher auf), und <code>kq_oauth_state</code> sichert die Anmeldung ab
+(1 Stunde). Deine Google-Anmeldung selbst bleibt in diesem Cookie in deinem Browser; unser Server speichert sie nur, wenn du die
+Drive-Sicherung einschaltest (siehe unten). Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO. „Sign out" beendet die Anmeldung in diesem
+Browser; „Sign out everywhere" beendet alle deine Sitzungen und bittet außerdem Google, Kurviqs Zugriff zu beenden; unter
+<a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> entfernst du Kurviqs Zugriff bei Google.</p>
+
+<h2>Cloud-Szenen, Kommentare und Bilder</h2>
+<p>Wir speichern deine Cloud-Szenen, ihre Kommentare und Bilder und ihren Verlauf, damit du sie auf jedem Gerät öffnen, mit anderen
+daran arbeiten und frühere Versionen wiederherstellen kannst. Jede Änderung wird mit dem vermerkt, der sie gemacht hat (du, dein
+Agent oder ein Import), und welche Felder sich geändert haben. Kommentare werden mit ihrem Autor und dem damals angezeigten Namen
+gespeichert. Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO (die <a href="/terms">Nutzungsbedingungen</a>). Pro Konto erlauben wir bis
+zu 2.000 Szenen und 1 GB Bilder (50 MB Bilder pro Szene, 5 MB pro Bild), und Szenen haben eine Größengrenze.</p>
+
+<h2>Gemeinsam an einer Szene arbeiten</h2>
+<p>Solange Personen dieselbe Cloud-Szene geöffnet haben, reicht unser Server die Cursor, Auswahlen, Namen und Profilbilder aller an
+die anderen in dieser Szene weiter. Das liegt nur im Arbeitsspeicher des Servers, wird nie gespeichert und ist weg, wenn du gehst.
+Die Änderungen selbst werden als Teil der Szene gespeichert (oben). Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO.</p>
+
+<h2>Teilen und öffentliche Links</h2>
+<ul>
+<li><strong>Personen, die du hinzufügst</strong>: Du kannst Personen per E-Mail-Adresse mit einer Rolle (ansehen, kommentieren
+oder bearbeiten) zu einer Szene hinzufügen. Wir speichern ihre Adresse, ihre Rolle und wer sie hinzugefügt hat. Eine Adresse wird
+nur dann mit einem Kurviq-Konto verbunden, wenn Google sie für dieses Konto bestätigt hat. Entfernst du jemanden, endet sein Zugriff
+sofort. Kurviq verschickt keine E-Mails; den Link teilst du selbst.</li>
+<li><strong>Linkzugriff</strong>: Erlaubst du allen mit dem Link, die Szene anzusehen, zu kommentieren oder zu bearbeiten, kann
+jede Person mit dem Link sie öffnen. Für Szenen, die alle mit dem Link ansehen dürfen, halten wir eine öffentliche Momentaufnahme
+vor (in Cloudflare R2), die Cloudflare bis zu 60 Sekunden zwischenspeichern kann; Betrachtende ohne Konto sehen sie ohne
+Anmeldung.</li>
+<li>Personen in einer Szene sehen gegenseitig ihre Namen und Profilbilder. Wer Personen hinzufügen darf, sieht auch die Liste der
+hinzugefügten Personen (mit E-Mail-Adressen).</li>
+</ul>
+<p>Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO für dich; für hinzugefügte Personen, die Kurviq noch nicht nutzen, Art. 6 Abs. 1
+lit. f DSGVO (damit du mit ihnen teilen kannst).</p>
+
+<h2>Import und Sicherung mit Google Drive (optional)</h2>
+<p>Nur für diese beiden Funktionen bittet Kurviq Google um Zugriff auf Drive-Dateien, die es selbst anlegt oder die du damit öffnest
+(<code>drive.file</code>).</p>
+<ul>
+<li><strong>Import</strong> liest die Drive-Dateien, die du auswählst, und legt daraus Cloud-Szenen an. Wir speichern, welche
+Drive-Datei in welche Szene importiert wurde. Kurviq schreibt deine importierten Originale nie.</li>
+<li><strong>Sicherung</strong> (aus, solange du sie nicht einschaltest) schreibt eine Kopie jeder Szene, die dir gehört, in einen
+neuen Ordner „Kurviq backup" in deinem Drive und hält sie aktuell. Dafür speichert unser Server deinen Google-Refresh-Token,
+versiegelt mit AES-256-GCM, sodass eine Kopie der Datenbank allein ihn nicht preisgibt. Schaltest du die Sicherung aus, wird der
+gespeicherte Token gelöscht; die Dateien in deinem Drive bleiben. Dateien in deinem Drive speichert Google unter deinem
+Google-Konto.</li>
+</ul>
+<p>Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO.</p>
+
+<h2>Schriften von Google Fonts (optional)</h2>
+<p>Fügst du eine Google-Schrift hinzu, holt unser Server sie bei Google (Cloudflare hält sie einen Tag im Cache); Google sieht dich
+dabei nicht.</p>
+
+<h2>KI-Agenten (optional)</h2>
+<p>Nur wenn du einen Agenten verbindest (MCP-Button) und ihn in Kurviq erlaubst: Der Agent meldet sich bei Kurviq an (einstündige
+Zugangstokens, bis zu 90 Tage erneuerbar) und handelt über deinen geöffneten Kurviq-Tab, mit derselben Rolle, die du in der Szene
+hast. Seine Anfragen und die Antworten deines Tabs (zum Beispiel Zeichnungsinhalte und Bilder) laufen über unseren Server, ohne
+gespeichert zu werden; seine Änderungen werden wie deine gespeichert und als die deines Agenten gekennzeichnet. Was der Anbieter des
+Agenten mit den Daten macht, regeln dessen Bedingungen. „Sign out all agents" beendet den Zugriff aller Agenten.</p>
+
+<h2>Feedback und Kontaktformular (optional)</h2>
+<p>Feedback (Fehlerberichte, Änderungswünsche, auch von deinem Agenten gesendet) wird mit dem Namen der geöffneten Szene und dem
+Zeitpunkt gespeichert und nach 2 Jahren gelöscht. Nachrichten über das Kontaktformular werden mit deinem Namen (optional), deiner
+E-Mail-Adresse und der Nachricht gespeichert, uns per E-Mail zugestellt und nach 1 Jahr gelöscht. Für beides bleibt etwa einen Tag
+lang ein mit geheimem Schlüssel gebildeter Hash deiner IP-Adresse, um zu begrenzen, wie viele Nachrichten jemand senden kann.
+Rechtsgrundlage: Art. 6 Abs. 1 lit. f DSGVO (Kurviq verbessern) und Art. 6 Abs. 1 lit. b DSGVO (dir antworten). Bitte schreib keine
+personenbezogenen Daten in Berichte.</p>
+
+<h2>Nutzungsstatistik</h2>
+<p>Aus den Seitenanfragen, die dein Browser ohnehin stellt, zählt unser Server Summen pro Stunde: Seitenaufrufe nach Seitenart, Land
+(von Cloudflare) und Geräteart sowie wie oft Funktionen genutzt werden (zum Beispiel Anmeldungen, Live-Verbindungen, Aufrufe
+öffentlicher Szenenlinks, Agenten-Aufrufe nach Werkzeugname, Feedback und Kontaktnachrichten). Dafür wird nichts in deinem Browser
+gespeichert oder ausgelesen. Um eindeutige Besucher pro Tag zu schätzen, werden deine IP-Adresse und Browserkennung mit einem
+Schlüssel, der nur einen Tag existiert, zu einem Einweg-Hash verrechnet und in einen nicht umkehrbaren Zähler eingetragen; am
+Tagesende wird der Schlüssel gelöscht, und nur die geschätzte Zahl bleibt. Für die Statistik speichern wir keine IP-Adressen,
+Kennungen oder Szenendaten, nur die Summen. Rechtsgrundlage: Art. 6 Abs. 1 lit. f DSGVO (verstehen, wie Kurviq genutzt wird).</p>
+
+<h2>Sicherheit und Missbrauch</h2>
+<p>Damit Kurviq sicher und fair bleibt, begrenzen wir, wie oft ein Konto Personen hinzufügen, Szenen anlegen und Freigaben ändern
+kann, und setzen die Speichergrenzen oben durch. Unsere Datenbanksicherungen werden verschlüsselt, bevor sie den Server verlassen,
+mit einem Schlüssel, dessen privater Teil offline aufbewahrt wird. Rechtsgrundlage: Art. 6 Abs. 1 lit. f DSGVO (ein sicherer
+Dienst).</p>
+
+<h2>Wie lange wir Daten aufbewahren</h2>
+<ul>
+<li>Dein Konto und deine Cloud-Szenen: bis du sie oder dein Konto löschst.</li>
+<li>Szenen im Papierkorb: 30 Tage, dann endgültig gelöscht.</li>
+<li>Verlauf (Änderungseinträge und frühere Versionen): bis zu 1 Jahr.</li>
+<li>Bilder: gelöscht einen Tag, nachdem keine Szene sie mehr nutzt (auch wenn du dein Konto löschst).</li>
+<li>Verschlüsselte Datenbanksicherungen: 15 Tage.</li>
+<li>Fehlerprotokolle des Servers (nur Route und Szenen-ID): 14 Tage.</li>
+<li>Feedback: 2 Jahre; Kontaktnachrichten: 1 Jahr; der IP-Hash für deren Grenzen: etwa einen Tag.</li>
+<li>Nutzungsstatistik: nur anonyme Summen; der Tagesschlüssel wird am Tagesende gelöscht.</li>
+</ul>
+
+<h2>Deine Daten herunterladen und dein Konto löschen</h2>
+<p>In den Einstellungen gibt dir <strong>„Download all my scenes"</strong> ein Zip deiner Szenen als .excalidraw-Dateien (mit
+Bildern und Kommentaren) und eine <code>account.json</code> mit den Daten deines Kontos. <strong>„Delete my account"</strong> (du
+bestätigst, indem du deine E-Mail-Adresse eintippst) löscht sofort:</p>
+<ul>
+<li>dein Konto und seine Daten, einschließlich deiner Zugriffseinträge und deines Lesestands von Kommentaren;</li>
+<li>die Szenen, die dir gehören, und damit den Zugriff aller anderen auf sie;</li>
+<li>deren öffentliche Momentaufnahmen (ihre Bilder folgen innerhalb eines Tages, sobald keine andere Szene sie nutzt);</li>
+<li>deinen versiegelten Drive-Token und alle ausstehenden Sicherungs- oder Importaufträge.</li>
+</ul>
+<p>Außerdem meldet es dein Konto überall ab. Bitte beachte:</p>
+<ul>
+<li><strong>Kommentare, die du in Szenen anderer geschrieben hast, bleiben in diesen Szenen</strong>, mit dem Namen, der beim
+Schreiben angezeigt wurde. Lösche sie selbst, bevor du dein Konto löschst, wenn sie nicht bleiben sollen.</li>
+<li>Deine Daten bleiben in unseren verschlüsselten Sicherungen, bis diese ablaufen, innerhalb von 15 Tagen.</li>
+<li>In deinem Google Drive wird nichts angefasst: importierte Originale und der Ordner „Kurviq backup" bleiben dort.</li>
+</ul>
+
+<h2>Widerspruchsrecht</h2>
+<p><strong>Soweit wir Daten auf Grundlage von Art. 6 Abs. 1 lit. f DSGVO verarbeiten (Hosting, Sicherheit, Feedback, Statistik,
+Adressen von Personen, die einer Szene hinzugefügt wurden), kannst du dem aus Gründen, die sich aus deiner besonderen Situation
+ergeben, jederzeit widersprechen (Art. 21 DSGVO); schreib uns.</strong></p>
+
+<h2>Deine Rechte</h2>
+<p>Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung, Datenübertragbarkeit und Widerspruch (Art. 15 bis 21 DSGVO)
+sowie auf Beschwerde bei einer Aufsichtsbehörde, z. B. der Landesbeauftragten für den Datenschutz und für das Recht auf
+Akteneinsicht Brandenburg. Du musst keine Daten bereitstellen; ohne deine IP-Adresse kann die Website nicht ausgeliefert werden, ohne
+Google-Anmeldung stehen Cloud-Szenen nicht zur Verfügung (nur lokale Szenen funktionieren weiterhin). Es gibt keine automatisierte
+Entscheidungsfindung.</p>
