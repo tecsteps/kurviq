@@ -221,5 +221,5 @@ When done, give Fabian:
 - the monthly costs as configured;
 - secrets he must store in his password manager;
 - the manual steps left for him;
-- the dated follow-ups (phase 8 cleanup after the transition, D1 deletion
-  after 30 days).
+- the dated follow-ups (phase 8 cleanup after the transition; D1 is kept
+  read-only for good and never deleted, decided 2026-12-11).

@@ -42,9 +42,9 @@ numbers with the commands below. The local install is never counted;
 `wrangler dev` counts nothing unless started with `--var STATS_DEV:1`, the
 server only with `STATS_ENABLED=on`.
 
-**Where the numbers live** depends on the switch `SERVER_STATE` in
-`online/wrangler.jsonc` (phase 6 of the cloud scenes):
-- `"on"`: in **Postgres on Kurviq's server** (`online/server/src/stats.ts`,
+**Where the numbers live**: `SERVER_STATE` in `online/wrangler.jsonc` (phase
+6 of the cloud scenes) has been `"on"` in production since 2026-12-11:
+- `"on"` (production): in **Postgres on Kurviq's server** `kurviq-1` (`online/server/src/stats.ts`,
   `statsRoutes.ts`; the Worker's part in `online/worker/stats.ts`). The
   Worker still sees every request, but **IP and user agent never leave
   Cloudflare**: it hashes them with the day's key it fetches from the server
@@ -57,10 +57,11 @@ server only with `STATS_ENABLED=on`.
   hash of feedback / contact (blanked after a day), never in stats or logs.
   Switch off: `STATS_ENABLED` (Worker var and server env) anything but
   `"on"`; the server then also empties `stats_keys` / `stats_hll` at start.
-- `"off"` (before the switch, and as the way back for 30 days after it): in
-  D1 (`kurviq-feedback`) through the Durable Object `Stats`, as before; the
-  copy of D1 into Postgres is `online/d1-export.mjs` + `--import-d1`. D1 stays
-  read-only for 30 days after the switch and is never deleted.
+- `"off"` (before 2026-12-11, and the way back until 2027-01-10): in D1
+  (`kurviq-feedback`) through the Durable Object `Stats`. D1 was copied into
+  Postgres at the switch (`online/d1-export.mjs` + `--import-d1`), so
+  Postgres also holds the numbers from before; D1 is kept read-only for
+  good and is never deleted.
 
 ### How it works
 
@@ -134,30 +135,17 @@ An hour or day without any activity has no rows (read it as 0).
 
 ### Reading the numbers
 
-**Which store answers** depends on `SERVER_STATE` in `online/wrangler.jsonc`
-(production on 2026-12-11: `"off"`, so D1). The block below picks it: with
-`"off"` it asks D1 through wrangler (read with `--remote`; the output is
-JSON when not run in a terminal), with `"on"` Postgres on Kurviq's server
-over SSH. The server's host is named only by `KURVIQ_HOST`, default
-`kurviq-1`: an SSH host alias that exists once Kurviq has its own server
-(RUNBOOK "Move to a new server"); until then it runs on `allagentsgo`
-(`KURVIQ_HOST=root@188.34.203.29`). The SQL is the same for both, only the
-date bounds differ (`$D30`, `$H48`). All times are UTC. Data from before the
-switch is in Postgres too once D1 was copied (`--import-d1`, RUNBOOK
-"The switch"); D1 stays readable for 30 days after it.
+Postgres on Kurviq's server answers (`SERVER_STATE` `"on"` since
+2026-12-11), over SSH. The server's host is named only by `KURVIQ_HOST`,
+default `kurviq-1` (an SSH host alias, RUNBOOK). The SQL goes over stdin, so
+it needs no extra quoting. All times are UTC. The numbers from before the
+switch are in Postgres too (D1 was copied, RUNBOOK "The switch"); D1 stays
+readable (read-only, kept for good); the way back is open until 2027-01-10.
 
 ```bash
-if grep -q '"SERVER_STATE": "on"' online/wrangler.jsonc; then
-  # Postgres on the server; the SQL goes over stdin, so it needs no extra quoting
-  q() { printf '%s\n' "$1" | ssh "${KURVIQ_HOST:-kurviq-1}" 'cd /opt/kurviq && docker compose --env-file .env exec -T db psql -U kurviq -d kurviq -v ON_ERROR_STOP=1'; }
-  D30="to_char(now() at time zone 'utc' - interval '30 days','YYYY-MM-DD')"
-  H48="replace(to_char(now() at time zone 'utc' - interval '48 hours','YYYY-MM-DD HH24'),' ','T')"
-else
-  # D1 kurviq-feedback (SQLite)
-  q() { (cd online && node with-env.mjs npx wrangler d1 execute kurviq-feedback --remote --command "$1"); }
-  D30="date('now','-30 days')"
-  H48="strftime('%Y-%m-%dT%H','now','-48 hours')"
-fi
+q() { printf '%s\n' "$1" | ssh "${KURVIQ_HOST:-kurviq-1}" 'cd /opt/kurviq && docker compose --env-file .env exec -T db psql -U kurviq -d kurviq -v ON_ERROR_STOP=1'; }
+D30="to_char(now() at time zone 'utc' - interval '30 days','YYYY-MM-DD')"
+H48="replace(to_char(now() at time zone 'utc' - interval '48 hours','YYYY-MM-DD HH24'),' ','T')"
 # hours >= $D30: the last 30 days; hours >= $H48: the last 48 hours
 
 # visitors per day, last 30 days (today's appears shortly after 00:00 UTC tomorrow)
@@ -191,6 +179,17 @@ q "SELECT hour, SUM(CASE WHEN metric='views' THEN value ELSE 0 END) AS page_load
 q "SELECT substr(hour,12,2) AS utc_hour, SUM(value) AS page_loads FROM stats_hourly WHERE metric='views' AND hour >= $D30 GROUP BY utc_hour ORDER BY utc_hour"
 ```
 
+Only for the way back (`SERVER_STATE` `"off"`) or to look at D1 (kept
+read-only for good), the same SQL runs against D1 with this `q` instead (read with
+`--remote`; the output is JSON when not run in a terminal), with SQLite date
+bounds:
+
+```bash
+q() { (cd online && node with-env.mjs npx wrangler d1 execute kurviq-feedback --remote --command "$1"); }
+D30="date('now','-30 days')"
+H48="strftime('%Y-%m-%dT%H','now','-48 hours')"
+```
+
 ### Caveats (say them when reporting)
 
 - **UTC** hours and days everywhere; convert for the owner (Germany: UTC+1,
@@ -198,7 +197,7 @@ q "SELECT substr(hour,12,2) AS utc_hour, SUM(value) AS page_loads FROM stats_hou
 - There is no measure of time on page, return visits or in-app feature use
   (PDF export, presentations, scenes opened): by design, nothing runs in the
   browser for statistics. App loads while offline are not counted.
-- **The numbers lag up to ~1 minute** on the server (D1 before the switch:
+- **The numbers lag up to ~1 minute** on the server (D1 before 2026-12-11:
   ~15 minutes); daily estimates (`visitors`, `scenes_active`) only exist for
   finished UTC days; hourly `scenes_active` after the hour ends. A server
   crash empties the day's (unlogged) registers: that day's visitor and
@@ -219,11 +218,12 @@ q "SELECT substr(hour,12,2) AS utc_hour, SUM(value) AS page_loads FROM stats_hou
 
 ## Feedback and contact messages
 
-Both live with the statistics: with `SERVER_STATE` `"off"` (production on
-2026-12-11) in D1 `kurviq-feedback`, with `"on"` in Postgres on the server.
-The hourly retention (with `"off"` the Worker's cron,
-`online/worker/retention.ts`; with `"on"` the server's job `retention` in the
-jobs container, `online/server/src/retention.ts`) deletes **feedback 2
+Both live with the statistics: in Postgres on the server (`SERVER_STATE`
+`"on"` since 2026-12-11; before, and on the way back, in D1
+`kurviq-feedback`, kept read-only for good). The hourly retention (the
+server's job `retention` in the jobs container,
+`online/server/src/retention.ts`; with `"off"` the Worker's cron,
+`online/worker/retention.ts`) deletes **feedback 2
 years after it was sent and contact messages 1 year after receipt**, and
 blanks the `sender` hash (only needed for the rate limits) in rows older than
 a day, so stored reports and messages carry no sender identifier after ~25
@@ -250,8 +250,8 @@ Emailing contact messages (optional; without it they are only stored):
    address. Check: send a message via kurviq.com/contact, then
    `SELECT id, emailed FROM contact_messages ORDER BY id DESC LIMIT 1` shows `emailed = 1`.
 
-`q` is the helper from "Reading the numbers" (it picks D1 or Postgres by
-`SERVER_STATE`); define it with that block first. The two `UPDATE`s are the
+`q` is the Postgres helper from "Reading the numbers"; define it with that
+block first. The two `UPDATE`s are the
 only writes here: run them only to triage.
 
 ```bash

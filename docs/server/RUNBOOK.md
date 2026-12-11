@@ -277,6 +277,9 @@ move from the Worker (Durable Objects, D1 `kurviq-feedback`) to Postgres when
 4. **Switch**: `SERVER_STATE: "on"` in `online/wrangler.jsonc`, deploy. Then
    delete the export file.
 
+D1 `kurviq-feedback` is kept read-only for good after the switch (with `"on"`
+nothing writes it) and is never deleted (decided 2026-12-11).
+
 **The way back** (`SERVER_STATE: "off"`, possible for 30 days): everything
 returns to the Durable Objects and D1, as before the switch. Keep it simple
 and know what it means:

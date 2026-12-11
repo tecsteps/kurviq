@@ -2106,7 +2106,7 @@
       "x": 486,
       "y": 456,
       "width": 262,
-      "height": 107.2421875,
+      "height": 107.234375,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -2120,11 +2120,11 @@
       "index": "b07OV",
       "roundness": null,
       "seed": 1489926946,
-      "version": 6,
-      "versionNonce": 1018117200,
+      "version": 7,
+      "versionNonce": 1909761700,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463025442,
+      "updated": 1797000000000,
       "created": 1792690073512,
       "link": null,
       "locked": false,
@@ -2135,7 +2135,7 @@
             {
               "r": [
                 {
-                  "t": "Drive sync",
+                  "t": "Kurviq cloud",
                   "b": true,
                   "z": 1.3
                 }
@@ -2144,21 +2144,21 @@
             {
               "r": [
                 {
-                  "t": "Your drawings in your Google Drive"
+                  "t": "Servers in Germany, history and trash"
                 }
               ]
             }
           ]
         }
       },
-      "text": "Drive sync\nYour drawings in \nyour Google Drive",
+      "text": "Kurviq cloud\nServers in Germany, \nhistory and trash",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Drive sync\nYour drawings in your Google Drive",
+      "originalText": "Kurviq cloud\nServers in Germany, history and trash",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2236,7 +2236,7 @@
       "x": 826,
       "y": 456,
       "width": 262,
-      "height": 107.2421875,
+      "height": 107.234375,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -2250,11 +2250,11 @@
       "index": "b07QV",
       "roundness": null,
       "seed": 965152830,
-      "version": 5,
-      "versionNonce": 433791664,
+      "version": 6,
+      "versionNonce": 1107697561,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073512,
       "link": null,
       "locked": false,
@@ -2265,7 +2265,7 @@
             {
               "r": [
                 {
-                  "t": "Collaborate",
+                  "t": "Live together",
                   "b": true,
                   "z": 1.3
                 }
@@ -2274,21 +2274,21 @@
             {
               "r": [
                 {
-                  "t": "Share by email, edit together, merged"
+                  "t": "Named cursors, comments in threads"
                 }
               ]
             }
           ]
         }
       },
-      "text": "Collaborate\nShare by email, edit \ntogether, merged",
+      "text": "Live together\nNamed cursors, \ncomments in threads",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Collaborate\nShare by email, edit together, merged",
+      "originalText": "Live together\nNamed cursors, comments in threads",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2366,7 +2366,7 @@
       "x": 1166,
       "y": 456,
       "width": 262,
-      "height": 107.2421875,
+      "height": 107.234375,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -2380,11 +2380,11 @@
       "index": "b07SV",
       "roundness": null,
       "seed": 983037538,
-      "version": 5,
-      "versionNonce": 946411088,
+      "version": 6,
+      "versionNonce": 657293489,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073512,
       "link": null,
       "locked": false,
@@ -2404,21 +2404,21 @@
             {
               "r": [
                 {
-                  "t": "Links for people you add, or for everyone"
+                  "t": "People with roles, or a public link"
                 }
               ]
             }
           ]
         }
       },
-      "text": "Sharing\nLinks for people you \nadd, or for everyone",
+      "text": "Sharing\nPeople with roles, or \na public link",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Sharing\nLinks for people you add, or for everyone",
+      "originalText": "Sharing\nPeople with roles, or a public link",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2510,11 +2510,11 @@
       "index": "b07UG",
       "roundness": null,
       "seed": 29151486,
-      "version": 4,
-      "versionNonce": 377217200,
+      "version": 5,
+      "versionNonce": 539252980,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073512,
       "link": null,
       "locked": false,
@@ -2534,21 +2534,21 @@
             {
               "r": [
                 {
-                  "t": "Your agent draws with you"
+                  "t": "Draws with you, with its own cursor"
                 }
               ]
             }
           ]
         }
       },
-      "text": "AI agents\nYour agent draws \nwith you",
+      "text": "AI agents\nDraws with you, \nwith its own cursor",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "AI agents\nYour agent draws with you",
+      "originalText": "AI agents\nDraws with you, with its own cursor",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -3030,11 +3030,11 @@
       "index": "b07bV",
       "roundness": null,
       "seed": 1893169790,
-      "version": 4,
-      "versionNonce": 623353008,
+      "version": 5,
+      "versionNonce": 1865650604,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073512,
       "link": null,
       "locked": false,
@@ -3045,7 +3045,7 @@
             {
               "r": [
                 {
-                  "t": "No account",
+                  "t": "Local too",
                   "b": true,
                   "z": 1.3
                 }
@@ -3054,21 +3054,21 @@
             {
               "r": [
                 {
-                  "t": "No tracking, data stays with you"
+                  "t": "No account: scenes stay in your browser"
                 }
               ]
             }
           ]
         }
       },
-      "text": "No account\nNo tracking, data \nstays with you",
+      "text": "Local too\nNo account: scenes \nstay in your browser",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "No account\nNo tracking, data stays with you",
+      "originalText": "Local too\nNo account: scenes stay in your browser",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -4287,28 +4287,28 @@
       "index": "b07v",
       "roundness": null,
       "seed": 2025472482,
-      "version": 5,
-      "versionNonce": 615610960,
+      "version": 6,
+      "versionNonce": 1864417806,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073525,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 2,
-          "notes": "Google Drive sync: each scene is a file in your Drive, saved by itself and merged element by element."
+          "notes": "Kurviq cloud: scenes on Kurviq's own server in Germany, with history, trash, import from Google Drive and an optional backup into Drive. Local scenes need no account."
         }
       },
-      "name": "Google Drive sync"
+      "name": "Kurviq cloud"
     },
     {
       "id": "title46",
       "type": "text",
       "x": 4440,
       "y": 90,
-      "width": 810.287841796875,
+      "width": 932.9038696289062,
       "height": 90,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -4323,22 +4323,22 @@
       "index": "b07vV",
       "roundness": null,
       "seed": 946652478,
-      "version": 5,
-      "versionNonce": 1425412784,
+      "version": 6,
+      "versionNonce": 782595389,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073525,
       "link": null,
       "locked": false,
-      "text": "Sync with Google Drive",
+      "text": "Your scenes in Kurviq cloud",
       "fontSize": 72,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Sync with Google Drive",
+      "originalText": "Your scenes in Kurviq cloud",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -4350,7 +4350,7 @@
       "x": 4440,
       "y": 250,
       "width": 760,
-      "height": 552.5,
+      "height": 595,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -4364,11 +4364,11 @@
       "index": "b07w",
       "roundness": null,
       "seed": 1704703394,
-      "version": 5,
-      "versionNonce": 724414544,
+      "version": 6,
+      "versionNonce": 1332540971,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073525,
       "link": null,
       "locked": false,
@@ -4379,14 +4379,14 @@
             {
               "r": [
                 {
-                  "t": "Sign in with Google and every scene is a file in a folder "
+                  "t": "Sign in with Google and your scenes live in "
                 },
                 {
-                  "t": "Kurviq",
+                  "t": "Kurviq cloud",
                   "c": "#6965db"
                 },
                 {
-                  "t": " in your Drive. Kurviq sees only the files it made or you opened with it."
+                  "t": ": on Kurviq's own server in Germany, images in the EU."
                 }
               ]
             },
@@ -4396,7 +4396,7 @@
             {
               "r": [
                 {
-                  "t": "Saved by itself, about 10 s after you stop drawing"
+                  "t": "Saved as you draw; open them on any device"
                 }
               ],
               "k": "ul"
@@ -4404,11 +4404,23 @@
             {
               "r": [
                 {
-                  "t": "Changes from your other devices and from people you share with are "
+                  "t": "History",
+                  "b": true
                 },
                 {
-                  "t": "merged element by element",
+                  "t": ": look at earlier versions, restore one"
+                }
+              ],
+              "k": "ul"
+            },
+            {
+              "r": [
+                {
+                  "t": "Trash",
                   "b": true
+                },
+                {
+                  "t": ": deleted scenes come back for 30 days"
                 }
               ],
               "k": "ul"
@@ -4416,7 +4428,18 @@
             {
               "r": [
                 {
-                  "t": "History: Drive keeps old versions for 30 days"
+                  "t": "Import",
+                  "b": true
+                },
+                {
+                  "t": " your scenes from Google Drive, and an optional "
+                },
+                {
+                  "t": "backup",
+                  "b": true
+                },
+                {
+                  "t": " into your Drive"
                 }
               ],
               "k": "ul"
@@ -4424,7 +4447,11 @@
             {
               "r": [
                 {
-                  "t": "Optional: without Google, scenes stay in your browser"
+                  "t": "Local only",
+                  "b": true
+                },
+                {
+                  "t": ": without an account, scenes stay in your browser"
                 }
               ],
               "k": "ul"
@@ -4432,14 +4459,14 @@
           ]
         }
       },
-      "text": "Sign in with Google and every scene is a file \nin a folder Kurviq in your Drive. Kurviq sees \nonly the files it made or you opened with it.\n\n• Saved by itself, about 10 s after you \nstop drawing\n• Changes from your other devices and from \npeople you share with are merged element \nby element\n• History: Drive keeps old versions for 30 \ndays\n• Optional: without Google, scenes stay in \nyour browser",
+      "text": "Sign in with Google and your scenes live in \nKurviq cloud: on Kurviq's own server in \nGermany, images in the EU.\n\n• Saved as you draw; open them on any \ndevice\n• History: look at earlier versions, restore \none\n• Trash: deleted scenes come back for 30 \ndays\n• Import your scenes from Google Drive, \nand an optional backup into your Drive\n• Local only: without an account, scenes \nstay in your browser",
       "fontSize": 34,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Sign in with Google and every scene is a file in a folder Kurviq in your Drive. Kurviq sees only the files it made or you opened with it.\n\n• Saved by itself, about 10 s after you stop drawing\n• Changes from your other devices and from people you share with are merged element by element\n• History: Drive keeps old versions for 30 days\n• Optional: without Google, scenes stay in your browser",
+      "originalText": "Sign in with Google and your scenes live in Kurviq cloud: on Kurviq's own server in Germany, images in the EU.\n\n• Saved as you draw; open them on any device\n• History: look at earlier versions, restore one\n• Trash: deleted scenes come back for 30 days\n• Import your scenes from Google Drive, and an optional backup into your Drive\n• Local only: without an account, scenes stay in your browser",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -4651,10 +4678,10 @@
     {
       "id": "gh_repo-label",
       "type": "text",
-      "x": 5836.908065795898,
-      "y": 491.25,
-      "width": 236.18386840820312,
-      "height": 97.5,
+      "x": 5867.848037719727,
+      "y": 475.0,
+      "width": 174.30392456054688,
+      "height": 130,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -4668,22 +4695,22 @@
       "index": "b07zV",
       "roundness": null,
       "seed": 665245474,
-      "version": 7,
-      "versionNonce": 1961560144,
+      "version": 8,
+      "versionNonce": 902869881,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073532,
       "link": null,
       "locked": false,
-      "text": "\n\nyour Drive: Kurviq/",
+      "text": "\n\nKurviq cloud\nGermany (EU)",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "gh_repo",
-      "originalText": "\n\nyour Drive: Kurviq/",
+      "originalText": "\n\nKurviq cloud\nGermany (EU)",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -4845,9 +4872,9 @@
     {
       "id": "gh_log-label",
       "type": "text",
-      "x": 5825.235015869141,
+      "x": 5836.125030517578,
       "y": 743.75,
-      "width": 259.52996826171875,
+      "width": 237.74993896484375,
       "height": 112.5,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -4862,22 +4889,22 @@
       "index": "b0B",
       "roundness": null,
       "seed": 1287889634,
-      "version": 6,
-      "versionNonce": 419790416,
+      "version": 7,
+      "versionNonce": 1990897934,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073532,
       "link": null,
       "locked": false,
-      "text": "Each scene is one\n.excalidraw file,\nimages included",
+      "text": "Optional backup:\na copy in your\nGoogle Drive",
       "fontSize": 30,
       "baseFontSize": 30,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "gh_log",
-      "originalText": "Each scene is one\n.excalidraw file,\nimages included",
+      "originalText": "Optional backup:\na copy in your\nGoogle Drive",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -4903,18 +4930,18 @@
       "index": "b0C",
       "roundness": null,
       "seed": 2085863038,
-      "version": 4,
-      "versionNonce": 208033360,
+      "version": 5,
+      "versionNonce": 1387392556,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073525,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 3,
-          "notes": "Work together: share a scene by email, as in Google Drive. Editors' changes are merged with yours; viewers watch, present and copy."
+          "notes": "Work together live: named cursors, Follow, comments in threads; offline edits are sent later."
         }
       },
       "name": "Work together"
@@ -4966,7 +4993,7 @@
       "x": 120,
       "y": 1570,
       "width": 760,
-      "height": 467.5,
+      "height": 425,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -4980,11 +5007,11 @@
       "index": "b0E",
       "roundness": null,
       "seed": 1385381566,
-      "version": 4,
-      "versionNonce": 2145848400,
+      "version": 5,
+      "versionNonce": 632357463,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073525,
       "link": null,
       "locked": false,
@@ -4995,17 +5022,10 @@
             {
               "r": [
                 {
-                  "t": "Share a scene with people by email, as in Google Drive: "
+                  "t": "Open a scene together and draw at the same time, "
                 },
                 {
-                  "t": "Can edit",
-                  "b": true
-                },
-                {
-                  "t": " or "
-                },
-                {
-                  "t": "Can view",
+                  "t": "live",
                   "b": true
                 },
                 {
@@ -5019,7 +5039,14 @@
             {
               "r": [
                 {
-                  "t": "Google emails them the link; they sign in with their Google account"
+                  "t": "Everyone's cursor with their name; "
+                },
+                {
+                  "t": "Follow",
+                  "b": true
+                },
+                {
+                  "t": " someone to see what they see"
                 }
               ],
               "k": "ul"
@@ -5027,7 +5054,11 @@
             {
               "r": [
                 {
-                  "t": "Their changes are merged with yours element by element"
+                  "t": "Comments",
+                  "b": true
+                },
+                {
+                  "t": " in threads, right on the canvas"
                 }
               ],
               "k": "ul"
@@ -5035,7 +5066,7 @@
             {
               "r": [
                 {
-                  "t": "Viewers can watch, present and make a copy"
+                  "t": "Unread comments are marked on every device"
                 }
               ],
               "k": "ul"
@@ -5043,7 +5074,7 @@
             {
               "r": [
                 {
-                  "t": "Drive decides: access removed in Drive is removed in Kurviq"
+                  "t": "Offline edits are kept and sent when you are back"
                 }
               ],
               "k": "ul"
@@ -5051,14 +5082,14 @@
           ]
         }
       },
-      "text": "Share a scene with people by email, as in \nGoogle Drive: Can edit or Can view.\n\n• Google emails them the link; they sign in \nwith their Google account\n• Their changes are merged with yours \nelement by element\n• Viewers can watch, present and make a \ncopy\n• Drive decides: access removed in Drive is \nremoved in Kurviq",
+      "text": "Open a scene together and draw at the same \ntime, live.\n\n• Everyone's cursor with their name; Follow \nsomeone to see what they see\n• Comments in threads, right on the canvas\n• Unread comments are marked on every \ndevice\n• Offline edits are kept and sent when you \nare back",
       "fontSize": 34,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Share a scene with people by email, as in Google Drive: Can edit or Can view.\n\n• Google emails them the link; they sign in with their Google account\n• Their changes are merged with yours element by element\n• Viewers can watch, present and make a copy\n• Drive decides: access removed in Drive is removed in Kurviq",
+      "originalText": "Open a scene together and draw at the same time, live.\n\n• Everyone's cursor with their name; Follow someone to see what they see\n• Comments in threads, right on the canvas\n• Unread comments are marked on every device\n• Offline edits are kept and sent when you are back",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -5187,9 +5218,9 @@
     {
       "id": "tm_me_repo-label",
       "type": "text",
-      "x": 1526.1330642700195,
+      "x": 1516.3440704345703,
       "y": 1652.5,
-      "width": 227.73387145996094,
+      "width": 247.31185913085938,
       "height": 65,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -5204,22 +5235,22 @@
       "index": "b0I",
       "roundness": null,
       "seed": 2105397858,
-      "version": 6,
-      "versionNonce": 1792420432,
+      "version": 7,
+      "versionNonce": 1628941711,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073532,
       "link": null,
       "locked": false,
-      "text": "Can edit:\nmerged with yours",
+      "text": "Can edit:\ndraws with you, live",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "tm_me_repo",
-      "originalText": "Can edit:\nmerged with yours",
+      "originalText": "Can edit:\ndraws with you, live",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -5408,9 +5439,9 @@
     {
       "id": "tm_org_repo-label",
       "type": "text",
-      "x": 1510.35107421875,
+      "x": 1497.3120727539062,
       "y": 1912.5,
-      "width": 259.2978515625,
+      "width": 285.3758544921875,
       "height": 65,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -5425,22 +5456,22 @@
       "index": "b0N",
       "roundness": null,
       "seed": 1376920034,
-      "version": 6,
-      "versionNonce": 1768674896,
+      "version": 7,
+      "versionNonce": 1925980639,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073532,
       "link": null,
       "locked": false,
-      "text": "Can view:\nwatch, present, copy",
+      "text": "Can comment:\nthreads on the canvas",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "tm_org_repo",
-      "originalText": "Can view:\nwatch, present, copy",
+      "originalText": "Can comment:\nthreads on the canvas",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -5674,28 +5705,28 @@
       "index": "b0T",
       "roundness": null,
       "seed": 405323490,
-      "version": 4,
-      "versionNonce": 429960784,
+      "version": 5,
+      "versionNonce": 1629325893,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 4,
-          "notes": "Share a link: Share… → Copy link. Private (people you add) or anyone with the link, no sign-in needed."
+          "notes": "Share…: add people by email as Can view, Can comment or Can edit; link access for anyone with the link. Kurviq sends no emails."
         }
       },
-      "name": "Share a link"
+      "name": "Share"
     },
     {
       "id": "title59",
       "type": "text",
       "x": 2280,
       "y": 1410,
-      "width": 403.055908203125,
+      "width": 924.4797973632812,
       "height": 90,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -5710,22 +5741,22 @@
       "index": "b0U",
       "roundness": null,
       "seed": 1794152510,
-      "version": 3,
-      "versionNonce": 1537319458,
+      "version": 4,
+      "versionNonce": 1510471263,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
-      "text": "Share a link",
+      "text": "Share with people or a link",
       "fontSize": 72,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Share a link",
+      "originalText": "Share with people or a link",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -5736,7 +5767,7 @@
       "x": 2280,
       "y": 1570,
       "width": 780,
-      "height": 382.5,
+      "height": 467.5,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -5750,11 +5781,11 @@
       "index": "b0V",
       "roundness": null,
       "seed": 1815253666,
-      "version": 4,
-      "versionNonce": 1355030192,
+      "version": 5,
+      "versionNonce": 1312304888,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
@@ -5765,17 +5796,28 @@
             {
               "r": [
                 {
-                  "t": "Every scene has a link: "
-                },
-                {
                   "t": "Share…",
                   "b": true
                 },
                 {
-                  "t": " → "
+                  "t": " adds people by email with a role: "
                 },
                 {
-                  "t": "Copy link",
+                  "t": "Can view",
+                  "b": true
+                },
+                {
+                  "t": ", "
+                },
+                {
+                  "t": "Can comment",
+                  "b": true
+                },
+                {
+                  "t": " or "
+                },
+                {
+                  "t": "Can edit",
                   "b": true
                 },
                 {
@@ -5785,6 +5827,25 @@
             },
             {
               "r": []
+            },
+            {
+              "r": [
+                {
+                  "t": "Link access",
+                  "b": true
+                },
+                {
+                  "t": ": only the people added, or "
+                },
+                {
+                  "t": "anyone with the link",
+                  "b": true
+                },
+                {
+                  "t": " (viewing needs no account)"
+                }
+              ],
+              "k": "ul"
             },
             {
               "r": [
@@ -5808,18 +5869,6 @@
             {
               "r": [
                 {
-                  "t": "Anyone with the link",
-                  "b": true
-                },
-                {
-                  "t": ": everyone can view it, no sign-in"
-                }
-              ],
-              "k": "ul"
-            },
-            {
-              "r": [
-                {
                   "t": "Copy presentation link",
                   "b": true
                 },
@@ -5832,11 +5881,7 @@
             {
               "r": [
                 {
-                  "t": "Make a copy",
-                  "b": true
-                },
-                {
-                  "t": " puts any shared scene into your own scenes"
+                  "t": "Kurviq sends no emails: send the link yourself"
                 }
               ],
               "k": "ul"
@@ -5844,14 +5889,14 @@
           ]
         }
       },
-      "text": "Every scene has a link: Share… → Copy link.\n\n• Your own scenes: kurviq.com/roadmap; \nshared ones: kurviq.com/s/…/roadmap\n• Anyone with the link: everyone can view it, \nno sign-in\n• Copy presentation link opens it presenting\n• Make a copy puts any shared scene into \nyour own scenes",
+      "text": "Share… adds people by email with a role: Can \nview, Can comment or Can edit.\n\n• Link access: only the people added, or \nanyone with the link (viewing needs no \naccount)\n• Your own scenes: kurviq.com/roadmap; \nshared ones: kurviq.com/s/…/roadmap\n• Copy presentation link opens it presenting\n• Kurviq sends no emails: send the link \nyourself",
       "fontSize": 34,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Every scene has a link: Share… → Copy link.\n\n• Your own scenes: kurviq.com/roadmap; shared ones: kurviq.com/s/…/roadmap\n• Anyone with the link: everyone can view it, no sign-in\n• Copy presentation link opens it presenting\n• Make a copy puts any shared scene into your own scenes",
+      "originalText": "Share… adds people by email with a role: Can view, Can comment or Can edit.\n\n• Link access: only the people added, or anyone with the link (viewing needs no account)\n• Your own scenes: kurviq.com/roadmap; shared ones: kurviq.com/s/…/roadmap\n• Copy presentation link opens it presenting\n• Kurviq sends no emails: send the link yourself",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -5903,9 +5948,9 @@
     {
       "id": "sh_link-label",
       "type": "text",
-      "x": 3326.1760864257812,
-      "y": 1605,
-      "width": 427.6478271484375,
+      "x": 3316.7521057128906,
+      "y": 1605.0,
+      "width": 446.49578857421875,
       "height": 40,
       "angle": 0,
       "strokeColor": "#6965db",
@@ -5920,22 +5965,22 @@
       "index": "b0X",
       "roundness": null,
       "seed": 150443426,
-      "version": 6,
-      "versionNonce": 540838992,
+      "version": 7,
+      "versionNonce": 1577471359,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017199,
+      "updated": 1797000000000,
       "created": 1792690073532,
       "link": null,
       "locked": false,
-      "text": "kurviq.com/s/1Fy…/roadmap",
+      "text": "kurviq.com/s/7c3e…/roadmap",
       "fontSize": 32,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "sh_link",
-      "originalText": "kurviq.com/s/1Fy…/roadmap",
+      "originalText": "kurviq.com/s/7c3e…/roadmap",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -6297,7 +6342,7 @@
       "type": "text",
       "x": 3120,
       "y": 2090,
-      "width": 325.28582763671875,
+      "width": 271.77783203125,
       "height": 32.5,
       "angle": 0,
       "strokeColor": "#757575",
@@ -6312,22 +6357,22 @@
       "index": "b0g",
       "roundness": null,
       "seed": 95105442,
-      "version": 4,
-      "versionNonce": 40196688,
+      "version": 5,
+      "versionNonce": 1299281085,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
-      "text": "access as in Google Drive",
+      "text": "view, comment or edit",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "access as in Google Drive",
+      "originalText": "view, comment or edit",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null,
@@ -6338,7 +6383,7 @@
       "type": "text",
       "x": 3570,
       "y": 2090,
-      "width": 260.85784912109375,
+      "width": 236.18386840820312,
       "height": 32.5,
       "angle": 0,
       "strokeColor": "#757575",
@@ -6353,22 +6398,22 @@
       "index": "b0h",
       "roundness": null,
       "seed": 1662235006,
-      "version": 3,
-      "versionNonce": 1573597822,
+      "version": 4,
+      "versionNonce": 1027012928,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
-      "text": "fast, without sign-in",
+      "text": "no account needed",
       "fontSize": 26,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "fast, without sign-in",
+      "originalText": "no account needed",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -6393,18 +6438,18 @@
       "index": "b0i",
       "roundness": null,
       "seed": 1314434402,
-      "version": 3,
-      "versionNonce": 496352354,
+      "version": 4,
+      "versionNonce": 207482293,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 5,
-          "notes": "AI agents via MCP: the agent works through the open Kurviq tab."
+          "notes": "AI agents via MCP: the agent works through the open Kurviq tab; others in the scene see its cursor and a glow on its changes."
         }
       },
       "name": "AI agents"
@@ -6455,7 +6500,7 @@
       "x": 4440,
       "y": 1570,
       "width": 760,
-      "height": 425,
+      "height": 510,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -6469,11 +6514,11 @@
       "index": "b0k",
       "roundness": null,
       "seed": 1667281186,
-      "version": 3,
-      "versionNonce": 103014434,
+      "version": 4,
+      "versionNonce": 634453100,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073526,
       "link": null,
       "locked": false,
@@ -6501,7 +6546,7 @@
             {
               "r": [
                 {
-                  "t": "It reads, draws and edits your scenes"
+                  "t": "It reads, draws and edits your scenes, in the cloud or local"
                 }
               ],
               "k": "ul"
@@ -6509,7 +6554,14 @@
             {
               "r": [
                 {
-                  "t": "You watch its changes arrive; yours are never overwritten"
+                  "t": "Everyone in the scene sees it work: its own "
+                },
+                {
+                  "t": "cursor",
+                  "b": true
+                },
+                {
+                  "t": ", and a glow on what it changed"
                 }
               ],
               "k": "ul"
@@ -6517,7 +6569,7 @@
             {
               "r": [
                 {
-                  "t": "It knows what you changed since its last edit"
+                  "t": "Your changes are never overwritten; it knows what you changed since its last edit"
                 }
               ],
               "k": "ul"
@@ -6533,14 +6585,14 @@
           ]
         }
       },
-      "text": "Click MCP (top left) and give the link to your \nagent: Claude Code, Codex, Cursor, Claude …\n\n• It reads, draws and edits your scenes\n• You watch its changes arrive; yours are \nnever overwritten\n• It knows what you changed since its last \nedit\n• It builds whole slide decks and looks at \nthe result",
+      "text": "Click MCP (top left) and give the link to your \nagent: Claude Code, Codex, Cursor, Claude …\n\n• It reads, draws and edits your scenes, in \nthe cloud or local\n• Everyone in the scene sees it work: its \nown cursor, and a glow on what it changed\n• Your changes are never overwritten; it \nknows what you changed since its last \nedit\n• It builds whole slide decks and looks at \nthe result",
       "fontSize": 34,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Click MCP (top left) and give the link to your agent: Claude Code, Codex, Cursor, Claude …\n\n• It reads, draws and edits your scenes\n• You watch its changes arrive; yours are never overwritten\n• It knows what you changed since its last edit\n• It builds whole slide decks and looks at the result",
+      "originalText": "Click MCP (top left) and give the link to your agent: Claude Code, Codex, Cursor, Claude …\n\n• It reads, draws and edits your scenes, in the cloud or local\n• Everyone in the scene sees it work: its own cursor, and a glow on what it changed\n• Your changes are never overwritten; it knows what you changed since its last edit\n• It builds whole slide decks and looks at the result",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -8388,18 +8440,18 @@
       "index": "b1N",
       "roundness": null,
       "seed": 79842622,
-      "version": 3,
-      "versionNonce": 1806149566,
+      "version": 4,
+      "versionNonce": 2099926409,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073529,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 8,
-          "notes": "Smaller additions: PDF export, text padding, local install."
+          "notes": "Smaller additions: any font, PDF export, text padding, local install."
         }
       },
       "name": "And more"
@@ -8907,7 +8959,7 @@
       "x": 5764,
       "y": 3060,
       "width": 332,
-      "height": 236.25,
+      "height": 198.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -8921,11 +8973,11 @@
       "index": "b1a",
       "roundness": null,
       "seed": 979405858,
-      "version": 4,
-      "versionNonce": 1156592304,
+      "version": 5,
+      "versionNonce": 1804193173,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073529,
       "link": null,
       "locked": false,
@@ -8945,21 +8997,21 @@
             {
               "r": [
                 {
-                  "t": "npm start: the same app on your machine, synced with your Drive, agents via a local MCP server."
+                  "t": "npm start: the same app on your machine, agents via a local MCP server."
                 }
               ]
             }
           ]
         }
       },
-      "text": "Runs locally too\nnpm start: the same \napp on your machine, \nsynced with your \nDrive, agents via a \nlocal MCP server.",
+      "text": "Runs locally too\nnpm start: the same \napp on your machine, \nagents via a local MCP \nserver.",
       "fontSize": 30,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Runs locally too\nnpm start: the same app on your machine, synced with your Drive, agents via a local MCP server.",
+      "originalText": "Runs locally too\nnpm start: the same app on your machine, agents via a local MCP server.",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -8984,18 +9036,18 @@
       "index": "b1b",
       "roundness": null,
       "seed": 47660798,
-      "version": 3,
-      "versionNonce": 214133118,
+      "version": 4,
+      "versionNonce": 1598369376,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1792690073548,
+      "updated": 1797000000000,
       "created": 1792690073529,
       "link": null,
       "locked": false,
       "customData": {
         "slides": {
           "order": 9,
-          "notes": "Closing slide: privacy, license, call to action."
+          "notes": "Closing slide: privacy, Kurviq cloud in Germany, license, call to action."
         }
       },
       "name": "Free, private, open source"
@@ -9060,11 +9112,11 @@
       "index": "b1d",
       "roundness": null,
       "seed": 768782142,
-      "version": 4,
-      "versionNonce": 1734709328,
+      "version": 5,
+      "versionNonce": 890124192,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017171,
+      "updated": 1797000000000,
       "created": 1792690073530,
       "link": null,
       "locked": false,
@@ -9075,7 +9127,7 @@
             {
               "r": [
                 {
-                  "t": "No account needed, no ads, no tracking"
+                  "t": "No ads, no tracking; local scenes need no account"
                 }
               ],
               "k": "ul"
@@ -9083,7 +9135,7 @@
             {
               "r": [
                 {
-                  "t": "Your drawings stay in your browser, or go to your Google Drive"
+                  "t": "Your drawings stay in your browser, or in Kurviq cloud on servers in Germany"
                 }
               ],
               "k": "ul"
@@ -9118,14 +9170,14 @@
           ]
         }
       },
-      "text": "• No account needed, no ads, no tracking\n• Your drawings stay in your browser, or go to your \nGoogle Drive\n• MIT licensed: github.com/tecsteps/kurviq\n• Built on the excellent Excalidraw (unofficial, not \naffiliated)",
+      "text": "• No ads, no tracking; local scenes need no account\n• Your drawings stay in your browser, or in Kurviq cloud on \nservers in Germany\n• MIT licensed: github.com/tecsteps/kurviq\n• Built on the excellent Excalidraw (unofficial, not \naffiliated)",
       "fontSize": 34,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "• No account needed, no ads, no tracking\n• Your drawings stay in your browser, or go to your Google Drive\n• MIT licensed: github.com/tecsteps/kurviq\n• Built on the excellent Excalidraw (unofficial, not affiliated)",
+      "originalText": "• No ads, no tracking; local scenes need no account\n• Your drawings stay in your browser, or in Kurviq cloud on servers in Germany\n• MIT licensed: github.com/tecsteps/kurviq\n• Built on the excellent Excalidraw (unofficial, not affiliated)",
       "autoResize": false,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -9382,16 +9434,16 @@
       "index": "b1k",
       "roundness": null,
       "seed": 1471569072,
-      "version": 3,
-      "versionNonce": 1711125072,
+      "version": 4,
+      "versionNonce": 847115829,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017197,
+      "updated": 1797000000000,
       "created": 1793463017197,
       "link": null,
       "locked": false,
       "status": "saved",
-      "fileId": "4f3e946926e4d83d119137879d4b4a14a23f599c",
+      "fileId": "eb9a66e14c429e1605c402f8c2b12309a0b65569",
       "scale": [
         1,
         1
@@ -9418,16 +9470,16 @@
       "index": "b1l",
       "roundness": null,
       "seed": 1794049616,
-      "version": 3,
-      "versionNonce": 1202281136,
+      "version": 4,
+      "versionNonce": 899034786,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1793463017197,
+      "updated": 1797000000000,
       "created": 1793463017197,
       "link": null,
       "locked": false,
       "status": "saved",
-      "fileId": "4f3e946926e4d83d119137879d4b4a14a23f599c",
+      "fileId": "eb9a66e14c429e1605c402f8c2b12309a0b65569",
       "scale": [
         1,
         1
@@ -9458,12 +9510,6 @@
       "mimeType": "image/svg+xml",
       "dataURL": "data:image/svg+xml;base64,PCEtLSBAbGljZW5zZSBsdWNpZGUtc3RhdGljIHYxLjYxLjAgLSBJU0MgLS0+CjxzdmcKICBjbGFzcz0ibHVjaWRlIGx1Y2lkZS1maWxlcyIKICB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciCiAgd2lkdGg9IjI0IgogIGhlaWdodD0iMjQiCiAgdmlld0JveD0iMCAwIDI0IDI0IgogIGZpbGw9Im5vbmUiCiAgc3Ryb2tlPSIjNjk2NWRiIgogIHN0cm9rZS13aWR0aD0iMiIKICBzdHJva2UtbGluZWNhcD0icm91bmQiCiAgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIKPgogIDxwYXRoIGQ9Ik0xNSAyaC00YTIgMiAwIDAgMC0yIDJ2MTFhMiAyIDAgMCAwIDIgMmg4YTIgMiAwIDAgMCAyLTJWOCIgLz4KICA8cGF0aCBkPSJNMTYuNzA2IDIuNzA2QTIuNCAyLjQgMCAwIDAgMTUgMnY1YTEgMSAwIDAgMCAxIDFoNWEyLjQgMi40IDAgMCAwLS43MDYtMS43MDZ6IiAvPgogIDxwYXRoIGQ9Ik01IDdhMiAyIDAgMCAwLTIgMnYxMWEyIDIgMCAwIDAgMiAyaDhhMiAyIDAgMCAwIDEuNzMyLTEiIC8+Cjwvc3ZnPgo=",
       "created": 1792690071959
-    },
-    "4f3e946926e4d83d119137879d4b4a14a23f599c": {
-      "id": "4f3e946926e4d83d119137879d4b4a14a23f599c",
-      "mimeType": "image/svg+xml",
-      "dataURL": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIGZpbGw9IiM2OTY1ZGIiIHJvbGU9ImltZyIgdmlld0JveD0iMCAwIDI0IDI0IiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0aXRsZT5Hb29nbGUgRHJpdmU8L3RpdGxlPjxwYXRoIGQ9Ik0xMi4wMSAxLjQ4NWMtMi4wODIgMC0zLjc1NC4wMi0zLjc0My4wNDcuMDEuMDIgMS43MDggMy4wMDEgMy43NzQgNi42MmwzLjc2IDYuNTc0aDMuNzZjMi4wODEgMCAzLjc1My0uMDIgMy43NDItLjA0Ny0uMDA1LS4wMi0xLjcwOC0zLjAwMS0zLjc3NS02LjYybC0zLjc2LTYuNTc0em0tNC43NiAxLjczYTc4OS44MjggNzg5Ljg2MSAwIDAgMC0zLjYzIDYuMzE5TDAgMTUuODY4bDEuODkgMy4yOTggMS44ODUgMy4yOTcgMy42Mi02LjMzNSAzLjYxOC02LjMzLTEuODgtMy4yODdDOC4xIDQuNzA0IDcuMjU1IDMuMjIgNy4yNSAzLjIxNHptMi4yNTkgMTIuNjUzLS4yMDMuMzQ4Yy0uMTE0LjE5OC0uOTYgMS42NzItMS44OCAzLjI4N2E0MjMuOTMgNDIzLjk0OCAwIDAgMS0xLjY5OCAyLjk3Yy0uMDEuMDI2IDMuMjQuMDQyIDcuMjIyLjA0Mmg3LjI0NGwxLjc5Ni0zLjE1N2MuOTkyLTEuNzM0IDEuODUtMy4yMyAxLjkwNi0zLjMyM2wuMTA0LS4xNjdoLTcuMjQ5eiIvPjwvc3ZnPg==",
-      "created": 1793463017135
     },
     "56b904601d5b632dfd64af01b67eed6599bc8c1f": {
       "id": "56b904601d5b632dfd64af01b67eed6599bc8c1f",
@@ -9548,6 +9594,12 @@
       "mimeType": "image/svg+xml",
       "dataURL": "data:image/svg+xml;base64,PCEtLSBAbGljZW5zZSBsdWNpZGUtc3RhdGljIHYxLjYxLjAgLSBJU0MgLS0+CjxzdmcKICBjbGFzcz0ibHVjaWRlIGx1Y2lkZS1maWxlLWRvd24iCiAgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIgogIHdpZHRoPSIyNCIKICBoZWlnaHQ9IjI0IgogIHZpZXdCb3g9IjAgMCAyNCAyNCIKICBmaWxsPSJub25lIgogIHN0cm9rZT0iIzY5NjVkYiIKICBzdHJva2Utd2lkdGg9IjIiCiAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIgogIHN0cm9rZS1saW5lam9pbj0icm91bmQiCj4KICA8cGF0aCBkPSJNNiAyMmEyIDIgMCAwIDEtMi0yVjRhMiAyIDAgMCAxIDItMmg4YTIuNCAyLjQgMCAwIDEgMS43MDQuNzA2bDMuNTg4IDMuNTg4QTIuNCAyLjQgMCAwIDEgMjAgOHYxMmEyIDIgMCAwIDEtMiAyeiIgLz4KICA8cGF0aCBkPSJNMTQgMnY1YTEgMSAwIDAgMCAxIDFoNSIgLz4KICA8cGF0aCBkPSJNMTIgMTh2LTYiIC8+CiAgPHBhdGggZD0ibTkgMTUgMyAzIDMtMyIgLz4KPC9zdmc+Cg==",
       "created": 1792690071959
+    },
+    "eb9a66e14c429e1605c402f8c2b12309a0b65569": {
+      "id": "eb9a66e14c429e1605c402f8c2b12309a0b65569",
+      "mimeType": "image/svg+xml",
+      "dataURL": "data:image/svg+xml;base64,PCEtLSBAbGljZW5zZSBsdWNpZGUtc3RhdGljIHYxLjYxLjAgLSBJU0MgLS0+CjxzdmcKICBjbGFzcz0ibHVjaWRlIGx1Y2lkZS1jbG91ZCIKICB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciCiAgd2lkdGg9IjI0IgogIGhlaWdodD0iMjQiCiAgdmlld0JveD0iMCAwIDI0IDI0IgogIGZpbGw9Im5vbmUiCiAgc3Ryb2tlPSIjNjk2NWRiIgogIHN0cm9rZS13aWR0aD0iMiIKICBzdHJva2UtbGluZWNhcD0icm91bmQiCiAgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIKPgogIDxwYXRoIGQ9Ik0xNy41IDE5SDlhNyA3IDAgMSAxIDYuNzEtOWgxLjc5YTQuNSA0LjUgMCAxIDEgMCA5WiIgLz4KPC9zdmc+Cg==",
+      "created": 1797000000000
     }
   }
 }

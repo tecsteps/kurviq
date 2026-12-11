@@ -459,7 +459,7 @@ const KURVIQ_META = `<!-- Primary Meta Tags -->
     <meta property="og:image" content="${SITE}/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Kurviq: hand-drawn diagrams and slides, synced with Google Drive, AI agents draw with you" />
+    <meta property="og:image:alt" content="Kurviq: hand-drawn diagrams and slides in Kurviq cloud, live together, AI agents draw with you" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${KURVIQ_TITLE}" />
     <meta name="twitter:description" content="${KURVIQ_DESCRIPTION}" />
@@ -482,9 +482,9 @@ const KURVIQ_META = `<!-- Primary Meta Tags -->
         "Named scenes with their own URLs",
         "Slides and presentations with templates and PDF export",
         "Formatted text: bold, lists, checklists, links",
-        "Optional sync with your Google Drive; share scenes with people or by link",
+        "Kurviq cloud (servers in Germany): live collaboration, comments, sharing with people or by link",
         "AI agents draw and edit with you (remote MCP server)",
-        "No account; works offline",
+        "Local scenes without an account; works offline",
       ],
       sameAs: ["https://github.com/tecsteps/kurviq"],
     })}</script>`;
@@ -502,10 +502,10 @@ const KURVIQ_ICONS = `<link rel="icon" href="/favicon.ico" sizes="48x48" />
 const KURVIQ_STATIC = `<style>.kq-static{opacity:0;animation:kq-static-show .3s 4s forwards}@keyframes kq-static-show{to{opacity:1}}</style>
     <noscript><style>.kq-static{opacity:1;animation:none}</style></noscript>
     <div id="root"><main class="kq-static" style="max-width:40rem;margin:12vh auto;padding:0 1.5rem;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#555;line-height:1.55">
-      <h1 style="color:#1f1d3a;font-size:2rem;margin:0 0 .5rem">Kurviq: hand-drawn diagrams, synced with Google Drive</h1>
+      <h1 style="color:#1f1d3a;font-size:2rem;margin:0 0 .5rem">Kurviq: hand-drawn diagrams, live together in Kurviq cloud</h1>
       <p>Kurviq is a free online whiteboard built on <a href="https://github.com/excalidraw/excalidraw">Excalidraw</a>. Sketch diagrams with a hand-drawn look, organise them as named scenes, present them as slides and write formatted text. No account needed: your drawings stay in your browser. <a href="/about">About Kurviq</a> · <a href="/features">All features</a>.</p>
-      <h2 style="font-size:1.1rem;color:#1f1d3a">Sync with Google Drive, share with anyone</h2>
-      <p>Sign in with Google to keep your scenes in your Google Drive, on all your devices. Share a scene with people or by link, like a Google Doc; changes are merged element by element.</p>
+      <h2 style="font-size:1.1rem;color:#1f1d3a">Kurviq cloud: work together, share with anyone</h2>
+      <p>Sign in with Google to keep your scenes in Kurviq cloud, on Kurviq&#39;s own servers in Germany, on all your devices. Draw together live with named cursors, comment in threads, and share a scene with people (view, comment or edit) or by link. Import your scenes from Google Drive and keep an optional backup there.</p>
       <h2 style="font-size:1.1rem;color:#1f1d3a">AI agents draw with you</h2>
       <p>Connect Claude, Codex, Cursor or any MCP client to Kurviq and it reads, draws and edits your scenes while you work. Agents: see <a href="/llms.txt">llms.txt</a>.</p>
       <p><a href="https://github.com/tecsteps/kurviq">Open source (MIT)</a> · unofficial, not affiliated with Excalidraw · <a href="/third-party-licenses.txt">licenses</a> · <a href="/imprint">imprint</a> · <a href="/privacy">privacy</a> · <a href="/terms">terms</a></p>
@@ -516,7 +516,7 @@ const ABOUT_DESCRIPTION =
   "Kurviq is a free online whiteboard built on Excalidraw: hand-drawn diagrams as named scenes, slides with a presenter view, formatted text, live collaboration and sharing in Kurviq cloud, and AI agents (Claude, Codex, Cursor) that draw with you via MCP. No account needed.";
 /** questions on the about page (online/pages/about.html), also as FAQ structured data */
 const ABOUT_FAQ: [string, string][] = [
-  ["Is Kurviq free?", "Yes. No account, no subscription, no ads."],
+  ["Is Kurviq free?", "Yes. No subscription, no ads; local scenes need no account."],
   ["Where are my drawings stored?", "In your browser. If you sign in with Google, in Kurviq cloud: on Kurviq's own server in Germany (images in Cloudflare's EU storage), so you can open them on any device and share them. You can download all your scenes as .excalidraw files at any time."],
   ["Do I need an account?", "No. Sign in with Google only if you want sync across devices, sharing or live collaboration."],
   ["Can I open my Excalidraw files?", "Yes. Kurviq reads and writes the normal .excalidraw format, so your drawings also open in Excalidraw."],
