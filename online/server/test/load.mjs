@@ -73,23 +73,35 @@ const makeRoom = async (r, people) => {
   return { id: created.id, users, ids };
 };
 
+/** an `applied` someone else sent: its echo time */
+const countApplied = (m, ownPrefix, now) => {
+  const at = sentAt.get(m.batch);
+  if (at !== undefined && !m.batch.startsWith(ownPrefix)) {
+    stats.echo.push(now - at);
+  }
+};
+
+/** a presence message: each cursor's delay (its y carries its send time, ms since start + 1e6) */
+const countPresence = (m, now) => {
+  for (const u of m.updates ?? []) {
+    const y = u.pointer?.y;
+    if (typeof y === "number" && y > 1e6) {
+      stats.cursor.push(now - (y - 1e6));
+    }
+  }
+};
+
 /** what one socket receives, counted: echo of others' batches, cursor delay, refusals */
 const measure = (m, ownPrefix, now) => {
-  if (m.t === "applied" && m.batch) {
-    const at = sentAt.get(m.batch);
-    if (at !== undefined && !m.batch.startsWith(ownPrefix) && measuring) {
-      stats.echo.push(now - at);
-    }
-  } else if (m.t === "presence" && measuring) {
-    for (const u of m.updates ?? []) {
-      if (typeof u.pointer?.y === "number" && u.pointer.y > 1e6) {
-        // the cursor's y carries its send time (ms since start, + 1e6)
-        stats.cursor.push(now - (u.pointer.y - 1e6));
-      }
-    }
-  } else if (m.t === "refused") {
+  if (m.t === "refused") {
     stats.refused++;
     stats.busy += m.busy ? 1 : 0; // the room's queue was full (room/queueLimits.ts): not stored, a tab would send it again
+  } else if (!measuring) {
+    // outside the measured minute
+  } else if (m.t === "applied" && m.batch) {
+    countApplied(m, ownPrefix, now);
+  } else if (m.t === "presence") {
+    countPresence(m, now);
   }
 };
 
