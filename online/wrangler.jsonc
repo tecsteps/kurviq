@@ -69,7 +69,8 @@
     // anything else: /drive/new only says it isn't enabled. wrangler dev: --var DRIVE_NEW:on
     "DRIVE_NEW": "off",
     // Kurviq cloud scenes (worker/cloud.ts): "off", "owner" (only the emails in the secret CLOUD_OWNERS), "on" (everyone signed in)
-    "CLOUD_SCENES": "owner",
+    // on for everyone since 2026-12-11 (way back: "owner", see the flip checklist in specs/2026-12-10-cloud-scenes-progress.md)
+    "CLOUD_SCENES": "on",
     // the Kurviq server's tunnel hostname (behind Cloudflare Access; secrets CF_ACCESS_CLIENT_ID / _SECRET, EDGE_SECRET)
     "CLOUD_ORIGIN": "https://origin.kurviq.com",
     // phase 6 (worker/serverState.ts): "on" = sign-in sessions, agents (pairing, OAuth, MCP), statistics,
