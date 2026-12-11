@@ -59,8 +59,10 @@ export class SceneRoom extends DurableObject<AuthEnv> {
     ws.close(4000, "retired");
   }
 
-  /** an alarm set before the retirement: nothing runs */
-  async alarm() {}
+  /** an alarm set before the retirement: nothing runs (resolves at once) */
+  alarm(): Promise<void> {
+    return Promise.resolve();
+  }
 
   /** what the object holds, read only (no table is created, nothing deleted) */
   private async dump() {
@@ -86,22 +88,22 @@ export class SceneRoom extends DurableObject<AuthEnv> {
   }
 }
 
-/** the signed-in account, if it is one of CLOUD_OWNERS ("unknown": the sign-in can't be checked now) */
-const ownerOf = async (request: Request, env: SceneExportEnv): Promise<string | null | "unknown"> => {
+/** whether the signed-in account is one of CLOUD_OWNERS ("unknown": the sign-in can't be checked now) */
+const ownerOf = async (request: Request, env: SceneExportEnv): Promise<"owner" | "no" | "unknown"> => {
   const session = await cookieSession(request, env).catch(() => "unknown" as const);
   if (session === "unknown") {
     return session;
   }
   const email = session?.user?.email?.trim().toLowerCase();
   if (!session?.sub || !email) {
-    return null;
+    return "no";
   }
   const revoked = await revokedEverywhere(env, session);
   if (revoked === "unknown") {
     return revoked;
   }
   const owners = (env.CLOUD_OWNERS ?? "").split(",").map((owner) => owner.trim().toLowerCase());
-  return !revoked && owners.includes(email) ? email : null;
+  return !revoked && owners.includes(email) ? "owner" : "no";
 };
 
 /** GET /live/export/<object id>; null: not this route */
@@ -117,7 +119,7 @@ export const handleSceneExport = async (request: Request, env: SceneExportEnv): 
   if (owner === "unknown") {
     return json(503, { error: "The sign-in can't be checked right now: try again in a moment" });
   }
-  if (!owner) {
+  if (owner !== "owner") {
     return json(404, { error: "Not found" });
   }
   if (!env.SCENE || !OBJECT_ID_RE.test(match[1])) {

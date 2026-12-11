@@ -234,8 +234,8 @@ move from the Worker (Durable Objects, D1 `kurviq-feedback`) to Postgres when
 1. **Freeze**: deploy the Worker with D1 written by nobody new for the
    minutes of the copy (keep `SERVER_STATE` off; accept that a feedback or
    contact message sent in those minutes may be refused).
-2. **Export**: `node online/d1-export.mjs <file>` (SELECTs only, file mode
-   600, outside the repo).
+2. **Export**: `node online/d1-export.mjs` (SELECTs only; writes
+   `~/kurviq-d1-export.json`, file mode 600, never into the repo).
 3. **Import once**: copy the file to the server and run
    `docker compose --env-file .env run --rm app node server.mjs --import-d1 <file>`
    (owner role). It prints per table `rows` / `copied`; a row whose id the

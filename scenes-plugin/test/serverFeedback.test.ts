@@ -6,7 +6,7 @@
 //
 // The Postgres part needs a Postgres where it may make a scratch database:
 //   KURVIQ_TEST_PG=postgres://kurviq@127.0.0.1:55432/postgres
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,27 +118,14 @@ describe("the D1 export", () => {
     expect(asked[0]).toBe("SELECT * FROM feedback ORDER BY id LIMIT 500 OFFSET 0");
   });
 
-  it("writes only a .json file outside the repo, in a folder that exists", () => {
-    const outside = mkdtempSync(path.join(tmpdir(), "kq-d1-export-"));
-    const repo = mkdtempSync(path.join(tmpdir(), "kq-d1-repo-"));
+  it("writes only ~/kurviq-d1-export.json, never through a link", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "kq-d1-home-"));
     try {
-      mkdirSync(path.join(repo, "online"));
-      symlinkSync(repo, path.join(outside, "into-repo"));
-      symlinkSync(path.join(repo, "x.json"), path.join(outside, "link.json"));
-      expect(exportTarget(path.join(outside, "d1.json"), repo)).toBe(path.join(realpathSync(outside), "d1.json"));
-      const refused = (argument: unknown) => exportTarget(argument, repo);
-      expect(refused(undefined)).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, "d1.txt"))).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, ".json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, "missing", "d1.json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(repo, "d1.json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(repo, "online", "..", "online", "d1.json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, "..", path.basename(repo), "d1.json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, "into-repo", "d1.json"))).toBeInstanceOf(Error);
-      expect(refused(path.join(outside, "link.json"))).toBeInstanceOf(Error);
+      expect(exportTarget(home)).toBe(path.join(home, "kurviq-d1-export.json"));
+      symlinkSync(path.join(home, "elsewhere.json"), path.join(home, "kurviq-d1-export.json"));
+      expect(exportTarget(home)).toBeInstanceOf(Error);
     } finally {
-      rmSync(outside, { recursive: true, force: true });
-      rmSync(repo, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });
