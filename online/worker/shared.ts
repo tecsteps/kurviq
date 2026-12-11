@@ -123,6 +123,14 @@ const toCloudScene = (url: URL, sceneId: string, name: string) =>
     headers: { Location: `/s/${sceneId}/${encodeURIComponent(name)}${url.search}`, "Cache-Control": "no-store", Vary: "Cookie" },
   });
 
+/** a short link that names nothing: the app page, kept out of search engines */
+const missingPubPage = (page: Response) =>
+  uncached(
+    new HTMLRewriter()
+      .on("head", { element: (el) => el.append(`<meta name="robots" content="noindex">`, { html: true }) })
+      .transform(page),
+  );
+
 /**
  * /s/<fileId>/<slug> and the short link /pub/<name> (./pubLinks.ts): the app
  * page, titled after the scene (if it is public: onPublic is called then). A
@@ -148,13 +156,7 @@ export const handleSharedPage = async (
   const page = await assets.fetch(new Request(new URL("/", url), { headers }));
   const fileId = match ? match[1] : await pubFile(env, pubName!).catch(() => null);
   if (!fileId || !FILE_ID_RE.test(fileId) || !(page.headers.get("Content-Type") || "").includes("text/html")) {
-    if (pubName && !fileId) {
-      const missing = new HTMLRewriter()
-        .on("head", { element: (el) => el.append(`<meta name="robots" content="noindex">`, { html: true }) })
-        .transform(page);
-      return uncached(missing);
-    }
-    return page;
+    return pubName && !fileId ? missingPubPage(page) : page;
   }
   const meta = await pageMeta(request, env, fileId, url.origin);
   if (meta?.cloudId && !pubName && meta.cloudId !== fileId) {

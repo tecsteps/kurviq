@@ -1038,7 +1038,8 @@ class ScenesController implements LiveHost {
       this.refresh();
       return there;
     });
-    this.log("info", `"${name}" is only in this browser now${inDrive ? ` (removed from ${REMOTE.name})` : ""}`);
+    const removed = inDrive ? ` (removed from ${REMOTE.name})` : "";
+    this.log("info", `"${name}" is only in this browser now${removed}`);
     void this.syncNow({ refresh: true });
   };
 

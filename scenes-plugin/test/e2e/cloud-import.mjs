@@ -209,11 +209,19 @@ const after = await admin(`file?fileId=${theirs.id}`);
 ok(after.md5Checksum === theirs.md5Checksum && after.headRevisionId === theirs.headRevisionId, "the other's file in Drive is unchanged", after);
 
 // 7. old links of the imported file
-const LINK = `/s/${plan.id}/${encodeURIComponent(PLAN)}`;
+const LINK = `/s/${encodeURIComponent(plan.id)}/${encodeURIComponent(PLAN)}`;
+/** a path of the test Worker only: never another origin */
+const onBase = (path) => {
+  const url = new URL(path, BASE);
+  if (url.origin !== new URL(BASE).origin) {
+    throw new Error(`not the test Worker: ${path}`);
+  }
+  return url;
+};
 const sceneId = planScene.id;
 /** a page load without a sign-in: where it goes (302) and whether it names the cloud scene */
 const signedOut = async (path) => {
-  const res = await fetch(`${BASE}${path}`, { redirect: "manual" });
+  const res = await fetch(onBase(path), { redirect: "manual" });
   const body = res.status === 200 ? await res.text() : "";
   return { status: res.status, location: res.headers.get("location"), names: body.includes(sceneId) || body.includes(PLAN) };
 };
@@ -229,7 +237,7 @@ const visit = async (page, path) => {
 
 let out = await signedOut(LINK);
 ok(out.status === 200 && !out.location && !out.names, "signed out, the scene private: the Drive page, naming no cloud scene", out);
-ok((await fetch(`${BASE}/api/scenes/drive/${plan.id}/scene`)).status === 404, "signed out: the lookup says nothing");
+ok((await fetch(onBase(`/api/scenes/drive/${encodeURIComponent(plan.id)}/scene`))).status === 404, "signed out: the lookup says nothing");
 
 let seen = await visit(P, LINK);
 ok(seen.path === `/${PLAN}` && seen.current === PLAN && seen.space === `c:${A}`, "the owner's old link opens the imported cloud scene", { path: seen.path, current: seen.current, space: seen.space });
