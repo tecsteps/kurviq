@@ -433,6 +433,42 @@ Minor findings fixed locally (2026-12-11, not yet deployed):
 - The qa scenes (qa-home → qa-home-r2, two qa-toggle) are in the cloud trash and will be emptied after 30 days.
 - The browser is signed in at kurviq.com/MyScene.
 
+## Load test (2026-12-11)
+
+**Where it ran: kurviq-1 (CX33, 4 vCPU, 7.7 GB), not a CX23.** The throwaway CX23 couldn't be created: the project's 10 primary IPs (IPv6 counts too) are all assigned, so even an IPv6-only server fails with `primary_ip_limit`. Fabian decided to run it on kurviq-1 instead, against a separate stack:
+- compose project `kurviq-load`, in /opt/kurviq-load;
+- its own Postgres and app from production's image (fd5e69b), with production's limits (db and app 1 CPU / 640 MB each);
+- its own network, an anonymous volume, a scratch EDGE_SECRET and port 127.0.0.1:18480;
+- the generator in a container capped at 1 CPU.
+
+A watchdog checked https://kurviq.com/api/health and the host CPU every 5 s. Production stayed at 200 throughout, and the host CPU peaked at 49 %. Afterwards the stack, volume, network and /opt/kurviq-load were removed. Production's five containers kept the same ids and their uptime.
+
+**The script.** `online/server/test/load.mjs` signs requests like smoke.mjs. Every user is a different account with link "Can edit". Echo is the time from `update` sent to `applied` arriving at every other socket in the room. The cursor is measured from `pointer` to `presence`.
+
+The modes:
+- **real**: modelled on cloudLive.ts. Drags of 1–3 s, 2–8 s apart. During a drag, previews at 20/s; one commit when the drag ends; the cursor at 20/s throughout.
+- **burst**: the same drags, but a commit every 50 ms during them.
+- **steady**: 10 commits/s per socket.
+
+Each run had a 5 s warm-up, then 60 s measured.
+
+| scenario (mode real) | sockets | commits/s | echo p50 / p95 / p99 (ms) | cursor p50 / p95 / p99 (ms) | errors / closes | app CPU, RAM | db CPU |
+|---|---|---|---|---|---|---|---|
+| a: 30 people, one scene | 30 | 4 | 7 / **12** / 17 | 30 / 53 / 57 | 0 / 0 | low | low |
+| b: 200 rooms × 2 | 400 | 57 | 16 / **194** / 304 | 31 / 58 / 115 | 0 / 0 | ~90–102 %, 108 MB | ~11–20 % |
+| c: a + b | 430 | 62 | 31 / **361** / 616 | 36 / 64 / 117 | 0 / 0 | ~75–105 %, 110 MB | ~20–23 % |
+
+**Result: a passes (p95 12 ms < 150 ms); b and c fail (194 ms and 361 ms).** There were no refusals, closes or join failures. The generator used 19–69 % of its one core.
+
+**What limits throughput.** It is the app's single Node process, which ran at its 1-CPU cap in b and c. The cause is presence fan-out, not commits:
+- 400 sockets × (cursor + preview) at 20/s is about 16,000 incoming messages/s, all JSON parse and send on one event loop.
+- Postgres stayed around 20 %.
+- The commit queue for each scene runs one commit at a time (room.ts `serial`/`apply`, one Postgres commit plus an access check per batch). At real load it was not the limit: scenario a ran only 4 commits/s with p95 12 ms.
+
+**Where it would bind.** A trial run of c with a commit every 50 ms while dragging (about 2,260 commits/s) saturated: echo p50 7.4 s, p95 13 s, the queue backing up.
+
+**Not run.** The full burst and steady runs were stopped when the session had to end: a/burst was cut short and its numbers were not collected. Steady was never run. Still to do: those runs, and a second app process or cheaper presence (e.g. pointer at 10/s, previews merged into the tick) before retesting b and c.
+
 ## Open questions for Fabian
 
 - (answered 2026-12-10) `server-release` protection: Fabian chose to remove the push restriction (done; force pushes allowed, the rest of the protection stays).
