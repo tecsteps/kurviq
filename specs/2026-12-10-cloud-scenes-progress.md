@@ -344,6 +344,84 @@ All with the local stack above (fake Google), two incognito contexts; A owns a c
 
 Fixes of 1–5 and the comment-thread URL of 6 (2026-12-11, live room, comments and permissions; not committed): `online/cloudLive.ts` (comments sent on their own change, read only on 4403, listing read again on a role change, `learnConnection`), `livePresence.ts` (backoff), `liveRole.ts` (`viewOnlyRole`, `guardedViewMode`), `online/ui.tsx` (`ReadOnlyGuard` lets go), `homes/cloud.ts` + `controller.ts` (no access = read only), `comments/threadLink.ts` + `comments/ui.tsx` (thread URL, account-wide unread), `comments/cloudReads.ts`, `cloudSharing.ts`, server `sharing.ts` (`GET …/reads` answers `since`). Tests: `cloudLiveSession.test.ts` (7 new), `cloudLive.test.ts` (backoff), `cloudAccess.test.ts` (unread since, reads answer, read-only bar, no access), `commentList.test.ts` (thread URL), `controllerFixes.test.ts` (no access); e2e cloud-share (4b comments in the UI, unread on a second device, thread URL with reload / Back / Forward; read → write → read live; the removed editor read only), cloud-collab (11: offline reload, live again). Gates (own stack: Postgres :55432 db `kurviq_live`, dropped afterwards; server + jobs :18571/18572, `wrangler dev` :8981): typecheck:ci (17 upstream only), Worker and server builds, vitest 90 files / 1,124 tests with `KURVIQ_TEST_PG`, permissions.mjs (33 × 14 cells and scenarios), e2e with `SERVER_STATE` off and on: cloud-collab 37/37, cloud-share 72/72, cloud-agent 35/35, cloud-home 51/51. QA repros again: `dbg-cm2.mjs` (thread 0.2 s, reply 0.2 s, resolve 0.0 s), `dbg-perm2.mjs` (commenter's thread stored at once; read → comment offers "New comment" live), `qa-perms.mjs` all pass, `qa-offline3.mjs` live 0.4 s after the network is back, `qa-crash.mjs` all pass except "identical", which is item 9 (version only).
 
+## QA (prod)
+
+2026-12-11, 14:35–15:08 UTC, on kurviq.com (`CLOUD_SCENES=owner`, `SERVER_STATE=on`, kurviq-1). Signed in as the owner (Fabian), browser via Playwright. Screenshots: `/private/tmp/claude-501/s/003927086706/scratchpad/qa-prod/` (01–28).
+
+**Setup.**
+- **The agreement was recorded by QA against the draft terms:** `PUT /api/account/consent {version: "2026-12-10"}` at 14:40:00.613Z. When the terms are approved, bump `CLOUD_TERMS_VERSION`, so Fabian is asked again.
+- **The way in without the switch.** `CLOUD_SWITCH` is false on prod (`ui.tsx`: `DEV || VITE_APP_GOOGLE_API_BASE`), so there is no banner and no `?dialog=cloud-move`. The owner's tab was moved into the cloud space with localStorage `kurviq-cloud-accounts = ["fabian.wesner@gmail.com"]`, which is what `rememberCloud` writes.
+- **Agents.** The remote MCP (`mcp__kurviq__app_status`) answers "needs you to sign in again (run /mcp)": agents must pair again after the COOKIE_KEY rotation. The agent checks used the in-page WebMCP tools instead, which run the same `scenes-mcp/tools.mjs`.
+
+| # | Item | Result | Numbers / notes |
+|---|---|---|---|
+| 1a | Cloud home: create, draw, rename, trash, restore (`?dialog=trash`) | passed | qa-home: the URL follows the rename |
+| 1b | Toggle local → cloud → local, with images, comments, fonts and slides | passed | element hash 397468502c0b and comments hash 6c8dc54606fa are identical after the round trip; Inter font, presentation, PNG and SVG kept. The SVG gained `viewBox` (Excalidraw normalisation, same fileId and render) |
+| 1c | URLs: scene, history version, share dialog, comment thread; reload, Back, Forward | passed | `?panel=scene&history=1` and an older `?history=12` (with "Restore this version"); `/qa-toggle/share`; `#comment=dzdacbxtmjaz` |
+| 2a | Comments: pin on an element and on the canvas; reply, resolve, reopen | passed | stored in about 1.4 s each (polling included). Pins on a text element, inside a frame and on empty canvas |
+| 2b | Unread the same on a second device | partly | A second tab shows the same state, and read marks are on the server (`/reads`). A real foreign unread needs a second account; all comments were Fabian's own |
+| 2c | Pins absent from exports and presentations | passed | 15-export-dialog.png, 16-presenting.png |
+| 3a | Signed-out guest via link share | passed (by design) | "can view" and "can edit" both give the guest the read-only snapshot, with no WebSocket and no pins. An edit appears in `/public` about 30 s later (cache max-age 60) |
+| 3b | Cursors within 1 s | passed (same account) | A signed-out guest can't join the room. With two live tabs of the owner, the other tab's canvas showed the cursor 154–235 ms after the move (27/28-cursor-*.png) |
+| 4a | read_scene / edit_scene while drawing by hand | passed | A concurrent edit with an old basedOn is applied, with a WARNING that lists exactly the hand-drawn diamond |
+| 4b | read_scene(since) reports exactly the hand changes | passed | 1 modified ellipse, changedFields [x,y] |
+| 4c | Stale basedOn returns conflicts | passed | The update was rejected as a conflict; the scene is unchanged |
+| 4d | Agent cursor and glow in a second context | **failed** | See failure 1 |
+| 4e | Remote MCP | skipped | Needs pairing again (/mcp) |
+| 5a | Import of the real Drive folder (`?dialog=import`) | passed, 10/10 | 14:40:50–14:43:20 (about 2.5 min). Table below |
+| 5b | Re-import is a no-op | passed | "Imported, unchanged" ×10. Forcing all 10 again gave "Unchanged: 10", and every scene stayed at version 1 |
+| 5c | Old `/s/<driveFileId>/…` links | **failed / not built** | See failure 2. Signed out, the Drive viewer works (the cloud copies are private, so no redirect per D19) |
+| 5d | Short links | partly | `/pub/oredev` and `/pub/how-to-make-your-whole-company-ai-ready` still open the Drive files. A short link to a link-readable cloud scene was not tested: it needs sharing changed on one of Fabian's scenes (declined) |
+| 5e | md5 of the originals before and after | passed | All 11 unchanged (14:38, 14:43, 15:01, 15:07). The server's `--drive-backup-check` agrees: md5AtImport = md5Now for all 10 |
+| 5f | Side-by-side render | passed | PHP2Shell and MyScene, Drive file vs cloud scene (26-render-*.png). The only difference is the PHP2Shell custom fonts, which are missing in the guest render of the Drive file because that context lacks the account's fonts. The cloud render is the correct one |
+| 6a | Drive backup on in Settings | passed | On at 14:59:39. 11/12 files written by 15:00:39 (the first at 14:59:42); qa-toggle waited for 2 quiet minutes (last edit 15:00:35, file 15:02:41) |
+| 6b | Backup file = scene snapshot | passed | All 12 files equal (elements, files, comments, fonts, appState) when parsed. `--drive-backup-check`: ok 12, pending 1 (the edited qa-toggle at that moment), late 0, missing 0, different 0 |
+| 6c | Rename and trash mirrored | passed | Rename after about 33 s (`qa-home-r2.excalidraw`), trash after about 21 s (file in Drive's bin); qa-toggle trashed likewise |
+| 6d | Originals unchanged | passed | see 5e |
+| 7a | origin.kurviq.com without the Access token | passed | 403 Cloudflare Access, also with a bogus token |
+| 7b | WebSocket with a foreign Origin | passed | `/api/scenes/<id>/live` with Origin evil.example, or no Origin: 403 "Only kurviq.com may do this" |
+| 7c | SVG opened directly | passed | 200 image/svg+xml, `CSP: default-src 'none'; style-src 'unsafe-inline'; sandbox`, nosniff. No script runs and no request is made |
+
+**Import match** (Drive original vs cloud scene). Hash = the normalized element hash (without version, versionNonce, updated and seed). For every scene, z-order, background and grid are the same, image bytes are identical (0 differ, 0 missing), and there are no comment threads in any of the originals.
+
+| Scene | Elements Drive/cloud | Hash | Images | Presentation / fonts | md5 before = after |
+|---|---|---|---|---|---|
+| PHP2Shell | 64/64 | 5a844a66e8c9c1c0 | 3 | fonts | 24817bad… ✓ |
+| how-to-make-your-whole-company-ai-ready | 670/670 | 4a9e1e3dca02c622 | 55 | both | 8c50196c… ✓ |
+| LinkedIn - Is SaaS dead | 77/77 | 497dba8ad5388a12 | 9 | – | 91d365ef… ✓ |
+| Example - Coffee Journey | 595/595 | 6f3e89775193dffa | 23 | presentation | f5856c24… ✓ |
+| MyScene | 6/6 | 2a561922f5fe741b | 0 | presentation | 4d5bad38… ✓ |
+| oredev | 604/604 | d91b4f94cf3cb1cd | 57 | both | 7ef358d6… ✓ |
+| oredev (outdated) | 609/609 | e8b8db045cde969f | 56 | fonts | 8e2b7768… ✓ |
+| oredev (backup) | 1231/1231 | ec19bfb49196aae9 | 58 | fonts | c68693f9… ✓ |
+| Example - Coffee Journey (Codex) | 363/363 | f70a379af36540a2 | 15 | presentation | 2adc3a84… ✓ |
+| oredev conference | 681/681 | fdd14719620695c0 | 67 | both | 43cdcea0… ✓ |
+
+AnotherTmpScene (owned by another account, fabian.wesner@enstoke.com) was not imported; its md5 is unchanged too.
+
+**Failures (repro).**
+1. **The agent's presence is invisible for `edit_scene(name)`.**
+   - Repro: open a cloud scene in two tabs, then call `edit_scene` from an agent. The second tab shows no agent avatar, cursor or glow.
+   - Cause: `edit_scene` (`tools.mjs`) sends `scene-edit`, which `live.ts` handles with `editSceneOnDrive` → `remoteScenes.save(…, "agent")`. That is a whole REST save: ops seq 10/11 have kind agent but batch `s-…`.
+   - Only the `edit` command (`edit_open_scene` → `applyToCanvas` → `liveHooks.agentEdit`) goes through the live batch with presence (D58). The e2e `cloud-agent.mjs` used `__agentCommand` with `edit`, so it never covered `edit_scene`.
+2. **`/s/<driveFileId>/…` does not lead to the imported cloud scene.**
+   - Repro: as the owner, open `https://kurviq.com/s/1c9OH6gnf_-lMXn9WYgm9TcZT0_aknwhQ/MyScene`. It opens the Drive viewer of the original, not the cloud scene imported from it.
+   - Cause: the Worker's `pageMeta` looks up cloud scenes only for short links and cloud UUIDs. The concept says "/s/<driveFileId>/… redirects to the scene imported by the file's owner".
+
+**Minor findings.**
+- Drive wording in cloud scenes:
+  - the delete confirm says "moved to the trash of your Google Drive";
+  - the history panel says "The newest version in Drive.";
+  - the status chip says "This scene was moved to the trash" while the scene is local after the toggle;
+  - tool texts say "Done in Google Drive…", "Scene … not found in Google Drive", and autoSyncInfo mentions Drive.
+- CSP `connect-src` blocks icon loading from unpkg.com, so `lucide:` icons fail in prod.
+
+**Left behind.**
+- The Drive backup stays **on** for Fabian. Folder "Kurviq backup" (https://drive.google.com/drive/folders/1tqwgs1qaltRknc9aQu-BHmduB760UhVG) holds 10 live files, plus 2 qa files in Drive's bin.
+- The 10 imported scenes stay in the cloud home.
+- The qa scenes (qa-home → qa-home-r2, two qa-toggle) are in the cloud trash and will be emptied after 30 days.
+- The browser is signed in at kurviq.com/MyScene.
+
 ## Open questions for Fabian
 
 - (answered 2026-12-10) `server-release` protection: Fabian chose to remove the push restriction (done; force pushes allowed, the rest of the protection stays).
