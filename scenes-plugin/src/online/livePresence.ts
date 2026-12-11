@@ -318,3 +318,48 @@ export class RateBudget {
     return true;
   }
 }
+
+/**
+ * At most one value every `ms`, the latest wins (this tab's cursor): a value
+ * offered too soon waits and goes when the time is up, so the last of a burst
+ * (where the mouse stopped) is never lost. `send` answers whether it went;
+ * only then does the next wait start. `cancel` drops a waiting value.
+ */
+export class LatestEvery<T> {
+  private lastAt = -Infinity;
+  private waiting: { value: T } | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly ms: number,
+    private readonly send: (value: T) => boolean,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  offer(value: T) {
+    this.waiting = { value };
+    const wait = this.ms - (this.now() - this.lastAt);
+    if (wait <= 0) {
+      this.flush();
+      return;
+    }
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      this.flush();
+    }, wait);
+  }
+
+  cancel() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.waiting = null;
+  }
+
+  private flush() {
+    const waiting = this.waiting;
+    this.waiting = null;
+    if (waiting && this.send(waiting.value)) {
+      this.lastAt = this.now();
+    }
+  }
+}

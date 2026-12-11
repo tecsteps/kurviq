@@ -117,9 +117,10 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     id: connId,
     person: personOf(connId, user, role),
     email: user?.email ?? null,
-    send: (message) => {
+    send: (message, frame) => {
       if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify(message));
+        // a shared frame goes as it is (a text frame, never binary)
+        ws.send(frame ?? JSON.stringify(message), { binary: false });
       }
     },
     close: (code, reason) => ws.close(code, reason),
@@ -179,14 +180,21 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     }
   };
 
-  ws.on("message", async (data, isBinary) => {
+  /** a hello or an update that failed unexpectedly: the socket closes (the tab reconnects) */
+  const failed = (error: unknown) => {
+    console.error(`[live] ${logSafe(error instanceof Error ? error.message : error)}`);
+    ws.close(1011, "Something went wrong");
+  };
+
+  // not async: a cursor or a preview (most messages) makes no promise
+  ws.on("message", (data, isBinary) => {
     if (isBinary || !bucket.take()) {
       ws.close(4429, "Too many messages");
       return;
     }
     const message = parseMessage(data.toString());
     if (message?.t === "hello") {
-      await hello(message);
+      hello(message).catch(failed);
       return;
     }
     // nothing before the tab is in the room (not even a pong: a socket without a hello is closed, HELLO_MS)
@@ -196,7 +204,7 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     if (message?.t === "ping") {
       conn.send({ t: "pong" });
     } else if (message?.t === "update") {
-      await update(room, message);
+      update(room, message).catch(failed);
     } else {
       const presence = presenceOf(message);
       if (presence) {

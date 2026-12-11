@@ -58,12 +58,15 @@ import { showAgentChange } from "../agentGlow";
 
 import { checkConnection, connection } from "./drive";
 import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "./liveDoc";
-import { FINAL_CLOSE, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
+import { FINAL_CLOSE, LatestEvery, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
 
 import type { HomeLive } from "../homes/types";
 import type { HeldEdits, LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
 import type { AgentState, ChipView, IdleState, PersonState, RoomPerson, RoomPointer, RoomViewport } from "./livePresence";
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+
+/** a cursor move over the canvas, in the window's coordinates */
+type PointerMove = { clientX: number; clientY: number; buttons: number };
 
 /** the protocol this bundle speaks (online/server/src/room/room.ts PROTOCOL) */
 export const LIVE_PROTOCOL = 1;
@@ -76,8 +79,14 @@ const HIDDEN_CLOSE_MS = 5 * 60_000;
 /** batches: alone in the scene every 500 ms, with others every 50 ms */
 const SEND_ALONE_MS = 500;
 const SEND_TOGETHER_MS = 50;
-/** cursors and previews: at most 20 a second each */
+/** previews (what is being drawn or dragged): at most 20 a second */
 const PRESENCE_MS = 50;
+/**
+ * the cursor: at most 10 a second. Every message costs the room's server a
+ * read and a write per tab: at 20 a second, cursors alone were half of its
+ * load (load test, specs/2026-12-10-cloud-scenes-progress.md).
+ */
+const POINTER_MS = 100;
 /** viewports and selections: at most 5 a second each (the last one always goes) */
 const PRESENCE_SLOW_MS = 200;
 /** all presence messages together: 30 a second, 60 at once (the room allows 60 a second with the batches) */
@@ -458,7 +467,8 @@ class CloudLive implements HomeLive {
   private readonly followStore = createStore<UserToFollow | null>(null);
   private lastInputAt = Date.now();
   private hiddenAt: number | null = null;
-  private lastPointerAt = 0;
+  /** this tab's cursor: at most every POINTER_MS, the last move of a burst included */
+  private readonly pointer = new LatestEvery<PointerMove>(POINTER_MS, (move) => this.sendPointer(move));
   private lastPreviewAt = 0;
   /** a scene the room closed for good (gone, no access, this bundle too old): not joined again until another scene is open */
   private ended: string | null = null;
@@ -1923,21 +1933,27 @@ class CloudLive implements HomeLive {
 
   private readonly onPointerMove = (event: PointerEvent) => {
     this.lastInputAt = Date.now();
-    const s = this.session;
-    const api = this.api;
-    if (!s || !api || !s.joined || !s.hasOthers() || document.hidden || Date.now() - this.lastPointerAt < PRESENCE_MS) {
-      return;
-    }
     if (!(event.target instanceof HTMLCanvasElement)) {
       return;
     }
-    this.lastPointerAt = Date.now();
-    const appState = api.getAppState();
-    const { x, y } = viewportCoordsToSceneCoords({ clientX: event.clientX, clientY: event.clientY }, appState);
-    s.sendPresence({ t: "pointer", x, y, tool: appState.activeTool.type === "laser" ? "laser" : "pointer", button: event.buttons ? "down" : "up" });
+    this.pointer.offer({ clientX: event.clientX, clientY: event.clientY, buttons: event.buttons });
   };
 
+  /** a cursor move to the room (false: not sent, e.g. alone or hidden) */
+  private sendPointer(move: PointerMove) {
+    const s = this.session;
+    const api = this.api;
+    if (!s || !api || !s.joined || !s.hasOthers() || document.hidden) {
+      return false;
+    }
+    const appState = api.getAppState();
+    const { x, y } = viewportCoordsToSceneCoords(move, appState);
+    s.sendPresence({ t: "pointer", x, y, tool: appState.activeTool.type === "laser" ? "laser" : "pointer", button: move.buttons ? "down" : "up" });
+    return true;
+  }
+
   private readonly onPointerLeave = () => {
+    this.pointer.cancel(); // a move still waiting would show the cursor again after it left
     const s = this.session;
     if (s?.joined && s.hasOthers()) {
       s.sendPresence({ t: "pointer", x: 0, y: 0, gone: true });

@@ -130,8 +130,9 @@ for (let i = 0; i < 10; i++) {
   await B.mouse.move(600 + i * 10, 300); // NOSONAR S9382: in order on purpose
   await sleep(60); // NOSONAR S9382: in order on purpose
 }
-ok(await until(B, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.pointer)), "B sees A's cursor");
-ok(await until(A, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.pointer)), "A sees B's cursor");
+// within 1 s of the last move (10 polls of 100 ms; the cursor goes at most 10 a second, POINTER_MS)
+ok(await until(B, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.pointer), undefined, 10), "B sees A's cursor within 1 s");
+ok(await until(A, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.pointer), undefined, 10), "A sees B's cursor within 1 s");
 ok(await pointerIn(A), "A's collaborators carry a cursor");
 
 // 4. echo: an element added in A until B shows it

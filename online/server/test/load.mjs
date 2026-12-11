@@ -6,7 +6,8 @@
 //   a: 30 people (30 users, link "Can edit") in one scene
 //   b: 200 rooms with two people each
 //   c: a and b at once
-// Modes (the cursor goes 20/s all the time, as the app's PRESENCE_MS):
+// Modes (the cursor goes all the time: 10/s as the app's POINTER_MS, or
+// POINTER_MS=50 for 20/s as before 2026-12-11):
 //   real:   like the app (scenes-plugin/src/online/cloudLive.ts): drags of
 //           1–3 s, 2–8 s apart; during a drag previews 20/s, one commit at its end
 //   burst:  drags as in real, but a commit every 50 ms during them (the app's
@@ -24,6 +25,7 @@ const MODE = process.env.MODE ?? "real";
 const SECONDS = Number(process.env.SECONDS ?? 60);
 const BIG_ROOM = Number(process.env.BIG_ROOM ?? 30);
 const PAIRS = Number(process.env.PAIRS ?? 200);
+const POINTER_MS = Number(process.env.POINTER_MS ?? 100);
 if (!SECRET) {
   throw new Error("EDGE_SECRET is missing");
 }
@@ -157,7 +159,7 @@ let stopping = false;
 const drive = (me) => {
   const jitter = rnd(0, 1000);
   setTimeout(() => {
-    me.timers.push(setInterval(me.pointer, 50));
+    me.timers.push(setInterval(me.pointer, POINTER_MS));
     if (MODE === "steady") {
       me.timers.push(setInterval(me.commit, 100));
       return;
@@ -238,6 +240,7 @@ for (const s of sockets) {
 const result = {
   scenario: SCENARIO,
   mode: MODE,
+  pointerMs: POINTER_MS,
   seconds: SECONDS,
   rooms: rooms.length,
   sockets: sockets.length,

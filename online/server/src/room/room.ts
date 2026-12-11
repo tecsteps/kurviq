@@ -30,10 +30,26 @@ export interface Conn {
   readonly person: Person;
   /** the account's email (comment ownership), null for guests */
   readonly email: string | null;
-  send(message: unknown): void;
+  /**
+   * A message to the tab. `frame`: the same message as JSON, serialized once
+   * for several tabs (a broadcast, a presence tick): sent as it is.
+   */
+  send(message: unknown, frame?: Frame): void;
   close(code: number, reason: string): void;
   isOpen(): boolean;
 }
+
+/** a message serialized once: its JSON (as UTF-8 bytes when shared by many tabs) */
+export type Frame = string | Uint8Array;
+
+/** a message as one shared frame (every tab gets the same bytes, no copy per tab) */
+export const frameOf = (message: unknown): Frame => Buffer.from(JSON.stringify(message));
+
+/**
+ * One presence message for a tab: the others' updates, each serialized once
+ * per tick (`parts`, by index), joined as JSON.stringify would write them.
+ */
+export const presenceFrame = (parts: readonly string[]) => `{"t":"presence","updates":[${parts.join(",")}]}`;
 
 /**
  * An agent working through a person's tab, as the others see it: named after
@@ -431,10 +447,16 @@ export class Room {
       ...(entry.preview ? { preview: Object.values(entry.preview as Record<string, El>) } : {}),
     }));
     this.pending.clear();
+    // each update is serialized once, not once per tab that gets it
+    const parts = updates.map((update) => JSON.stringify(update));
+    let toAll: Frame | null = null; // the frame of a tab that sent nothing this tick: the same for all of them
     for (const conn of this.conns.values()) {
-      const others = updates.filter((update) => update.from !== conn.id);
-      if (others.length) {
-        conn.send({ t: "presence", updates: others });
+      const mine = updates.findIndex((update) => update.from === conn.id);
+      if (mine === -1) {
+        toAll ??= Buffer.from(presenceFrame(parts));
+        conn.send({ t: "presence", updates }, toAll);
+      } else if (updates.length > 1) {
+        conn.send({ t: "presence", updates: updates.filter((_, i) => i !== mine) }, presenceFrame(parts.filter((_, i) => i !== mine)));
       }
     }
   }
@@ -473,9 +495,11 @@ export class Room {
   }
 
   broadcast(message: unknown, except?: string) {
+    let frame: Frame | null = null; // serialized once, for the first tab that gets it
     for (const conn of this.conns.values()) {
       if (conn.id !== except) {
-        conn.send(message);
+        frame ??= frameOf(message);
+        conn.send(message, frame);
       }
     }
   }

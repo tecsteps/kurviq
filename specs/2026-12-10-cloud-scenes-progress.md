@@ -469,6 +469,64 @@ Each run had a 5 s warm-up, then 60 s measured.
 
 **Not run.** The full burst and steady runs were stopped when the session had to end: a/burst was cut short and its numbers were not collected. Steady was never run. Still to do: those runs, and a second app process or cheaper presence (e.g. pointer at 10/s, previews merged into the tick) before retesting b and c.
 
+### Cheaper presence, run again (2026-12-11, evening): b and c pass
+
+**Profile.** The load ran against a local server under `node --cpu-prof`, with a scratch db on Postgres :55432 (dropped afterwards). One more profile was taken on kurviq-1 in the load stack (c, 40 s).
+
+The CPU goes to the I/O of each message, not to the JS around it:
+- Writes are about half of the busy time: ws `sendFrame` → cork/uncork → `writev`, one syscall per frame and tab.
+- Reads are about a quarter: `onStreamRead` → ws receiver.
+- Next come V8 `(program)` and GC.
+- JSON parse/stringify, validation (`presenceOf`, `allowed`), the token bucket and Map lookups together are under 10 % of the busy time. There is no logging per message, and `perMessageDeflate` was already off (ws's server default).
+- The cost scales with the number of messages, not their size. In b, each socket sent 20 cursors + 20 previews a second and received about 20 presence frames, so 2-person rooms gain nothing from serializing less.
+
+**Changes.**
+- Server (`room/room.ts`, `live.ts`):
+  - A broadcast (`applied`, `join`, `leave`) is serialized once into one shared Buffer for every tab, through `Conn.send(message, frame)`.
+  - A presence tick serializes each update once and joins the parts per tab (`presenceFrame`). Tabs that sent nothing share one frame. The output is byte-for-byte the old `JSON.stringify`.
+  - The socket's message handler is no longer `async`: a cursor or preview makes no promise. A hello or update that fails unexpectedly now closes the socket with 1011 instead of leaving an unhandled rejection.
+  - The coalescing was already there and is unchanged: per room and tick (50 ms), the latest cursor per sender, previews merged by element id. Commits and `applied` don't go through the tick.
+- App (`cloudLive.ts`, `livePresence.ts LatestEvery`):
+  - The cursor goes at most 10 a second (`POINTER_MS` 100; previews stay at 20/s).
+  - The last move of a burst is sent when the 100 ms are up, so the cursor ends where the mouse stopped. Leaving the canvas drops a waiting move.
+  - Real tabs are now at 10 + 20 = 30 presence messages/s at most, the client's existing budget. The load test models this: `POINTER_MS` env, default 100; 50 is the old rate.
+- Tests:
+  - `roomPresence.test.ts`: latest wins, previews merged in order, one frame per tick, frames equal the message's JSON and are shared, `applied` at once and in order while presence waits, a cursor burst through the socket arrives as one message in text frames, a failed hello closes with 1011.
+  - `cloudLiveSession.test.ts`: the cursor's rate, with the trailing send and cancel.
+  - cloud-collab now checks the cursor arrives within 1 s.
+
+**Where and how.** On kurviq-1, as before:
+- compose project `kurviq-load` in /opt/kurviq-load with its own Postgres (anonymous volume), its own network, `127.0.0.1:18480` and a throwaway EDGE_SECRET;
+- app and db at 1 CPU / 640 MB;
+- the generator in a container at 1 CPU;
+- the app image is production's be1b721 image with this tree's `dist/server.mjs` copied in (`kurviq-load-server`).
+
+A watchdog checked kurviq.com/api/health and the host CPU every 5 s. Health was 200 on all 286 checks, the host CPU peaked at 51 %, and the watchdog never stopped a run. Each run had a 5 s warm-up and 60 s measured. The "before" rows were run again in the same session with production's image (be1b721) and the old cursor rate.
+
+| scenario, mode real (60 s) | build | cursor rate | echo p50 / p95 / p99 (ms) | cursor p50 / p95 / p99 (ms) | app CPU |
+|---|---|---|---|---|---|
+| a: 30 people | before (log above) | 20/s | 7 / 12 / 17 | 30 / 53 / 57 | low |
+| a | **after** | 10/s | 7.7 / **11.1** / 13.7 | 29.5 / 53.2 / 55.7 | ~10–20 % |
+| b: 200 × 2 | before (log above) | 20/s | 16 / 194 / 304 | 31 / 58 / 115 | 90–102 % |
+| b | before, again (be1b721) | 20/s | 15.8 / 159.8 / 255.6 | 33.5 / 61.6 / 98.7 | 75–100 % |
+| b | new server only | 20/s | 17.2 / 158.1 / 225.5 | 31.8 / 60.1 / 97.0 | 75–97 % |
+| b | **after** | 10/s | 7.9 / **27.8** / 82.2 | 41.4 / 53.9 / 75.2 | 67–85 % |
+| c: a + b | before (log above) | 20/s | 31 / 361 / 616 | 36 / 64 / 117 | 75–105 % |
+| c | before, again (be1b721) | 20/s | 27.6 / 256.7 / 425.8 | 36.3 / 64.5 / 103 | 84–100 % |
+| c | new server only | 20/s | 30.7 / 266.6 / 723.7 | 36.0 / 63.0 / 98.7 | 87–100 % |
+| c | **after** | 10/s | 9.7 / **38.3** / 93.7 | 34.7 / 56.4 / 82.1 | 62–82 % |
+
+Every run: no refusals, no closes, no join failures. All sockets were still open at the end. Postgres used 10–25 %.
+
+**Result: a, b and c pass. The p95 echo is 11, 28 and 38 ms, against the 150 ms target.** The serialization changes alone don't move b and c: the cost is per message, and 2-person rooms already sent one frame per tab and tick. They help where many tabs get the same thing (`applied` in a 30-person room). What brought b and c under the target is fewer messages: the cursor at 10 a second.
+
+**Steady (10 commits/s per socket, c; a harsher check, not a target): the app crashes.** The generator offered about 3,900 commits/s. The rooms' commit queues (one Postgres commit plus an access check per batch, one at a time per scene) fell ever further behind: echo p50 21 s, p95 40 s. The app's heap grew to about 375 MB, and after about 45 s Node died with "JavaScript heap out of memory" (exit 139). All 430 sockets closed with 1006. Production's be1b721 image does the same (died after ~35 s, 1006 × 419 and 4429 × 11). This limit was already there and has nothing to do with presence. Still to do: bound each room's queue (refuse with `retry` above a depth, so tabs back off) and/or commit several queued batches in one transaction. In production, `restart: unless-stopped` would bring the app back, and the tabs reconnect and send again.
+
+**Afterwards:**
+- The stack, its volume, network, image and /opt/kurviq-load were removed, and the watchdog was stopped.
+- Production's five containers kept their ids and start times (app, jobs and backup since 17:42:48 UTC; tunnel and db since 13:35 and 13:31), with restart count 0, and kurviq.com/api/health answered 200.
+- Locally, the scratch dbs `kurviq_load` and `kurviq_gate` were dropped.
+
 ## Open questions for Fabian
 
 - (answered 2026-12-10) `server-release` protection: Fabian chose to remove the push restriction (done; force pushes allowed, the rest of the protection stays).

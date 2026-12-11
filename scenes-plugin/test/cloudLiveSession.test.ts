@@ -379,6 +379,43 @@ describe("the live session", () => {
     expect(sent).toBeGreaterThan(280);
   });
 
+  it("the cursor goes at most every 100 ms, the latest of a burst included", () => {
+    let now = 0;
+    const sent: Array<[number, number]> = [];
+    const cursor = new livePresence.LatestEvery<number>(100, (x) => sent.push([now, x]) > 0, () => now);
+    cursor.offer(1); // the first goes at once
+    for (let x = 2; x <= 9; x++) {
+      now += 10;
+      cursor.offer(x); // too soon: only the latest waits
+    }
+    expect(sent).toEqual([[0, 1]]);
+    now = 100;
+    vi.advanceTimersByTime(100);
+    expect(sent).toEqual([
+      [0, 1],
+      [100, 9],
+    ]);
+    vi.advanceTimersByTime(1_000);
+    expect(sent).toHaveLength(2); // nothing waiting: nothing more
+  });
+
+  it("the cursor: a waiting move is dropped on cancel, and one that couldn't go doesn't start a wait", () => {
+    let now = 0;
+    let open = false;
+    const sent: number[] = [];
+    const cursor = new livePresence.LatestEvery<number>(100, (x) => open && sent.push(x) > 0, () => now);
+    cursor.offer(1); // not sent (e.g. alone in the scene)
+    open = true;
+    now = 10;
+    cursor.offer(2); // so this one goes at once
+    now = 20;
+    cursor.offer(3);
+    cursor.cancel(); // the pointer left the canvas
+    now = 200;
+    vi.advanceTimersByTime(200);
+    expect(sent).toEqual([2]);
+  });
+
   it("batches leave in order: a batch waiting for its image holds the later ones", async () => {
     let release: (value: { ok: boolean }) => void = () => {};
     const t = await setup({ put: () => new Promise((resolve) => (release = resolve)) });
