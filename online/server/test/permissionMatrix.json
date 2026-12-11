@@ -39,6 +39,8 @@
     "reads.read": "YYYYYYY------Y",
     "reads.write": "YYYYYYY------Y",
     "public.read": "----YYYY-----Y",
+    "shortLink.read": "YYYYYYY------Y",
+    "shortLink.change": "YY------------",
     "live.join": "YYYYYYY------Y",
     "msg.update": "YY--Y--------Y",
     "msg.comment": "YYY-YY-------Y",

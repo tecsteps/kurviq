@@ -22,7 +22,7 @@ import { cloudSceneOfDriveFile } from "./cloud";
 import type { CloudEnv } from "./cloud";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
-import { pubFile } from "./pubLinks";
+import { CLOUD_ID_RE, pubFile } from "./pubLinks";
 import type { PubEnv } from "./pubLinks";
 
 export type SharedEnv = GoogleEnv & {
@@ -95,6 +95,21 @@ const uncached = (page: Response) => {
 };
 
 /**
+ * What a shared page names: a link-readable cloud scene (a cloud scene's own
+ * id, or through a short link a Drive file imported into one, phase 4), else
+ * a public Drive file. A cloud scene only its people may open is never named,
+ * and never asked of Drive.
+ */
+const pageMeta = async (env: SharedEnv & PubEnv, fileId: string, short: boolean, origin: string): Promise<(PublicMeta & { cloudId?: string }) | null> => {
+  const isCloud = CLOUD_ID_RE.test(fileId);
+  const cloud = short || isCloud ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, origin) : null;
+  if (cloud) {
+    return { name: cloud.name, by: "", version: null, cloudId: cloud.id };
+  }
+  return isCloud ? null : publicMeta(fileId, env);
+};
+
+/**
  * /s/<fileId>/<slug> and the short link /pub/<name> (./pubLinks.ts): the app
  * page, titled after the scene (if it is public: onPublic is called then). A
  * short link's page names its file (meta kurviq-pub), so the app needs no
@@ -127,9 +142,8 @@ export const handleSharedPage = async (
     }
     return page;
   }
-  // a short link whose Drive file was imported into a link-readable cloud scene: that scene's public snapshot (phase 4)
-  const cloud = pubName ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, url.origin) : null;
-  const meta: PublicMeta | null = cloud ? { name: cloud.name, by: "", version: null } : await publicMeta(fileId, env);
+  const meta = await pageMeta(env, fileId, !!pubName, url.origin);
+  const cloud = meta?.cloudId ? { id: meta.cloudId } : null;
   if (meta) {
     onPublic();
   }

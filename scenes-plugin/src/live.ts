@@ -37,6 +37,9 @@ import {
   shareLink,
 } from "./online/drive";
 import { inCloud, remoteActive, remoteScenes } from "./online/cloudScenes";
+import { cloudSharing } from "./online/cloudSharing";
+import { cloudShortLink } from "./online/cloudShortLink";
+import { cloudHome } from "./homes/cloud";
 import { linkAccessOf } from "./online/shareAccess";
 import {
   editLocalScene,
@@ -811,7 +814,22 @@ const uploadCommandFile = async (command: Extract<Command, { type: "upload" }>) 
   };
  };
 
+/** a Kurviq cloud scene's links (./online/cloudShortLink.ts): the server's sharing routes */
+const cloudShortLinkOf = (command: Extract<Command, { type: "short-link" }>) =>
+  cloudShortLink(command, {
+    idOf: (name) => cloudHome.idOf(name),
+    flush: (name) => scenesController.flush(name),
+    isLocalOnly: (name) => scenesController.isLocalOnly(name),
+    setLinkAccess: (sceneId, linkAccess) => cloudSharing.set(sceneId, { linkAccess }),
+    shortLink: (sceneId) => cloudSharing.shortLink(sceneId),
+    setShortLink: (sceneId, name) => cloudSharing.setShortLink(sceneId, name),
+    origin: window.location.origin,
+  });
+
 const commandShortLink = async (command: Extract<Command, { type: "short-link" }>) => {
+  if (inCloud) {
+    return cloudShortLinkOf(command);
+  }
   // a scene's links: kurviq.com/pub/<short name> (unique on Kurviq) and the long one; optionally who may open them
   const fileId = await scenesController.fileForSharing(command.name);
   if (command.access) {

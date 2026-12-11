@@ -35,7 +35,21 @@ export interface Conn {
   isOpen(): boolean;
 }
 
-export type Submitter = { by: string | null; role: Role | null; email: string | null; kind?: "user" | "agent" | "import" | "restore"; origin?: string };
+/**
+ * An agent working through a person's tab, as the others see it: named after
+ * that person by the server (../live.ts agentOf), never by the tab.
+ */
+export type RoomAgent = { id: string; name: string; color: string };
+
+export type Submitter = {
+  by: string | null;
+  role: Role | null;
+  email: string | null;
+  kind?: "user" | "agent" | "import" | "restore";
+  origin?: string;
+  /** the change is an agent's, made through the sending tab: the others see it as that agent (cursor, highlight) */
+  agent?: RoomAgent;
+};
 
 /** a whole-scene save based on an older version: the current one is `seq` */
 export class StaleBase extends Error {
@@ -213,7 +227,7 @@ export class Room {
 
   /** inside the queue: apply on a copy, check, commit, swap in, broadcast */
   private async apply(batch: Batch, state: SceneState, who: Submitter): Promise<SubmitResult> {
-    const { by, email, kind = "user", origin } = who;
+    const { by, email, kind = "user", origin, agent } = who;
     const role = await this.roleNow(who);
     const draft: SceneState = { seq: state.seq, elements: new Map(state.elements), doc: state.doc };
     const accepted = applyBatch(draft, batch, { now: this.now(), stamp: nonce });
@@ -237,7 +251,7 @@ export class Room {
     if (this.state === state) {
       this.state = draft;
     }
-    this.broadcast({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc });
+    this.broadcast({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc, ...(agent ? { agent } : {}) });
     this.store.committed?.(seq);
     return { seq, accepted };
   }

@@ -96,6 +96,7 @@ export const deleteAccountRows = (sql: Sql, userId: string): Promise<string | nu
     await tx`
       delete from jobs where payload->>'user' = ${userId}
          or key in (select 'drive-backup:' || s.id::text from scenes s where s.owner_id = ${userId})`;
+    await tx`delete from pub_links where file_id in (select id::text from scenes where owner_id = ${userId})`;
     await tx`delete from scenes where owner_id = ${userId}`;
     await tx`delete from users where id = ${userId}`;
     return user.google_sub;

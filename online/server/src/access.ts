@@ -122,6 +122,9 @@ export const ACTIONS = {
   "reads.read": { needs: "read", what: "GET /api/scenes/<id>/reads (comments seen)", signedIn: true },
   "reads.write": { needs: "read", what: "PUT /api/scenes/<id>/reads", signedIn: true },
   "public.read": { needs: "link", what: "GET /api/scenes/<id>/public (the public snapshot, also signed out)" },
+  "shortLink.read": { needs: "read", what: "GET /api/scenes/<id>/short-link (its kurviq.com/pub/<name>, my role, the link access)", signedIn: true },
+  // by entry: a name claimed through the link (a link editor) would stay theirs after the link is off
+  "shortLink.change": { needs: "write", what: "PUT / DELETE /api/scenes/<id>/short-link {name}: claim or free its short link (Can edit through their own entry, not the link)", signedIn: true, byEntry: true },
   // the room (./live.ts): the socket, then each message kind
   "live.join": { needs: "read", what: "GET /api/scenes/<id>/live (WebSocket)", signedIn: true },
   "msg.update": { needs: "write", what: "update: elements and settings", signedIn: true },
@@ -196,7 +199,8 @@ export const refusalOf = (role: Role | null, action: Action): { status: number; 
     return { status: 404, message: "This scene is not shared with a link" };
   }
   if ((ACTIONS[action] as { byEntry?: boolean }).byEntry && atLeast(role, needs)) {
-    return { status: 403, message: "Only the owner and people the owner added with edit access can add people" };
+    const what = action === "shortLink.change" ? "change its short link" : "add people";
+    return { status: 403, message: `Only the owner and people the owner added with edit access can ${what}` };
   }
   return { status: 403, message: role === "read" ? "You have read-only access to this scene" : "You can't change this scene", readOnly: true };
 };

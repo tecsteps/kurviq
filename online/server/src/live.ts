@@ -2,13 +2,19 @@
 // one token bucket per connection, and the role checked on connect and by the
 // room for every change.
 //
-// tab → room   hello {v, seq?, pending?}   update {batch}   preview {elements}
+// tab → room   hello {v, seq?, pending?}   update {batch, agent?}   preview {elements}
 //              pointer {…}   selection {ids}   state {s}   viewport {…}   ping
 // room → tab   init {…, landed}   applied   refused {batch, reason}   presence {updates}
 //              join {person}   leave {id}   access {role}   pong   reload
 //
 // `pending`: the tab's batches it has no answer to (a lost connection, a
 // reload); `landed`: those the room has (the rest never arrived).
+//
+// `agent: true` on an update: an agent made this change through the sending
+// tab (edit_scene). It is stored as an agent's (kind "agent"), and its
+// "applied" names the agent (`agentOf`: labelled with the sender's name as the
+// server knows it), so the others show it as a collaborator of its own with a
+// highlight on what it changed. The tab can only mark its own changes.
 
 import { randomUUID } from "node:crypto";
 
@@ -20,7 +26,7 @@ import { sceneJoined } from "./stats";
 
 import type { WebSocket } from "ws";
 
-import type { Conn, Person, PresenceKind, Room } from "./room/room";
+import type { Conn, Person, PresenceKind, Room, RoomAgent } from "./room/room";
 import type { Role, UserRow } from "./store";
 
 /** messages a connection may send: 60 a second, bursts of 200 */
@@ -62,6 +68,31 @@ export const personOf = (connId: string, user: UserRow | null, role: Role): Pers
   color: colorOf(user?.id ?? connId),
   role,
 });
+
+/** an agent's colour (Kurviq's AI purple), the same for every agent */
+export const AGENT_COLOR = "#7048e8";
+
+/** the longest first name in an agent's label, in UTF-16 units (the label stays under the tab's AGENT_NAME_MAX, 80) */
+export const AGENT_FIRST_NAME_MAX = 40;
+
+/** the first word of a name ("Fabian Wesner" → "Fabian"), at most AGENT_FIRST_NAME_MAX UTF-16 units, never half a character */
+const firstName = (name: string) => {
+  let out = "";
+  for (const char of name.trim().split(/\s+/)[0] || "someone") {
+    if (out.length + char.length > AGENT_FIRST_NAME_MAX) {
+      break;
+    }
+    out += char;
+  }
+  return out;
+};
+
+/**
+ * The agent working through a person's tab, as the others see it: its own
+ * collaborator id (per connection), labelled with the person's name as the
+ * server knows it (never a name the tab sends).
+ */
+export const agentOf = (person: Person): RoomAgent => ({ id: `${person.id}:agent`, name: `Agent (for ${firstName(person.name)})`, color: AGENT_COLOR });
 
 /**
  * A socket into a scene's room. `roomOf` names the scene's room when the tab
@@ -116,7 +147,15 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
       return;
     }
     try {
-      await room.submit(batch, { by: user?.id ?? null, role: conn.person.role, email: conn.email, kind: message.agent === true ? "agent" : "user", origin: connId });
+      const agent = message.agent === true;
+      await room.submit(batch, {
+        by: user?.id ?? null,
+        role: conn.person.role,
+        email: conn.email,
+        kind: agent ? "agent" : "user",
+        origin: connId,
+        ...(agent ? { agent: agentOf(conn.person) } : {}),
+      });
       // the sender learns of its batch through "applied" (or, sent twice, here)
       conn.send({ t: "ack", batch: batch?.id });
     } catch (error) {

@@ -58,7 +58,12 @@ const editedOf = ({ el, fields, edited }: LiveChange) => (edited ?? fields ?? co
 /** the scene's other content, flat: the kept appState keys, kurviqComments, kurviqFonts */
 export type LiveDocFields = Record<string, unknown>;
 
-export type LiveBatch = { id: string; elements: LiveChange[]; doc?: LiveDocFields };
+/**
+ * agent: an agent made it through this tab (the room stores it as an agent's
+ * and shows the agent to the others). Not kept through `requeue`: what waits
+ * is collected anew with the user's changes, and is sent as theirs (D58).
+ */
+export type LiveBatch = { id: string; elements: LiveChange[]; doc?: LiveDocFields; agent?: true };
 
 /** the room's document fields (room/core.ts Doc) as flat fields and back */
 export const DOC_LISTS = ["kurviqComments", "kurviqFonts"] as const;

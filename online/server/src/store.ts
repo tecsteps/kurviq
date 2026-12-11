@@ -209,9 +209,12 @@ export const restoreScene = (sql: Sql, sceneId: string) => sql`update scenes set
 
 export const setLinkAccess = (sql: Sql, sceneId: string, link: LinkAccess) => sql`update scenes set link_access = ${link} where id = ${sceneId}`;
 
-/** delete a scene for good (its rows go with it; its images are collected a day later by the job "files-gc", ./filesGc.ts) */
+/** delete a scene for good (its rows and its short link go with it; its images are collected a day later by the job "files-gc", ./filesGc.ts) */
 export const deleteScene = async (sql: Sql, sceneId: string) => {
-  await sql`delete from scenes where id = ${sceneId}`;
+  await sql.begin(async (tx) => {
+    await tx`delete from pub_links where file_id = ${sceneId}`;
+    await tx`delete from scenes where id = ${sceneId}`;
+  });
 };
 
 /** images (by hash) no scene has used for a day */

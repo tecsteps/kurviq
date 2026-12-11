@@ -141,9 +141,10 @@ const classifyChanges = (before: ReadonlyMap<string, El>, after: readonly El[], 
 
 /**
  * Show what an agent changed. `before`: the elements on the canvas before the edit (by id),
- * `after`: the elements the edit wrote (all of them, or only the changed ones).
+ * `after`: the elements the edit wrote (all of them, or only the changed ones), `label`: the
+ * tag's words (someone else's agent in a cloud scene: "Agent (for Fabian)").
  */
-export const showAgentChange = (api: ExcalidrawImperativeAPI | null, before: ReadonlyMap<string, El>, after: readonly El[]) => {
+export const showAgentChange = (api: ExcalidrawImperativeAPI | null, before: ReadonlyMap<string, El>, after: readonly El[], label = "Agent") => {
   if (!api || typeof document === "undefined" || presenting()) {
     return;
   }
@@ -185,7 +186,7 @@ export const showAgentChange = (api: ExcalidrawImperativeAPI | null, before: Rea
   });
   const tag = document.createElement("div");
   tag.className = "kq-agent-glow__tag";
-  tag.textContent = "✦ Agent";
+  tag.textContent = `✦ ${label}`;
   layer.appendChild(tag);
 
   const start = performance.now();

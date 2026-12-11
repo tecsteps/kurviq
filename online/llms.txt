@@ -43,7 +43,7 @@ The MCP server's instructions (sent on connect) explain everything in detail. In
 
 Kurviq cloud keeps an account's scenes on Kurviq's own server (Hetzner, Germany) instead of in Google Drive. It is offered to signed-in accounts step by step; nobody moves without agreeing in the app. Until an account has moved, the Google Drive section above applies. `app_status` → `home` tells which one the user has.
 
-- Live collaboration: several people edit a scene at the same time and see each other's cursors and selections; they can follow someone's view.
+- Live collaboration: several people edit a scene at the same time and see each other's cursors and selections; they can follow someone's view. An agent's edits show to the others as its own collaborator ("Agent (for <name>)"): a cursor and a glow on what it changed, for a few seconds.
 - Sharing per scene: add people by email (Can view, Can comment, Can edit) and set link access; scenes shared with the user are under "Shared with me" in the scene list. Comments live in the scene; which ones were read is kept per account, so it is the same on every device.
 - Moving in: Kurviq imports the user's Drive scenes. It only reads the Drive files and never changes them.
 - Drive backup (optional, Settings): Kurviq copies the user's cloud scenes into a Drive folder "Kurviq backup" and keeps it up to date (renames and trash too).
@@ -56,7 +56,7 @@ For agents nothing changes in how to call the tools:
 - `read_scene` returns a `revision` (the scene's version number). `read_scene(name, since: revision)` reports what changed since then (`userChanges`); without `since`, since the last version an agent saved (Kurviq cloud records agent edits).
 - `edit_scene(name, basedOn: revision, …)`: if someone changed the scene since `basedOn`, the answer starts with a WARNING, and updates of properties they changed come back in `conflicts` (`yours` / `theirs`) instead of being applied. Rebase them on their version and send them again; `onConflict: "overwrite"` only if the user wants your version. Other people may be drawing in the same scene at that moment: always pass `basedOn`.
 - You act with the user's role in the scene: "Can view" refuses every edit, "Can comment" allows only `comments`.
-- `delete_scene` moves the scene to the trash. `short_link` works only for Google Drive scenes; in Kurviq cloud the user shares in the app (Share…).
+- `delete_scene` moves the scene to the trash. `short_link` works for Kurviq cloud scenes too: the long link is `https://kurviq.com/s/<sceneId>/<name>`; a short link needs Can edit by being added (not through the link), `generalAccess` the owner (it sets the scene's link access). A short link never opens a private scene to anyone it isn't shared with.
 
 ## Limits of the online version
 

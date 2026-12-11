@@ -144,8 +144,11 @@ instead of Google Drive: `app_status` → `home`. The tools work the same:
   `basedOn` and handle `conflicts` (rule 5).
 - You act with the user's role: "Can view" refuses edits, "Can comment"
   allows only `comments`.
-- `delete_scene` moves it to the trash (the owner restores). Sharing is in
-  the app (Share…); `short_link` is for Drive scenes only.
+- `delete_scene` moves it to the trash (the owner restores). People are
+  added in the app (Share…); `short_link` works (short name: Can edit by being added, not through the link;
+  `generalAccess`: the owner).
+- The others see your edits live, with a cursor and glow labelled
+  "Agent (for <user>)".
 - Files in the Drive folder "Kurviq backup" are Kurviq's copies: never edit
   them.
 
@@ -160,8 +163,8 @@ scene that short link: any free name (it need not match the scene's name),
 first served; a taken name is refused, try another). The scene's old short
 name is freed; `shortName: null` removes it. `generalAccess: "reader"` makes
 the links open for everyone (view and present, no account). Only claim a
-name or change access when the user asks. The scene must be synced with
-Google Drive (not for Kurviq cloud scenes, see above).
+name or change access when the user asks. A Drive scene must be synced with
+Google Drive.
 
 ## Merge conflicts
 

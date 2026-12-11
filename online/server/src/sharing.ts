@@ -8,17 +8,29 @@
 //   PUT    /api/scenes/<id>/reads            {threads: {<id>: at}}: seen now (the newer time is kept)
 //   GET    /api/scenes/<id>/public           the public snapshot (anyone, signed out too, while link access is on)
 //   GET    /api/scenes/unread                unread comment threads per scene ({scenes: {<id>: n}})
-//   GET    /api/scenes/drive/<driveFileId>   the link-readable cloud scene imported from that Drive file (short links)
+//   GET    /api/scenes/drive/<driveFileId>   the link-readable cloud scene imported from that Drive file, or (a cloud
+//                                            scene's id) that scene itself (short links)
+//   GET    /api/scenes/<id>/short-link       {name, role, entry, linkAccess}: its short link kurviq.com/pub/<name> (null: none)
+//   PUT    /api/scenes/<id>/short-link       {name}: give it this short link (Can edit by their own entry; its old one is freed)
+//   DELETE /api/scenes/<id>/short-link       free its short link (Can edit by their own entry)
+//
+// Short links are stored with the Drive files' (./pubLinks.ts, the scene's id
+// in place of the file id). With SERVER_STATE off the Worker keeps them in D1:
+// it asks GET here for the role (the same check) and stores there
+// (online/worker/pubStore.ts). A short link opens the scene for those who may
+// (members in the editor, others the public snapshot while the link reads it):
+// it never shows a private scene.
 //
 // Every check goes through ./access.ts. No invitation emails are sent
 // (open question 2): the owner copies the link.
 
 import { authorKey, threadsOf } from "../../../scenes-mcp/sceneComments.mjs";
+import { pubNameProblem } from "../../../scenes-plugin/src/online/pubName";
 
 import { addAction, atLeast } from "./access";
 import { refreshRoles, requireUser, sceneFor } from "./api";
 import { HttpError, json, readJson } from "./http";
-import { linkReadable } from "./publicSnapshot";
+import { claimPubName, pubNameOf, publicCloudScene } from "./pubLinks";
 import { accountLimits } from "./rateLimit";
 import { inviteeOf, sceneById } from "./store";
 
@@ -276,20 +288,52 @@ const publicSnapshot = async (ctx: SharingCtx, res: ServerResponse, sceneId: str
 
 const DRIVE_ID_RE = /^[\w-]{10,200}$/;
 
-/** GET /api/scenes/drive/<driveFileId>: the cloud scene imported from it, if anyone with the link may read it */
+/** GET /api/scenes/drive/<driveFileId>: the cloud scene imported from it (or, a cloud id, that scene), if anyone with the link may read it */
 const importedPublic = async (ctx: Ctx, res: ServerResponse, driveFileId: string) => {
   if (!DRIVE_ID_RE.test(driveFileId)) {
     throw new HttpError(404, "Not found");
   }
-  const [row] = await ctx.sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
-  const scene = row ? await sceneById(ctx.sql, row.scene_id) : null;
-  if (!scene || !linkReadable(scene)) {
+  const scene = await publicCloudScene(ctx.sql, driveFileId);
+  if (!scene) {
     throw new HttpError(404, "No public cloud scene for this file");
   }
-  json(res, 200, { id: scene.id, name: scene.name });
+  json(res, 200, scene);
 };
 
-const SCENE_ROUTE = /^\/api\/scenes\/([0-9a-f-]{36})\/(members|sharing|reads|public)\/?$/;
+/** GET /api/scenes/<id>/short-link: its short name, my role, the link access */
+const readShortLink = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, "shortLink.read");
+  // entry: the role through their own entry (changing the short link needs Can edit by it; the Worker checks it with D1)
+  json(res, 200, { name: await pubNameOf(ctx.sql, scene.id), role, entry, linkAccess: scene.link_access });
+};
+
+/** PUT /api/scenes/<id>/short-link {name}: claimed for the scene (its old one freed) */
+const claimShortLink = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneAllowed(ctx, sceneId, me, "shortLink.change");
+  const body = await readJson<{ name?: unknown }>(req, 2_000);
+  const wanted = typeof body.name === "string" ? body.name : "";
+  const problem = pubNameProblem(wanted);
+  if (problem) {
+    throw new HttpError(400, problem);
+  }
+  accountLimits.check("sharing", me.id);
+  if ((await claimPubName(ctx.sql, scene.id, wanted)) === "taken") {
+    throw new HttpError(409, `kurviq.com/pub/${wanted} is already taken`);
+  }
+  json(res, 200, { name: wanted });
+};
+
+/** DELETE /api/scenes/<id>/short-link: freed */
+const freeShortLink = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneId: string) => {
+  const me = await requireUser(ctx, id);
+  const { scene } = await sceneAllowed(ctx, sceneId, me, "shortLink.change");
+  await ctx.sql`delete from pub_links where file_id = ${scene.id}`;
+  json(res, 200, { name: null });
+};
+
+const SCENE_ROUTE = /^\/api\/scenes\/([0-9a-f-]{36})\/(members|sharing|reads|public|short-link)\/?$/;
 const DRIVE_ROUTE = /^\/api\/scenes\/drive\/([^/]+)$/;
 
 type Handler = (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL, sceneId: string) => Promise<void>;
@@ -306,6 +350,11 @@ const SCENE_HANDLERS: Record<string, Partial<Record<string, Handler>>> = {
     PUT: (ctx, id, req, res, _url, sceneId) => writeReads(ctx, id, req, res, sceneId),
   },
   public: { GET: (ctx, _id, _req, res, _url, sceneId) => publicSnapshot(ctx, res, sceneId) },
+  "short-link": {
+    GET: (ctx, id, _req, res, _url, sceneId) => readShortLink(ctx, id, res, sceneId),
+    PUT: (ctx, id, req, res, _url, sceneId) => claimShortLink(ctx, id, req, res, sceneId),
+    DELETE: (ctx, id, _req, res, _url, sceneId) => freeShortLink(ctx, id, res, sceneId),
+  },
 };
 
 export const handleSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {

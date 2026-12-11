@@ -58,11 +58,16 @@ install:
   - **Live collaboration:** several people draw in a scene at once, with
     named cursors, selections in each person's color and **Follow**.
     Offline edits are kept in the browser and sent when the connection is
-    back.
+    back. An agent editing through someone's tab shows to the others as its
+    own collaborator ("Agent (for Fabian)"): its cursor and a glow on what it
+    changed, for a few seconds after each edit.
   - **Sharing:** **Share…** adds people by email (Can view, Can comment,
     Can edit) and sets link access; scenes others shared are under
     **Shared with me**. Kurviq sends no emails: copy the link to them.
-    Anyone-with-the-link scenes open for everyone without an account.
+    Anyone-with-the-link scenes open for everyone without an account. A
+    short link `kurviq.com/pub/<name>` (people added with Can edit, through the agents'
+    `short_link`) opens the scene only for those who may: its people in the
+    app, everyone else only while link access is on.
   - **Comments** live in the scene; which threads you have read is kept
     per account, so the dots are the same on every device.
   - **History** (one version per hour with changes) and a **trash**
@@ -613,7 +618,7 @@ names a different scene than the one it is saved as.
 | `app_status` / `open_scene` | what the user's app shows, whether Drive is connected (`drive`) and each scene's sync status; switch it to a scene (only on request) |
 | `get_conflict` / `resolve_conflict` | show a merge conflict (each clashing element in both versions, plus images) and resolve it element by element, or wholesale |
 | `set_local_only` | keep a scene only in this browser, or sync it again |
-| `short_link` | a scene's links (long, short `kurviq.com/pub/<name>`, presentation) and its link access; Google Drive scenes only |
+| `short_link` | a scene's links (long, short `kurviq.com/pub/<name>`, presentation) and its link access (Drive scenes and Kurviq cloud scenes: a short link needs Can edit by being added, not through the link; link access the owner) |
 | `validate_deck` / `measure_text` / `add_font` | check a presentation, measure text with the real fonts, add a Google font |
 | `export_pdf` | a deck as PDF (local install only) |
 | `send_feedback` | a bug report or change request to Kurviq's developers (kurviq.com only) |

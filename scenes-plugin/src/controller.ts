@@ -1215,6 +1215,8 @@ class ScenesController implements LiveHost {
      * version replaces it).
      */
     settle?(name: string): Promise<"drop" | null>;
+    /** an agent's edit of the open scene: `apply` puts it on the canvas, the session sends it as the agent's */
+    agentEdit?(apply: () => void): void;
   } | null = null;
 
   private liveOwns(name: string | null) {

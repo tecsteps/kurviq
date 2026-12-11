@@ -7,6 +7,10 @@
 //     as "applied" and enter the canvas without touching the undo history;
 //   - cursors, selections, idle / away and avatars are Excalidraw's own
 //     collaborators; clicking an avatar follows that person's viewport;
+//   - an agent's edit through this tab (edit_scene) goes as batches marked
+//     `agent` (agentEdit); the others see that agent as a collaborator of its
+//     own ("Agent (for <name>)", named by the room) with its cursor and a
+//     highlight on what it changed, plus the agent glow, for a few seconds;
 //   - a reconnect (jittered backoff) says the last seq it has, gets only the
 //     gap, and sends its unconfirmed batches again (the room takes each once);
 //   - the room's "access" turns the canvas read only, "reload" asks for a
@@ -50,13 +54,15 @@ import { cloudHome } from "../homes/cloud";
 import { createStore } from "../externalStore";
 import { currentSpace } from "../storage";
 
+import { showAgentChange } from "../agentGlow";
+
 import { connection } from "./drive";
 import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "./liveDoc";
-import { FINAL_CLOSE, RateBudget, backoff, byIndex, collaboratorsOf, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
+import { FINAL_CLOSE, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
 
 import type { HomeLive } from "../homes/types";
 import type { HeldEdits, LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
-import type { ChipView, IdleState, PersonState, RoomPerson, RoomPointer, RoomViewport } from "./livePresence";
+import type { AgentState, ChipView, IdleState, PersonState, RoomPerson, RoomPointer, RoomViewport } from "./livePresence";
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 /** the protocol this bundle speaks (online/server/src/room/room.ts PROTOCOL) */
@@ -384,6 +390,8 @@ class Session {
   lastUploadTry = 0;
   me: RoomPerson | null = null;
   readonly people = new Map<string, PersonState>();
+  /** agents editing through others' tabs, shown for a few seconds after each change (by agent id) */
+  readonly agents = new Map<string, AgentState>();
   /** elements shown as someone's preview: who, and when last */
   readonly previews = new Map<string, { from: string; at: number }>();
   /** images the server has (sent or fetched) */
@@ -494,6 +502,7 @@ class CloudLive implements HomeLive {
         holds: (name) => this.holds(name),
         stashing: (name) => this.stashing(name),
         settle: (name) => this.settle(name),
+        agentEdit: this.agentEdit,
       };
       scenesController.subscribe(() => this.follow());
       connection.subscribe(() => this.follow());
@@ -1175,6 +1184,7 @@ class CloudLive implements HomeLive {
   private onInit(s: Session, message: any) {
     s.me = message.you ?? null;
     s.people.clear();
+    s.agents.clear();
     for (const person of (message.people ?? []) as RoomPerson[]) {
       s.people.set(person.id, { person });
     }
@@ -1214,10 +1224,50 @@ class CloudLive implements HomeLive {
     for (const el of elements) {
       s.previews.delete(el.id);
     }
+    const agent = agentPresenceOf(message, s.me?.id ?? null, Date.now());
+    const before = agent ? this.copiesOf(elements) : null;
     this.localDoc(s);
     this.show(s, s.live.receive(Number(message.seq), elements, this.roomFields(message.doc), this.canvasLookup(s), typeof message.batch === "string" ? message.batch : null));
     this.persist(s);
     this.adopt(s);
+    if (agent && before) {
+      this.showAgent(s, agent, before, elements);
+    }
+  }
+
+  /** the canvas' elements of these ids as they are now (copies: the editor may change its objects) */
+  private copiesOf(elements: readonly LiveEl[]) {
+    const ids = new Set(elements.map((el) => el.id));
+    const copies = new Map<string, any>();
+    for (const el of this.api?.getSceneElementsIncludingDeleted() ?? []) {
+      if (ids.has(el.id)) {
+        copies.set(el.id, structuredClone(el));
+      }
+    }
+    return copies;
+  }
+
+  /** someone's agent changed the scene: its cursor and highlight for a few seconds, and the glow on what it changed */
+  private showAgent(s: Session, agent: AgentState, before: ReadonlyMap<string, any>, elements: readonly LiveEl[]) {
+    if (!agent.selection.length && !agent.pointer) {
+      return; // comments only: nothing on the canvas to point at
+    }
+    s.agents.set(agent.agent.id, agent);
+    this.showCollaborators(s);
+    if (this.api?.getAppState().name === s.name) {
+      showAgentChange(this.api, before, elements as any, agent.agent.name);
+    }
+  }
+
+  /** agents whose time is up (or whose tab left) go */
+  private dropAgents(s: Session, gone: string | null = null) {
+    const expired = expiredAgents(s.agents, Date.now(), gone);
+    for (const id of expired) {
+      s.agents.delete(id);
+    }
+    if (expired.length) {
+      this.showCollaborators(s);
+    }
   }
 
   private onRefused(s: Session, message: any) {
@@ -1491,7 +1541,7 @@ class CloudLive implements HomeLive {
         s.queue.shift();
         // what the room reads of each change (`edited` stays here)
         const elements = s.live.outgoing(batch).map(({ el, base, fields, bound }) => ({ el, base, fields, ...(bound ? { bound } : {}) }));
-        s.send({ t: "update", batch: { id: batch.id, elements, ...(batch.doc ? { doc: roomDoc(batch.doc) } : {}) } });
+        s.send({ t: "update", batch: { id: batch.id, elements, ...(batch.doc ? { doc: roomDoc(batch.doc) } : {}) }, ...(batch.agent ? { agent: true } : {}) });
       }
     } finally {
       s.pumping = false;
@@ -1545,7 +1595,7 @@ class CloudLive implements HomeLive {
    * comments, a reader nothing). Nothing to send: the controller learns that
    * the canvas is the room's state.
    */
-  private collectNow(s: Session) {
+  private collectNow(s: Session, agent = false) {
     const api = this.api;
     const role = s.me?.role ?? "write";
     if (!api || !s.joined || s.closed || api.getAppState().name !== s.name || role === "read") {
@@ -1555,6 +1605,11 @@ class CloudLive implements HomeLive {
     this.show(s, { elements: s.live.catchUp(this.canvasLookup(s)), doc: {} });
     const elements = role === "comment" ? [] : (api.getSceneElementsIncludingDeleted() as unknown as LiveEl[]);
     const batches = s.live.collect(elements, this.docFor(s));
+    if (agent) {
+      for (const batch of batches) {
+        batch.agent = true;
+      }
+    }
     this.persist(s);
     this.enqueue(s, batches);
     this.noteTooLarge(s);
@@ -1630,6 +1685,9 @@ class CloudLive implements HomeLive {
 
   private onLeave(s: Session, id: string) {
     s.people.delete(id);
+    for (const agentId of expiredAgents(s.agents, -Infinity, id)) {
+      s.agents.delete(agentId); // its tab left: its agent goes too
+    }
     for (const [elId, preview] of s.previews) {
       if (preview.from === id) {
         this.takeBackPreview(s, elId);
@@ -1730,7 +1788,7 @@ class CloudLive implements HomeLive {
       return;
     }
     const others = [...s.people.values()].filter((state) => state.person.id !== s.me?.id);
-    const collaborators = others.length ? collaboratorsOf(s.me, others, this.idleState()) : new Map();
+    const collaborators = others.length || s.agents.size ? collaboratorsOf(s.me, others, this.idleState(), s.agents.values()) : new Map();
     api.updateScene({ collaborators: collaborators as any, captureUpdate: CaptureUpdateAction.NEVER });
     this.publish();
   }
@@ -1862,6 +1920,7 @@ class CloudLive implements HomeLive {
     }
     this.sendState(s);
     this.dropPreviews(s, false);
+    this.dropAgents(s);
     this.retryUploads(s);
     if (s.persisted) {
       this.persist(s); // the kept list's time, fresh while this tab is open
@@ -1919,6 +1978,26 @@ class CloudLive implements HomeLive {
       this.resume(s);
     }
   }
+
+  /**
+   * An agent's edit of the open scene (../cowork.ts): what the user changed
+   * before goes first in batches of its own (and the room's changes that
+   * waited for a gesture's end come onto the canvas), then `apply` merges the
+   * agent's edit with the canvas as it is now and puts it there; it goes at
+   * once, marked as the agent's. `apply` must read the canvas when called. Not live
+   * right now (offline, reconnecting, paused): applied, and sent later as
+   * ordinary changes (the agent's presence is only for the moment).
+   */
+  readonly agentEdit = (apply: () => void) => {
+    const s = this.session;
+    if (!s?.joined || s.closed || s.paused || this.api?.getAppState().name !== s.name) {
+      apply();
+      return;
+    }
+    this.collectNow(s);
+    apply();
+    this.collectNow(s, true);
+  };
 
   // ---------------------------------------------------------------------------
   // follow (Excalidraw's avatars: click one to follow that person's viewport)

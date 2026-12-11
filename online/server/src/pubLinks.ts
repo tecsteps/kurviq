@@ -1,6 +1,8 @@
 // Short links kurviq.com/pub/<name> → a scene's Google Drive file (phase 6:
-// moved from the Worker's D1, online/worker/pubLinks.ts, same API). Names are
-// global, first come first served, one per file (rules:
+// moved from the Worker's D1, online/worker/pubLinks.ts, same API), or a
+// Kurviq cloud scene (its id, a UUID, in the same column: claimed through the
+// scene API, ./sharing.ts shortLinkRoute, by its editors). Names are global,
+// first come first served, one per file (rules:
 // scenes-plugin/src/online/pubName.ts). Stored: the name, the file id, when.
 // Nothing about who.
 //
@@ -40,11 +42,48 @@ export const pubFile = async (sql: Sql, name: string): Promise<string | null> =>
   return row?.file_id ?? null;
 };
 
-/** the cloud scene imported from a Drive file, if anyone with the link may read it (D19) */
-export const publicCloudScene = async (sql: Sql, driveFileId: string): Promise<{ id: string; name: string } | null> => {
-  const [row] = await sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
-  const scene = row ? await sceneById(sql, row.scene_id) : null;
+/** a Kurviq cloud scene's id (a UUID; Drive file ids never have this form) */
+export const CLOUD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The cloud scene a short link's id stands for, if anyone with the link may
+ * read it: the scene itself (a cloud id), or the one imported from that Drive
+ * file (D19). A scene only its people may open is never named.
+ */
+export const publicCloudScene = async (sql: Sql, fileId: string): Promise<{ id: string; name: string } | null> => {
+  let sceneId: string | null = CLOUD_ID_RE.test(fileId) ? fileId : null;
+  if (!sceneId) {
+    const [row] = await sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${fileId} and role = 'import'`;
+    sceneId = row?.scene_id ?? null;
+  }
+  const scene = sceneId ? await sceneById(sql, sceneId) : null;
   return scene && linkReadable(scene) ? { id: scene.id, name: scene.name } : null;
+};
+
+/** a file's (or cloud scene's) short name, or null */
+export const pubNameOf = async (sql: Sql, fileId: string): Promise<string | null> => {
+  const [row] = await sql<{ name: string }[]>`select name from pub_links where file_id = ${fileId}`;
+  return row?.name ?? null;
+};
+
+/**
+ * Give a file (or cloud scene) the short name `wanted` (checked by the
+ * caller): its old one is freed in the same step. "taken": another file has it.
+ */
+export const claimPubName = async (sql: Sql, fileId: string, wanted: string): Promise<"ok" | "taken"> => {
+  const [holder] = await sql<{ file_id: string }[]>`select file_id from pub_links where name = ${wanted}`;
+  if (holder) {
+    return holder.file_id === fileId ? "ok" : "taken";
+  }
+  try {
+    await sql.begin(async (tx) => {
+      await tx`delete from pub_links where file_id = ${fileId}`;
+      await tx`insert into pub_links (name, file_id) values (${wanted}, ${fileId})`;
+    });
+  } catch {
+    return "taken"; // someone else took it a moment ago (the name is the primary key)
+  }
+  return "ok";
 };
 
 type Verdict = true | "signed-out" | "no-access" | "unreachable";
@@ -112,8 +151,7 @@ const readPubLink = async (ctx: PubCtx, name: string | null, url: URL, json: Ans
   if (!FILE_ID_RE.test(fileId)) {
     return json(400, { error: "file: a Drive file id" });
   }
-  const [row] = await ctx.sql<{ name: string }[]>`select name from pub_links where file_id = ${fileId}`;
-  return json(200, { name: row?.name ?? null });
+  return json(200, { name: await pubNameOf(ctx.sql, fileId) });
 };
 
 const claimPubLink = async (ctx: PubCtx, request: Request, token: string, json: Answer) => {
@@ -127,7 +165,7 @@ const claimPubLink = async (ctx: PubCtx, request: Request, token: string, json: 
   } catch {}
   const fileId = typeof body?.fileId === "string" ? body.fileId : "";
   const wanted = typeof body?.name === "string" ? body.name : "";
-  if (!FILE_ID_RE.test(fileId)) {
+  if (!FILE_ID_RE.test(fileId) || CLOUD_ID_RE.test(fileId)) {
     return json(400, { error: "fileId: a Drive file id" });
   }
   const problem = pubNameProblem(wanted);
@@ -143,26 +181,16 @@ const claimPubLink = async (ctx: PubCtx, request: Request, token: string, json: 
   if (verdict !== true) {
     return refusal(json, verdict);
   }
-  if (holder) {
-    return json(200, { name: wanted });
-  }
-  try {
-    // one name per file: its old one is freed in the same step
-    await ctx.sql.begin(async (tx) => {
-      await tx`delete from pub_links where file_id = ${fileId}`;
-      await tx`insert into pub_links (name, file_id) values (${wanted}, ${fileId})`;
-    });
-  } catch {
-    // someone else took it a moment ago (the name is the primary key)
-    return taken();
-  }
-  return json(200, { name: wanted });
+  return (await claimPubName(ctx.sql, fileId, wanted)) === "ok" ? json(200, { name: wanted }) : taken();
 };
 
 const deletePubLink = async (ctx: PubCtx, name: string, token: string, json: Answer) => {
   const fileId = await pubFile(ctx.sql, name);
   if (!fileId) {
     return json(200, { name: null });
+  }
+  if (CLOUD_ID_RE.test(fileId)) {
+    return json(403, { error: "This short link belongs to a Kurviq cloud scene: its editors change it there" });
   }
   const verdict = await mayChange(ctx, token, fileId, "free");
   if (verdict !== true) {

@@ -150,6 +150,8 @@ const HTTP = {
   "reads.read": (id) => as("GET", `/api/scenes/${id}/reads`),
   "reads.write": (id) => as("PUT", `/api/scenes/${id}/reads`, null, { threads: { "thread-abc1": 5 } }),
   "public.read": (id) => as("GET", `/api/scenes/${id}/public`),
+  "shortLink.read": (id) => as("GET", `/api/scenes/${id}/short-link`),
+  "shortLink.change": (id) => as("PUT", `/api/scenes/${id}/short-link`, null, { name: `t-${id.slice(0, 8)}-${crypto.randomUUID().slice(0, 6)}` }),
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

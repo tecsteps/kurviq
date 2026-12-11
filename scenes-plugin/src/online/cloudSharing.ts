@@ -29,6 +29,8 @@ export type CloudSharing = {
   members: CloudMember[];
 };
 
+export type CloudShortLink = { name: string | null; role: CloudRole; linkAccess: LinkAccess };
+
 type Fetch = typeof fetch;
 
 const request = async <T>(path: string, init: RequestInit = {}, fetchImpl: Fetch = (...args) => fetch(...args)): Promise<T> => {
@@ -59,6 +61,15 @@ export const cloudSharing = {
   reads: async (sceneId: string, fetchImpl?: Fetch) => (await request<{ threads: Record<string, number> }>(`${base(sceneId)}/reads`, {}, fetchImpl)).threads,
   markRead: (sceneId: string, threads: Record<string, number>, fetchImpl?: Fetch) =>
     request<{ ok: true }>(`${base(sceneId)}/reads`, { method: "PUT", body: JSON.stringify({ threads }) }, fetchImpl),
+  /** its short link kurviq.com/pub/<name> (null: none), the asking person's role, the link access */
+  shortLink: (sceneId: string, fetchImpl?: Fetch) => request<CloudShortLink>(`${base(sceneId)}/short-link`, {}, fetchImpl),
+  /** claim a short name for the scene (Can edit; its old one is freed), or (null) free it */
+  setShortLink: (sceneId: string, name: string | null, fetchImpl?: Fetch) =>
+    request<{ name: string | null }>(
+      `${base(sceneId)}/short-link`,
+      name === null ? { method: "DELETE" } : { method: "PUT", body: JSON.stringify({ name }) },
+      fetchImpl,
+    ),
   /** unread comment threads per scene id */
   unread: async (fetchImpl?: Fetch) => (await request<{ scenes: Record<string, number> }>("/api/scenes/unread", {}, fetchImpl)).scenes,
 };

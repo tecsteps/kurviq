@@ -919,12 +919,24 @@ const applyToCanvas = (
   readState: readonly ExcalidrawElement[],
   next: readonly ExcalidrawElement[],
 ) => {
-  const elements = keepUserChanges(readState, next, api.getSceneElementsIncludingDeleted(), command.onConflict === "overwrite");
-  api.updateScene({
-    elements,
-    appState: presentationSettings(command, api.getAppState(), readState) as any,
-    captureUpdate: CaptureUpdateAction.NEVER, // agent changes do not enter the user history
-  });
+  // merged with the canvas as it is when applied: a live cloud scene first takes in the room's
+  // changes that waited (agentEdit), and the edit must go on top of them, not over them
+  let elements: ExcalidrawElement[] = [];
+  const apply = () => {
+    elements = keepUserChanges(readState, next, api.getSceneElementsIncludingDeleted(), command.onConflict === "overwrite");
+    api.updateScene({
+      elements,
+      appState: presentationSettings(command, api.getAppState(), readState) as any,
+      captureUpdate: CaptureUpdateAction.NEVER, // agent changes do not enter the user history
+    });
+  };
+  // a live cloud scene: the room learns that this change is the agent's (the others see the agent)
+  const live = scenesController.liveHooks?.agentEdit;
+  if (live) {
+    live(apply);
+  } else {
+    apply();
+  }
   // the user sees what the agent changed
   showAgentChange(api, new Map(readState.map((el) => [el.id, el as any])), elements as any);
 };

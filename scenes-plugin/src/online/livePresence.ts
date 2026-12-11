@@ -21,8 +21,99 @@ export type PersonState = {
   viewport?: RoomViewport;
 };
 
-/** Excalidraw's collaborators (types.ts Collaborator), keyed by connection: this tab's own first */
-export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonState>, myState: IdleState) => {
+/** an agent working through someone's tab, as the room names it (online/server/src/live.ts agentOf) */
+export type RoomAgent = { id: string; name: string; color: string };
+
+/** an agent seen in the room: where its cursor is, what it highlights, until when it shows */
+export type AgentState = {
+  agent: RoomAgent;
+  /** the connection of the tab it works through */
+  from: string;
+  pointer: { x: number; y: number } | null;
+  /** the elements it changed (still there) */
+  selection: string[];
+  until: number;
+};
+
+/** an agent shows this long after its last change */
+export const AGENT_PRESENCE_MS = 5_000;
+/** the longest agent label taken, in UTF-16 units (the room's is at most 52: online/server/src/live.ts AGENT_FIRST_NAME_MAX) */
+export const AGENT_NAME_MAX = 80;
+/** the most elements an agent's highlight names */
+const AGENT_SELECTION_MAX = 200;
+
+const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+
+/** the room's agent field of an "applied" (null: none, or not a valid one) */
+const roomAgentOf = (value: unknown): RoomAgent | null => {
+  const agent = value as Partial<RoomAgent> | null;
+  if (!agent || typeof agent !== "object" || !isText(agent.id, 120) || !isText(agent.name, AGENT_NAME_MAX) || !isText(agent.color, 20)) {
+    return null;
+  }
+  return { id: agent.id, name: agent.name, color: agent.color };
+};
+
+type Placed = { id?: unknown; x?: unknown; y?: unknown; width?: unknown; height?: unknown; isDeleted?: unknown };
+
+const finite = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+/** the middle of the elements' boxes (null: none has a place) */
+export const middleOf = (elements: readonly Placed[]) => {
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const el of elements) {
+    const [x, y] = [finite(el.x), finite(el.y)];
+    if (x === null || y === null) {
+      continue;
+    }
+    const [width, height] = [finite(el.width) ?? 0, finite(el.height) ?? 0];
+    minX = Math.min(minX, x, x + width);
+    minY = Math.min(minY, y, y + height);
+    maxX = Math.max(maxX, x, x + width);
+    maxY = Math.max(maxY, y, y + height);
+  }
+  return Number.isFinite(minX) ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2 } : null;
+};
+
+/**
+ * An "applied" made by an agent through someone else's tab, as that agent's
+ * presence: its cursor in the middle of what it changed (what is left of it),
+ * those elements highlighted, for AGENT_PRESENCE_MS. null: not an agent's
+ * change, or one of this tab's own (it shows its agent's edits itself).
+ */
+export const agentPresenceOf = (message: { agent?: unknown; by?: unknown; elements?: unknown }, myId: string | null, now: number): AgentState | null => {
+  const agent = roomAgentOf(message.agent);
+  const from = typeof message.by === "string" ? message.by : null;
+  if (!agent || !from || from === myId) {
+    return null;
+  }
+  const elements = (Array.isArray(message.elements) ? message.elements : []).filter((el): el is Placed => !!el && typeof el === "object");
+  const kept = elements.filter((el) => el.isDeleted !== true);
+  return {
+    agent,
+    from,
+    pointer: middleOf(kept.length ? kept : elements),
+    selection: kept.flatMap((el) => (typeof el.id === "string" ? [el.id] : [])).slice(0, AGENT_SELECTION_MAX),
+    until: now + AGENT_PRESENCE_MS,
+  };
+};
+
+/** the agents whose time is up (or whose tab left: `gone`), to be removed */
+export const expiredAgents = (agents: ReadonlyMap<string, AgentState>, now: number, gone: string | null = null) =>
+  [...agents.entries()].filter(([, state]) => state.until <= now || state.from === gone).map(([id]) => id);
+
+/** an agent as Excalidraw's collaborator: its own avatar, name, cursor and highlight */
+const agentCollaborator = (state: AgentState) => ({
+  id: state.agent.id,
+  socketId: state.agent.id,
+  username: state.agent.name,
+  color: { background: state.agent.color, stroke: state.agent.color },
+  userState: "active",
+  selectedElementIds: Object.fromEntries(state.selection.map((id) => [id, true])),
+  ...(state.pointer ? { pointer: { x: state.pointer.x, y: state.pointer.y, tool: "pointer" }, button: "up" } : {}),
+});
+
+/** Excalidraw's collaborators (types.ts Collaborator), keyed by connection: this tab's own first, agents last */
+export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonState>, myState: IdleState, agents: Iterable<AgentState> = []) => {
   const map = new Map<string, Record<string, unknown>>();
   if (me) {
     map.set(me.id, {
@@ -47,6 +138,9 @@ export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonSt
       selectedElementIds: Object.fromEntries((other.selection ?? []).map((id) => [id, true])),
       ...(pointer && !pointer.gone && other.state !== "away" ? { pointer: { x: pointer.x, y: pointer.y, tool: pointer.tool }, button: pointer.button } : {}),
     });
+  }
+  for (const agent of agents) {
+    map.set(agent.agent.id, agentCollaborator(agent));
   }
   return map;
 };

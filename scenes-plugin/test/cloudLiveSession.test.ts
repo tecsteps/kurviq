@@ -93,15 +93,20 @@ const setup = async ({
   };
   const changeListeners = new Set<() => void>();
   const files: Record<string, any> = {};
+  let collaborators = new Map<string, any>();
+  const glows: Array<{ ids: string[]; label: string }> = [];
   const api = {
     getAppState: () => appState,
     getSceneElementsIncludingDeleted: () => canvas,
     getSceneElements: () => canvas.filter((el) => !el.isDeleted),
     getFiles: () => files,
     addFiles: () => {},
-    updateScene: (update: { elements?: El[]; appState?: Record<string, unknown> }) => {
+    updateScene: (update: { elements?: El[]; appState?: Record<string, unknown>; collaborators?: Map<string, any> }) => {
       if (update.elements) {
         canvas = update.elements;
+      }
+      if (update.collaborators) {
+        collaborators = update.collaborators;
       }
       Object.assign(appState, update.appState ?? {});
     },
@@ -164,6 +169,7 @@ const setup = async ({
         viewportCoordsToSceneCoords: ({ clientX, clientY }: { clientX: number; clientY: number }) => ({ x: clientX, y: clientY }),
       },
       "../controller": { scenesController: controller },
+      "../agentGlow": { showAgentChange: (_api: unknown, _before: unknown, after: El[], label: string) => glows.push({ ids: after.map((el) => el.id), label }) },
       "../comments/store": { commentStore: { editorList: () => comments, load: (list: unknown[]) => (comments = list ?? []) } },
       "../editDiff": { randomNonce: () => nonce++ },
       "../fonts": { fontsOf: () => fonts, registerSceneFonts: async () => {} },
@@ -241,6 +247,8 @@ const setup = async ({
     files,
     change,
     canvas: () => canvas,
+    collaborators: () => collaborators,
+    glows,
     setComments: (list: unknown[]) => (comments = list),
     adopted,
     synced,
@@ -951,5 +959,79 @@ describe("the live session", () => {
     const [batch] = t.socket().updates();
     expect(batch.elements[0].fields).toEqual(["text"]);
     expect(batch.elements[0].el.strokeColor).toBe("#f00");
+  });
+});
+
+describe("an agent in the live session", () => {
+  const AGENT = { id: "o1:agent", name: "Agent (for Other)", color: "#7048e8" };
+  const sentUpdates = (t: Awaited<ReturnType<typeof setup>>) => t.socket().sent.filter((message) => message.t === "update");
+
+  it("sends the user's changes first, then the agent's edit marked as the agent's", async () => {
+    const t = await setup();
+    t.join({ elements: [rect("a")] });
+    t.change([{ ...rect("a"), x: 5, version: 2, versionNonce: 8 }]); // the user's, not sent yet
+    t.controller.liveHooks.agentEdit(() => t.change([...t.canvas(), rect("b")]));
+    await vi.advanceTimersByTimeAsync(0);
+    const [mine, agents] = sentUpdates(t);
+    expect(mine.agent).toBeUndefined();
+    expect(mine.batch.elements.map((change: any) => change.el.id)).toEqual(["a"]);
+    expect(agents.agent).toBe(true);
+    expect(agents.batch.elements.map((change: any) => change.el.id)).toEqual(["b"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sentUpdates(t)).toHaveLength(2); // nothing twice
+  });
+
+  it("a room change held for a gesture is on the canvas before the agent's edit is merged, and never sent back as the agent's", async () => {
+    const t = await setup();
+    t.join({ people: [other], elements: [rect("t", { type: "text", text: "hi" })] });
+    t.change(null, { editingTextElement: { id: "t" } });
+    // someone else's change to the element being typed in: held until the typing ends
+    t.socket().receive({ t: "applied", seq: 4, by: "o1", batch: "theirs", elements: [rect("t", { type: "text", text: "hi", strokeColor: "#f00", version: 2, versionNonce: 60 })], doc: {} });
+    expect(t.canvas()[0].strokeColor).toBe("#000");
+    t.appState.editingTextElement = null; // the typing ended, no canvas change seen yet
+    let seen: El[] = [];
+    // apply reads the canvas when it is called (cowork.ts applyToCanvas), as an agent's edit does
+    t.controller.liveHooks.agentEdit(() => {
+      seen = t.canvas().map((el) => ({ ...el }));
+      t.change([...t.canvas(), rect("b")]);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen.find((el) => el.id === "t")?.strokeColor).toBe("#f00"); // the room's change came first
+    expect(t.canvas().find((el) => el.id === "t")?.strokeColor).toBe("#f00");
+    const marked = sentUpdates(t).filter((message: any) => message.agent);
+    expect(marked.flatMap((message: any) => message.batch.elements.map((change: any) => change.el.id))).toEqual(["b"]);
+  });
+
+  it("not live: the edit is applied and goes later as an ordinary change", async () => {
+    const t = await setup();
+    let applied = false;
+    t.controller.liveHooks.agentEdit(() => (applied = true));
+    expect(applied).toBe(true);
+    expect(t.socket().sent.filter((message: any) => message.t === "update")).toEqual([]);
+  });
+
+  it("shows someone else's agent for a few seconds: its cursor, highlight and glow", async () => {
+    const t = await setup();
+    t.join({ people: [other], elements: [rect("a")] });
+    t.socket().receive({ t: "applied", seq: 4, by: "o1", batch: "b1", agent: AGENT, elements: [{ ...rect("a"), x: 100, width: 20, height: 10, version: 2, versionNonce: 9 }], doc: {} });
+    const shown = t.collaborators().get("o1:agent");
+    expect(shown).toMatchObject({ username: "Agent (for Other)", pointer: { x: 110, y: 5 }, selectedElementIds: { a: true } });
+    expect(t.glows).toEqual([{ ids: ["a"], label: "Agent (for Other)" }]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(t.collaborators().has("o1:agent")).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.collaborators().has("o1:agent")).toBe(false);
+    expect(t.collaborators().has("o1")).toBe(true);
+  });
+
+  it("its tab leaving takes it along; this tab's own agent is not shown as someone else", async () => {
+    const t = await setup();
+    t.join({ people: [other], elements: [rect("a")] });
+    t.socket().receive({ t: "applied", seq: 4, by: "o1", batch: "b1", agent: AGENT, elements: [{ ...rect("a"), version: 2, versionNonce: 9 }], doc: {} });
+    t.socket().receive({ t: "leave", id: "o1" });
+    expect(t.collaborators().size).toBe(0);
+    t.socket().receive({ t: "applied", seq: 5, by: "me", batch: "b2", agent: { ...AGENT, id: "me:agent" }, elements: [{ ...rect("a"), version: 3, versionNonce: 10 }], doc: {} });
+    expect(t.collaborators().size).toBe(0);
+    expect(t.glows).toHaveLength(1);
   });
 });

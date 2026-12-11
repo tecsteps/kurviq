@@ -1,4 +1,5 @@
-// Short links: kurviq.com/pub/<name> → a scene's Google Drive file. An
+// Short links: kurviq.com/pub/<name> → a scene's Google Drive file (or a
+// Kurviq cloud scene: claimed through the scene API, ./cloud.ts). An
 // addition to /s/<fileId>/<name> (./shared.ts), which keeps working; most
 // scenes have none. Names are global, first come first served, one per file
 // (rules: scenes-plugin/src/online/pubName.ts). Stored in D1 (binding
@@ -26,6 +27,7 @@ import { database } from "./database";
 import type { D1 } from "./database";
 import { FILE_ID_RE, getFile, problemOf } from "./driveApi";
 import type { GoogleEnv } from "./google";
+import { claimPubIn, pubHolderIn, pubNameIn } from "./pubStore";
 import { callServer, serverStateOn } from "./serverState";
 import type { ServerStateEnv } from "./serverState";
 
@@ -46,9 +48,11 @@ export const pubFile = async (env: PubEnv, name: string): Promise<string | null>
     return res.status === 200 && typeof body?.fileId === "string" ? body.fileId : null;
   }
   const db = await database(env.FEEDBACK);
-  const row = db && (await db.prepare("SELECT file_id FROM pub_links WHERE name = ?").bind(name).first<{ file_id: string }>());
-  return row?.file_id ?? null;
+  return db ? pubHolderIn(db, name) : null;
 };
+
+/** a Kurviq cloud scene's id (a UUID; Drive file ids never have this form) */
+export const CLOUD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 type Verdict = true | "signed-out" | "no-access" | "unreachable";
 
@@ -82,8 +86,7 @@ const readPubLink = async (name: string | null, url: URL, db: D1, env: PubEnv, j
   if (!FILE_ID_RE.test(fileId)) {
     return json(400, { error: "file: a Drive file id" });
   }
-  const row = await db.prepare("SELECT name FROM pub_links WHERE file_id = ?").bind(fileId).first<{ name: string }>();
-  return json(200, { name: row?.name ?? null });
+  return json(200, { name: await pubNameIn(db, fileId) });
 };
 
 const claimPubLink = async (request: Request, env: PubEnv, db: D1, token: string, json: PubJson, refuse: PubRefuse) => {
@@ -94,35 +97,24 @@ const claimPubLink = async (request: Request, env: PubEnv, db: D1, token: string
   const body: any = read === "invalid" ? null : read.value;
   const fileId = String(body?.fileId ?? "");
   const wanted = String(body?.name ?? "");
-  if (!FILE_ID_RE.test(fileId)) {
+  if (!FILE_ID_RE.test(fileId) || CLOUD_ID_RE.test(fileId)) {
     return json(400, { error: "fileId: a Drive file id" });
   }
   const problem = pubNameProblem(wanted);
   if (problem) {
     return json(400, { error: problem, code: "invalid" });
   }
-  const holder = await db.prepare("SELECT file_id FROM pub_links WHERE name = ?").bind(wanted).first<{ file_id: string }>();
-  if (holder && holder.file_id !== fileId) {
-    return json(409, { error: `kurviq.com/pub/${wanted} is already taken`, code: "taken" });
+  const taken = () => json(409, { error: `kurviq.com/pub/${wanted} is already taken`, code: "taken" });
+  const holder = await pubHolderIn(db, wanted);
+  if (holder && holder !== fileId) {
+    return taken();
   }
   const verdict = await mayChange(env, token, fileId, "claim");
   if (verdict !== true) {
     return refuse(verdict);
   }
-  if (holder) {
-    return json(200, { name: wanted });
-  }
-  try {
-    // one name per file: its old one is freed in the same step
-    await db.batch([
-      db.prepare("DELETE FROM pub_links WHERE file_id = ?").bind(fileId),
-      db.prepare("INSERT INTO pub_links (name, file_id, created_at) VALUES (?, ?, ?)").bind(wanted, fileId, new Date().toISOString()),
-    ]);
-  } catch {
-    // someone else took it a moment ago (the name is the primary key)
-    return json(409, { error: `kurviq.com/pub/${wanted} is already taken`, code: "taken" });
-  }
-  return json(200, { name: wanted });
+  // one name per file: its old one is freed in the same step
+  return (await claimPubIn(db, fileId, wanted)) === "ok" ? json(200, { name: wanted }) : taken();
 };
 
 type PubJson = (status: number, body: unknown) => Response;
@@ -144,6 +136,9 @@ const deletePubLink = async (name: string, env: PubEnv, db: D1, token: string, j
   const fileId = await pubFile(env, name);
   if (!fileId) {
     return json(200, { name: null });
+  }
+  if (CLOUD_ID_RE.test(fileId)) {
+    return json(403, { error: "This short link belongs to a Kurviq cloud scene: its editors change it there" });
   }
   const verdict = await mayChange(env, token, fileId, "free");
   if (verdict !== true) {

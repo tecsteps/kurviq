@@ -10,20 +10,30 @@
 //                  refresh token to the server (./driveBackup.ts)
 //   /api/scenes/<id>/public   a link-readable scene's public snapshot: for everyone,
 //                  signed out too, cached here for 60 s (guests never reach a room)
+//   /api/scenes/<id>/short-link   its short link kurviq.com/pub/<name>: with SERVER_STATE
+//                  on the server keeps it; off, it is in D1 here (./pubStore.ts) and the
+//                  server only says the person's role (cloudShortLink)
 //
 // CLOUD_SCENES (wrangler.jsonc): "off" (default), "owner" (only the accounts
 // in CLOUD_OWNERS), "on" (everyone signed in). Secrets: EDGE_SECRET (shared
 // with the server), CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET (the tunnel
 // hostname's Cloudflare Access service token).
 
+import { allowed, refusalOf } from "../server/src/access";
 import { signEdge } from "../server/src/edge";
+import { pubNameProblem } from "../../scenes-plugin/src/online/pubName";
+import { readJson } from "./bytes";
+import { database } from "./database";
+import { claimPubIn, freePubIn, pubNameIn } from "./pubStore";
 import { cookieSession, revokedEverywhere } from "./auth";
 import { backupGrant } from "./driveBackup";
 import { GRANT_HEADER } from "../server/src/driveGrant";
 import { PRIVATE_HEADERS, serverStateOn } from "./serverState";
 
+import type { Role } from "../server/src/access";
 import type { EdgeUser } from "../server/src/edge";
 import type { AuthEnv } from "./auth";
+import type { D1 } from "./database";
 
 export type CloudEnv = AuthEnv & {
   CLOUD_SCENES?: string;
@@ -34,6 +44,8 @@ export type CloudEnv = AuthEnv & {
   EDGE_SECRET?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
+  /** D1 (short links while SERVER_STATE is off) */
+  FEEDBACK?: D1;
 };
 
 /** the scenes, (/api/drive/backup) the Drive backup's setting (./driveBackup.ts), and (/api/account) export, delete and the cloud terms agreed */
@@ -186,6 +198,10 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   if (wrongAccount(request, user)) {
     return answer(409, { error: "This tab belongs to another Google account than the one signed in now. Reload the page.", notConnected: true, wrongAccount: true });
   }
+  const shortLink = SHORT_LINK_PATH.exec(url.pathname);
+  if (shortLink && !serverStateOn(env)) {
+    return cloudShortLink(request, env, url, user, shortLink[1]);
+  }
   // turning on the Drive backup: the user's refresh token goes along, for the server only
   const grant = await backupGrant(request, env, url, user);
   if (grant instanceof Response) {
@@ -196,6 +212,73 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
     await endOldSignIns(env, user.sub);
   }
   return response;
+};
+
+/** a cloud scene's short link (online/server/src/sharing.ts) */
+const SHORT_LINK_PATH = /^\/api\/scenes\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/short-link\/?$/;
+/** a claim's body: a name (a few bytes) */
+const MAX_SHORT_LINK_BODY = 2000;
+
+type ShortLinkFacts = { role: Role; entry: Role | null; linkAccess: string; name: string | null };
+
+/** the person's role in the scene, as the server's GET /short-link says it (a refusal: the server's answer) */
+const shortLinkFacts = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null): Promise<ShortLinkFacts | Response> => {
+  const headers = new Headers(request.headers);
+  headers.delete("Content-Length");
+  headers.delete("Content-Type");
+  const asked = await forward(new Request(url.toString(), { method: "GET", headers }), env, url, user, false);
+  if (asked.status !== 200) {
+    return asked;
+  }
+  const facts = (await asked.json().catch(() => null)) as ShortLinkFacts | null;
+  return facts && typeof facts.role === "string" ? { ...facts, entry: typeof facts.entry === "string" ? facts.entry : null } : answer(502, { error: "Kurviq's server can't be reached right now", offline: true });
+};
+
+/** PUT {name}: the scene's short link claimed in D1 */
+const claimCloudShortLink = async (request: Request, db: D1, sceneId: string) => {
+  const read = await readJson(request, MAX_SHORT_LINK_BODY);
+  if (read === "too-big") {
+    return answer(413, { error: "Too long" });
+  }
+  const body = read === "invalid" ? null : (read.value as { name?: unknown } | null);
+  const wanted = typeof body?.name === "string" ? body.name : "";
+  const problem = pubNameProblem(wanted);
+  if (problem) {
+    return answer(400, { error: problem });
+  }
+  return (await claimPubIn(db, sceneId, wanted)) === "ok" ? answer(200, { name: wanted }) : answer(409, { error: `kurviq.com/pub/${wanted} is already taken` });
+};
+
+/**
+ * A cloud scene's short link while SERVER_STATE is off: the server decides
+ * who may (its GET answers the person's role and their own entry's, or
+ * refuses: 404 without access; changing needs Can edit by the entry, not the
+ * link), the name is kept in D1 with the Drive files' short links.
+ */
+const cloudShortLink = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null, sceneId: string) => {
+  if (!["GET", "PUT", "DELETE"].includes(request.method)) {
+    return answer(405, { error: "Not allowed" });
+  }
+  const facts = await shortLinkFacts(request, env, url, user);
+  if (facts instanceof Response) {
+    return facts;
+  }
+  const db = await database(env.FEEDBACK);
+  if (!db) {
+    return answer(503, { error: "Short links are not available here" });
+  }
+  if (request.method === "GET") {
+    return answer(200, { ...facts, name: await pubNameIn(db, sceneId) });
+  }
+  if (!allowed({ role: facts.role, signedIn: !!user, entry: facts.entry }, "shortLink.change")) {
+    const refusal = refusalOf(facts.role, "shortLink.change");
+    return answer(refusal.status, { error: refusal.message });
+  }
+  if (request.method === "DELETE") {
+    await freePubIn(db, sceneId);
+    return answer(200, { name: null });
+  }
+  return claimCloudShortLink(request, db, sceneId);
 };
 
 /**
