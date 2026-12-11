@@ -131,6 +131,23 @@ const missingPubPage = (page: Response) =>
       .transform(page),
   );
 
+/** the app page, whole every time (no If-None-Match / If-Modified-Since): it is rewritten */
+const wholeAppPage = (request: Request, url: URL, assets: Fetcher) => {
+  const headers = new Headers(request.headers);
+  headers.delete("If-None-Match");
+  headers.delete("If-Modified-Since");
+  return assets.fetch(new Request(new URL("/", url), { headers }));
+};
+
+/** the shared page's title and description: the scene's name and author if it is public */
+const pageWords = (name: string, by: string) => {
+  if (!name) {
+    return { title: "A shared scene on Kurviq", description: "Shared with you on Kurviq. Sign in with Google to see it, if it was shared with you." };
+  }
+  const byline = by ? `By ${by}. ` : "";
+  return { title: `${name} · Kurviq`, description: `${byline}A drawing made with Kurviq. Open it in your browser: no sign-up.` };
+};
+
 /**
  * /s/<fileId>/<slug> and the short link /pub/<name> (./pubLinks.ts): the app
  * page, titled after the scene (if it is public: onPublic is called then). A
@@ -149,11 +166,7 @@ export const handleSharedPage = async (
   if ((!match && !pubName) || request.method !== "GET") {
     return null;
   }
-  // the whole page every time (no If-None-Match / If-Modified-Since): it is rewritten below
-  const headers = new Headers(request.headers);
-  headers.delete("If-None-Match");
-  headers.delete("If-Modified-Since");
-  const page = await assets.fetch(new Request(new URL("/", url), { headers }));
+  const page = await wholeAppPage(request, url, assets);
   const fileId = match ? match[1] : await pubFile(env, pubName!).catch(() => null);
   if (!fileId || !FILE_ID_RE.test(fileId) || !(page.headers.get("Content-Type") || "").includes("text/html")) {
     return pubName && !fileId ? missingPubPage(page) : page;
@@ -166,13 +179,7 @@ export const handleSharedPage = async (
   if (meta && meta.open !== false) {
     onPublic();
   }
-  const name = meta?.name ?? "";
-  const by = meta?.by ?? "";
-  const title = name ? `${name} · Kurviq` : `A shared scene on Kurviq`;
-  const byline = by ? `By ${by}. ` : "";
-  const description = name
-    ? `${byline}A drawing made with Kurviq. Open it in your browser: no sign-up.`
-    : `Shared with you on Kurviq. Sign in with Google to see it, if it was shared with you.`;
+  const { title, description } = pageWords(meta?.name ?? "", meta?.by ?? "");
   const link = pubName ? `${url.origin}/pub/${pubName}` : `${url.origin}${url.pathname}`;
   const content = (value: string) => ({ element: (el: Element) => el.setAttribute("content", value) });
   const publicName = `${pubName} ${cloud?.id ?? fileId}`;
@@ -186,7 +193,7 @@ export const handleSharedPage = async (
       element: (el) =>
         el.append(
           (pubName ? `<meta name="kurviq-pub" content="${escapeHtml(publicName)}">` : "") +
-            (name ? "" : `<meta name="robots" content="noindex">`),
+            (meta?.name ? "" : `<meta name="robots" content="noindex">`),
           { html: true },
         ),
     })
