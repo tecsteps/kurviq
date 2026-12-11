@@ -66,7 +66,7 @@ const sendAccount = async (ctx: Ctx, me: UserRow, res: ServerResponse) => {
 };
 
 /** the cloud's privacy terms in force (the app's CLOUD_TERMS_VERSION, scenes-plugin/src/online/account.ts): only these can be agreed to */
-export const CLOUD_TERMS_VERSION = "2026-12-10";
+export const CLOUD_TERMS_VERSION = "2026-12-11";
 
 const consent = async (ctx: Ctx, me: UserRow, req: IncomingMessage, res: ServerResponse) => {
   const body = await readJson<{ version?: unknown }>(req);

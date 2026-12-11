@@ -270,13 +270,6 @@ const leaveSharedScene = async () => {
   enterSpace(null);
 };
 
-/**
- * Accounts with Kurviq cloud move into their cloud space. On kurviq.com only
- * from phase 2 on (the import of the Drive folder: until then an owner would
- * land in an empty space); in dev and the e2e builds (fake Google) now.
- */
-const CLOUD_SWITCH = import.meta.env.DEV || !!import.meta.env.VITE_APP_GOOGLE_API_BASE;
-
 export const startDrive = () => {
   if (started) {
     return;
@@ -329,7 +322,12 @@ export const startDrive = () => {
     if (user === undefined) {
       return;
     }
-    if (user && CLOUD_SWITCH && !cloudChecked.has(user.email)) {
+    // Accounts with Kurviq cloud move into their cloud space, in every build. History: the switch
+    // (CLOUD_SWITCH) was on only in dev and the e2e builds (fake Google) until the launch, so that
+    // on kurviq.com an owner wouldn't land in an empty space before importing the Drive folder
+    // (phase 2); on for kurviq.com since 2026-12-11 (the launch, phase 7). Who is offered the
+    // cloud is the Worker's CLOUD_SCENES (owner / on), and nobody moves without agreeing (D50).
+    if (user && !cloudChecked.has(user.email)) {
       // is Kurviq cloud on for this account (now)? when the answer changed, the tab moves (./cloud.ts)
       cloudChecked.add(user.email);
       checkCloud()

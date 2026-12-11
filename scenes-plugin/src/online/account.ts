@@ -11,7 +11,7 @@
 //   ?dialog=cloud-move                    the move into Kurviq cloud (from the banner)
 
 /** the version of the privacy terms the banner asks to agree to (the privacy page's date) */
-export const CLOUD_TERMS_VERSION = "2026-12-10";
+export const CLOUD_TERMS_VERSION = "2026-12-11";
 
 /** the server's answer to GET /api/account */
 export type AccountInfo = {

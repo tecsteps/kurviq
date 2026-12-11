@@ -59,7 +59,7 @@ const signIn = async (page, email) => {
     await sleep(500); // NOSONAR S9382: in order on purpose
   }
   // agreed to the cloud's privacy terms directly (the banner has its own e2e, cloud-launch.mjs)
-  await page.evaluate(() => fetch("/api/account/consent", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: "2026-12-10" }) })).catch(() => {});
+  await page.evaluate(() => fetch("/api/account/consent", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: "2026-12-11" }) })).catch(() => {});
   await page.reload({ waitUntil: "domcontentloaded" });
 };
 /** a request of the page (its session cookie) */
@@ -203,7 +203,7 @@ const P2 = await ctxA2.newPage();
 watch(P2, "A2");
 await signIn(P2, A);
 const again = await call(P2, "GET", "/api/account");
-ok(again.status === 200 && again.json.usage.scenes === 0 && again.json.consent?.version === "2026-12-10", "signed in again: an empty account", again.json);
+ok(again.status === 200 && again.json.usage.scenes === 0 && again.json.consent?.version === "2026-12-11", "signed in again: an empty account", again.json);
 await call(P2, "DELETE", "/api/account", { email: A });
 await call(Q, "DELETE", "/api/account", { email: B });
 

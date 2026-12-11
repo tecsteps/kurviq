@@ -147,8 +147,8 @@ async function accountCases() {
   assert.equal(info.body.consent, null);
   assert.equal((await api("PUT", "/api/account/consent", user, { version: "../x" })).status, 400);
   assert.equal((await api("PUT", "/api/account/consent", user, { version: "2026-01-01" })).status, 400); // only the terms in force
-  const agreed = await api("PUT", "/api/account/consent", user, { version: "2026-12-10" });
-  assert.equal(agreed.body.consent.version, "2026-12-10");
+  const agreed = await api("PUT", "/api/account/consent", user, { version: "2026-12-11" });
+  assert.equal(agreed.body.consent.version, "2026-12-11");
   assert.equal((await api("GET", "/api/scenes/me", user)).body.consented, true);
   const made = await api("POST", "/api/scenes", user, { name: `export ${Date.now()}`, json: scene([rect("e1", 0)]) });
   assert.equal(made.status, 201);

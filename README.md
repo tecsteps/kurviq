@@ -43,14 +43,14 @@ install:
   arrive within a minute and are merged element by element (see
   [Sync with Google Drive](#sync-with-google-drive)). Drive keeps old
   versions for about 30 days (**History**); deleted scenes go to Drive's
-  bin. The sign-in stays: Kurviq keeps Google's refresh token in an
-  encrypted, httpOnly cookie of your browser; its server stores nothing.
+  bin. The sign-in stays: a session on Kurviq's server (your browser holds
+  only a random key in an httpOnly cookie; the server keeps a hash of it
+  and Google's refresh token, sealed).
   **Sign out** under **Google Drive…** in the scene list forgets it in this
   browser (remove Kurviq's access altogether at
   <https://myaccount.google.com/permissions>).
-- **Kurviq cloud** (rolling out: for now only accounts that Kurviq switched
-  on; the switch is `CLOUD_SCENES` in `online/wrangler.jsonc`, today
-  `owner`). An account in Kurviq cloud keeps its scenes on Kurviq's own
+- **Kurviq cloud** (available to everyone signed in on kurviq.com; the
+  switch is `CLOUD_SCENES` in `online/wrangler.jsonc`). An account in Kurviq cloud keeps its scenes on Kurviq's own
   server (Hetzner, Germany; images in Cloudflare R2, EU) instead of in
   Google Drive. Nobody moves without agreeing: a banner offers the move,
   imports the Drive scenes (Drive files are only read, never changed) and,

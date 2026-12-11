@@ -439,9 +439,9 @@ const sceneUrls = () => ({
  * service worker leaves the Worker's routes (/auth, /mcp, /live) alone.
  */
 const SITE = "https://kurviq.com";
-const KURVIQ_TITLE = "Kurviq: free whiteboard with Google Drive sync and AI agents";
+const KURVIQ_TITLE = "Kurviq: free whiteboard with live collaboration and AI agents";
 const KURVIQ_DESCRIPTION =
-  "Kurviq is a free online whiteboard built on Excalidraw: hand-drawn diagrams, scenes, slides and formatted text. No account: your drawings stay in your browser. Optionally keep them in your Google Drive, share them with anyone, and let AI agents draw with you via MCP.";
+  "Kurviq is a free online whiteboard built on Excalidraw: hand-drawn diagrams, scenes, slides and formatted text. No account: your drawings stay in your browser. Optionally sign in to keep them in Kurviq cloud, work on them together live, share them with anyone, and let AI agents draw with you via MCP.";
 
 const KURVIQ_META = `<!-- Primary Meta Tags -->
     <meta name="title" content="${KURVIQ_TITLE}" />
@@ -511,13 +511,13 @@ const KURVIQ_STATIC = `<style>.kq-static{opacity:0;animation:kq-static-show .3s 
       <p><a href="https://github.com/tecsteps/kurviq">Open source (MIT)</a> · unofficial, not affiliated with Excalidraw · <a href="/third-party-licenses.txt">licenses</a> · <a href="/imprint">imprint</a> · <a href="/privacy">privacy</a> · <a href="/terms">terms</a></p>
     </main></div>`;
 
-const ABOUT_TITLE = "Free online whiteboard with slides, Google Drive sync and AI agents";
+const ABOUT_TITLE = "Free online whiteboard with slides, live collaboration and AI agents";
 const ABOUT_DESCRIPTION =
-  "Kurviq is a free online whiteboard built on Excalidraw: hand-drawn diagrams as named scenes, slides with a presenter view, formatted text, sync and sharing through your Google Drive, and AI agents (Claude, Codex, Cursor) that draw with you via MCP. No account needed.";
+  "Kurviq is a free online whiteboard built on Excalidraw: hand-drawn diagrams as named scenes, slides with a presenter view, formatted text, live collaboration and sharing in Kurviq cloud, and AI agents (Claude, Codex, Cursor) that draw with you via MCP. No account needed.";
 /** questions on the about page (online/pages/about.html), also as FAQ structured data */
 const ABOUT_FAQ: [string, string][] = [
   ["Is Kurviq free?", "Yes. No account, no subscription, no ads."],
-  ["Where are my drawings stored?", "In your browser. If you sign in with Google, also in your own Google Drive, one .excalidraw file per scene."],
+  ["Where are my drawings stored?", "In your browser. If you sign in with Google, in Kurviq cloud: on Kurviq's own server in Germany (images in Cloudflare's EU storage), so you can open them on any device and share them. You can download all your scenes as .excalidraw files at any time."],
   ["Do I need an account?", "No. Sign in with Google only if you want sync across devices, sharing or live collaboration."],
   ["Can I open my Excalidraw files?", "Yes. Kurviq reads and writes the normal .excalidraw format, so your drawings also open in Excalidraw."],
   ["Which AI agents work with Kurviq?", "Any client that speaks MCP (Model Context Protocol), for example Claude Code, Claude, Codex and Cursor."],

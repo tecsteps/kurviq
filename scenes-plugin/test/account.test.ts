@@ -273,7 +273,7 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     await sql`insert into drive_files (user_id, scene_id, drive_file_id, role) values (${annRow.id}, ${plan}, 'drive-file-12345', 'backup')`;
     await sql`insert into jobs (kind, key, payload) values ('drive-backup', ${`drive-backup:${plan}`}, ${sql.json({ user: annRow.id, scene: plan })})`;
     await expect(call(ctx, ann, "PUT", "/api/account/consent", { version: "2026-01-01" })).rejects.toMatchObject({ status: 400 });
-    expect((await call(ctx, ann, "PUT", "/api/account/consent", { version: "2026-12-10" })).status).toBe(200);
+    expect((await call(ctx, ann, "PUT", "/api/account/consent", { version: "2026-12-11" })).status).toBe(200);
 
     // export
     const exported = await call(ctx, ann, "GET", "/api/account/export");
@@ -287,7 +287,7 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     expect(planFile.kurviqComments).toEqual([{ id: "c-Plan", text: "hi" }]);
     const about = JSON.parse(files.get("account.json")!.toString());
     expect(about.account.email).toBe(ann.email);
-    expect(about.cloudPrivacyTerms.version).toBe("2026-12-10");
+    expect(about.cloudPrivacyTerms.version).toBe("2026-12-11");
     expect(about.scenes.find((s: { name: string }) => s.name === "Plan").people).toEqual([expect.objectContaining({ email: bob.email, role: "write" })]);
     expect(about.sharedWithMe).toEqual([{ name: "Bobs", owner: bob.email, role: "comment" }]);
     expect(about.driveBackup.on).toBe(true);

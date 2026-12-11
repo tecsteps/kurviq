@@ -113,14 +113,14 @@ describe("the account API", () => {
       if (init.method === "DELETE") {
         return new Response(JSON.stringify({ error: "Type your account's email address to confirm" }), { status: 400 });
       }
-      return new Response(JSON.stringify({ consent: { at: "2026-12-10T10:00:00Z", version: "2026-12-10" } }), { status: 200 });
+      return new Response(JSON.stringify({ consent: { at: "2026-12-11T10:00:00Z", version: "2026-12-11" } }), { status: 200 });
     }) as unknown as typeof fetch;
     const api = accountApi(() => "ann@example.com", fake);
-    expect((await api.consent()).consent.version).toBe("2026-12-10");
+    expect((await api.consent()).consent.version).toBe("2026-12-11");
     expect(calls[0].url).toBe("/api/account/consent");
     expect(calls[0].init.method).toBe("PUT");
     expect((calls[0].init.headers as Record<string, string>)["X-Kurviq-Account"]).toBe("ann@example.com");
-    expect(JSON.parse(calls[0].init.body as string)).toEqual({ version: "2026-12-10" });
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ version: "2026-12-11" });
     const refused = await api.remove("wrong@example.com").catch((error) => error);
     expect(refused).toBeInstanceOf(AccountError);
     expect(refused.status).toBe(400);

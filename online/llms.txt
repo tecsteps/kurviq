@@ -39,9 +39,9 @@ The MCP server's instructions (sent on connect) explain everything in detail. In
 - Links: the user's own scenes `https://kurviq.com/<scene>`, shared scenes `https://kurviq.com/s/<fileId>/<name>`, and optionally a short link `https://kurviq.com/pub/<name>` (unique on Kurviq, chosen in Share… or with the MCP tool `short_link`). Scenes open to "anyone with the link" open for everyone without an account; their raw JSON: `https://kurviq.com/api/public/<fileId>`. Others need Sign in with Google and access in Drive. Add `?present` (and `&slide=3`) to a scene link to open it presenting. Old links `https://kurviq.com/@<owner>/<scene>` no longer work.
 - The sign-in stays (an httpOnly cookie of the browser). Sign out any time under "Google Drive…" in the scene list.
 
-## Kurviq cloud (rolling out)
+## Kurviq cloud
 
-Kurviq cloud keeps an account's scenes on Kurviq's own server (Hetzner, Germany) instead of in Google Drive. It is offered to signed-in accounts step by step; nobody moves without agreeing in the app. Until an account has moved, the Google Drive section above applies. `app_status` → `home` tells which one the user has.
+Kurviq cloud keeps an account's scenes on Kurviq's own server (Hetzner, Germany) instead of in Google Drive. It is available to everyone signed in on kurviq.com; nobody moves without agreeing in the app. Until an account has moved, the Google Drive section above applies. `app_status` → `home` tells which one the user has.
 
 - Live collaboration: several people edit a scene at the same time and see each other's cursors and selections; they can follow someone's view. An agent's edits show to the others as its own collaborator ("Agent (for <name>)"): a cursor and a glow on what it changed, for a few seconds.
 - Sharing per scene: add people by email (Can view, Can comment, Can edit) and set link access; scenes shared with the user are under "Shared with me" in the scene list. Comments live in the scene; which ones were read is kept per account, so it is the same on every device.
