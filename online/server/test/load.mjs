@@ -73,30 +73,31 @@ const makeRoom = async (r, people) => {
   return { id: created.id, users, ids };
 };
 
+/** what one socket receives, counted: echo of others' batches, cursor delay, refusals */
+const measure = (m, ownPrefix, now) => {
+  if (m.t === "applied" && m.batch) {
+    const at = sentAt.get(m.batch);
+    if (at !== undefined && !m.batch.startsWith(ownPrefix) && measuring) {
+      stats.echo.push(now - at);
+    }
+  } else if (m.t === "presence" && measuring) {
+    for (const u of m.updates ?? []) {
+      if (typeof u.pointer?.y === "number" && u.pointer.y > 1e6) {
+        // the cursor's y carries its send time (ms since start, + 1e6)
+        stats.cursor.push(now - (u.pointer.y - 1e6));
+      }
+    }
+  } else if (m.t === "refused") {
+    stats.refused++;
+    stats.busy += m.busy ? 1 : 0; // the room's queue was full (room/queueLimits.ts): not stored, a tab would send it again
+  }
+};
+
 const openSocket = async (room, i) => {
   const path = `/api/scenes/${room.id}/live`;
   const ws = new WebSocket(SERVER.replace("http", "ws") + path, { headers: await headers("GET", path, room.users[i]) }); // NOSONAR S7044: test client of the local server under test
   const me = { ws, el: room.ids[i], version: 1, x: i * 50, open: false, timers: [] };
-  ws.on("message", (data) => {
-    const now = performance.now();
-    const m = JSON.parse(data.toString());
-    if (m.t === "applied" && m.batch) {
-      const at = sentAt.get(m.batch);
-      if (at !== undefined && !m.batch.startsWith(`${room.id}:${i}:`) && measuring) {
-        stats.echo.push(now - at);
-      }
-    } else if (m.t === "presence" && measuring) {
-      for (const u of m.updates ?? []) {
-        if (u.pointer && typeof u.pointer.y === "number" && u.pointer.y > 1e6) {
-          // the cursor's y carries its send time (ms since start, + 1e6)
-          stats.cursor.push(now - (u.pointer.y - 1e6));
-        }
-      }
-    } else if (m.t === "refused") {
-      stats.refused++;
-      stats.busy += m.busy ? 1 : 0; // the room's queue was full (room/queueLimits.ts): not stored, a tab would send it again
-    }
-  });
+  ws.on("message", (data) => measure(JSON.parse(data.toString()), `${room.id}:${i}:`, performance.now()));
   ws.on("close", (code) => {
     me.open = false;
     if (!stopping) {
