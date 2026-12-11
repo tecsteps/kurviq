@@ -55,6 +55,9 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: online/server
 
+      - name: Upstream MCP source (pinned)
+        run: sh online/server/upstream-mcp.sh .
+
       - name: Build
         run: node build.mjs
         working-directory: online/server
@@ -86,7 +89,7 @@ jobs:
       - name: Release the server (only when its code changed)
         run: |
           if git fetch --quiet origin server-release 2>/dev/null \
-            && [ -z "$(git diff --name-only FETCH_HEAD HEAD -- online/server scenes-mcp)" ]; then
+            && [ -z "$(git diff --name-only FETCH_HEAD HEAD -- online/server scenes-mcp scripts/setup.mjs online/worker/skill.ts online/google.json scenes-plugin/src/online/frames.ts scenes-plugin/src/online/pubName.ts)" ]; then
             echo "server unchanged since the released commit: no release"
           else
             git push --force origin HEAD:refs/heads/server-release

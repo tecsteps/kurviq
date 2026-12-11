@@ -4,10 +4,13 @@
 // hash of the IP / agent pairing) is only needed for the rate limits (last
 // hour / last day): it is blanked in rows older than a day, so a stored report
 // or message carries no sender identifier beyond that (at most ~25 hours).
-// Statistics are counters only (no personal data) and are kept.
+// Statistics are counters only (no personal data) and are kept. With
+// SERVER_STATE on, the server does this (D1 stays read-only for 30 days).
 
 import { database } from "./database";
 import type { D1 } from "./database";
+import { serverStateOn } from "./serverState";
+import type { ServerStateEnv } from "./serverState";
 
 const yearsAgo = (now: number, years: number) => {
   const date = new Date(now);
@@ -16,8 +19,13 @@ const yearsAgo = (now: number, years: number) => {
 };
 
 /** delete what is past its retention */
-export const runRetention = async (env: { FEEDBACK?: D1 }, now = Date.now()) => {
+export const runRetention = async (env: { FEEDBACK?: D1 } & ServerStateEnv, now = Date.now()) => {
   const done: Record<string, string> = {};
+  if (serverStateOn(env)) {
+    // the data is on Kurviq's server, which runs the retention there (online/server/src/retention.ts); D1 stays read-only
+    done.skipped = "SERVER_STATE on: retention runs on the server";
+    return done;
+  }
   let db: D1 | null;
   try {
     db = await database(env.FEEDBACK);

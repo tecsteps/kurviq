@@ -13,6 +13,7 @@ import { requireUser } from "./api";
 import { GRANT_HEADER, openGrant } from "./driveGrant";
 import { accountOf, backupCounts, stuckScenes, turnOff, turnOn, wakeScan } from "./driveBackupStore";
 import { sealToken } from "./driveToken";
+import { findSession, openSessionToken } from "./sessions";
 import { HttpError, json } from "./http";
 import { SCAN_JOB } from "./driveBackup";
 
@@ -29,6 +30,8 @@ export type BackupApiCtx = Ctx & {
 };
 
 const PATH = "/api/drive/backup";
+/** the browser's session token, set by the Worker (online/worker/driveBackup.ts) when sessions are on the server */
+const SESSION_HEADER = "x-kurviq-session";
 
 const folderUrl = (folderId: string | null) => (folderId ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}` : null);
 
@@ -55,12 +58,29 @@ export const backupStatus = async (ctx: BackupApiCtx, userId: string) => {
   };
 };
 
+/**
+ * Sessions on the server (phase 6, SERVER_STATE on): the Worker names the
+ * browser's session (only on this request) and the refresh token is taken
+ * from it, never from the browser. null: no such session for this user.
+ */
+const refreshTokenOfSession = async (ctx: BackupApiCtx, id: EdgeIdentity, req: IncomingMessage) => {
+  const header = req.headers[SESSION_HEADER];
+  const session = await findSession(ctx.sql, Array.isArray(header) ? header[0] : header, { kind: "web" });
+  if (!session || !ctx.tokenKeys || session.user.sub !== id.user!.sub) {
+    return null;
+  }
+  if (!session.drive) {
+    throw new HttpError(409, "Allow Kurviq into your Google Drive first", { needsDrive: true });
+  }
+  return openSessionToken(ctx.tokenKeys, session);
+};
+
 const turnOnRoute = async (ctx: BackupApiCtx, id: EdgeIdentity, req: IncomingMessage, userId: string) => {
   if (!ctx.tokenKeys) {
     throw new HttpError(503, "The Google Drive backup is not set up on Kurviq's server yet");
   }
   const header = req.headers[GRANT_HEADER];
-  const refreshToken = await openGrant(ctx.edgeSecret, { sub: id.user!.sub, value: Array.isArray(header) ? header[0] : header });
+  const refreshToken = (await refreshTokenOfSession(ctx, id, req)) ?? (await openGrant(ctx.edgeSecret, { sub: id.user!.sub, value: Array.isArray(header) ? header[0] : header }));
   if (!refreshToken) {
     throw new HttpError(400, "Kurviq couldn't take over your Google sign-in: sign in again, then turn the backup on", { needsSignIn: true });
   }

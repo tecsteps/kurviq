@@ -64,6 +64,14 @@ const signIn = async (page, email) => {
     await page.goto(page.url().replace("/authorize", "/approve") + `&email=${encodeURIComponent(email)}`, { waitUntil: "domcontentloaded" }); // NOSONAR S9382: in order on purpose
     await sleep(500); // NOSONAR S9382: in order on purpose
   }
+  // an account moves into Kurviq cloud only once it agreed to the cloud's privacy terms (the launch banner, D50): agreed here directly
+  await page.evaluate(() => fetch("/api/account/consent", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: "2026-12-10" }) })).catch(() => {});
+  await page.reload({ waitUntil: "domcontentloaded" });
+  // the app's cloud check after the reload moves the tab into the account's cloud space (and may load the page once
+  // more): a link opened before that is overtaken by the move, so wait until the tab has settled there
+  if (!(await ready(page, `c:${email}`))) {
+    throw new Error(`${email}: the tab never settled in its cloud space after signing in`);
+  }
 };
 
 const rect = (id, x, y = 100) => ({

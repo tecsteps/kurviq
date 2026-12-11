@@ -415,3 +415,20 @@ export const moveSpaceData = async (from: string, to: string, keepSync: boolean)
   await clear(fromAgent);
   return renames;
 };
+
+/**
+ * Forget a space's scenes in this browser (its list, snapshots, agent data,
+ * stashed copies): its account was deleted (Settings, Delete my account), so
+ * nothing of it may be sent to a new account of the same person later.
+ */
+export const clearSpaceData = async (space: string) => {
+  localStorage.removeItem(metaKeyOf(space));
+  const stashes = `kurviq-live-stash:${space}:`;
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(stashes)) {
+      localStorage.removeItem(key);
+    }
+  }
+  await clear(snapshotStoreOf(space));
+  await clear(agentStoreOf(space));
+};

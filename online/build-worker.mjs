@@ -10,7 +10,7 @@
 // tests) they are in, and still answer only with FAKE_GOOGLE=1 and a local
 // DEV_ORIGIN.
 import { build } from "esbuild";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -58,3 +58,12 @@ const notices = thirdPartyNotices({
 });
 mkdirSync(path.join(HERE, "dist/app"), { recursive: true });
 writeFileSync(path.join(HERE, "dist/app/third-party-licenses-server.txt"), notices);
+
+// the upstream tools' widget as a static file: the Kurviq server's remote MCP
+// (online/server/src/agents/fsShim.ts) loads it from /assets/mcp-app.html (its
+// image has the upstream source only, not the built widget)
+const widget = path.resolve(HERE, "../excalidraw-mcp/dist/mcp-app.html");
+if (existsSync(widget)) {
+  mkdirSync(path.join(HERE, "dist/app/assets"), { recursive: true });
+  copyFileSync(widget, path.join(HERE, "dist/app/assets/mcp-app.html"));
+}

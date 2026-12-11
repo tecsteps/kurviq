@@ -27,8 +27,11 @@ import { bytesFromBase64, readText } from "./bytes";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
 import { isDevOrigin, isLocalInstall } from "./origins";
+import { serverStateOn } from "./serverState";
+import { sessionFromServer } from "./serverSession";
+import type { ServerStateEnv } from "./serverState";
 
-export type AuthEnv = GoogleEnv & {
+export type AuthEnv = GoogleEnv & ServerStateEnv & {
   /** default: online/google.json */
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET: string;
@@ -121,6 +124,8 @@ export type Session = {
   exp?: number;
   /** the local install's origin it was handed to: refused from any other page */
   lo?: string;
+  /** sessions on the server (SERVER_STATE on): the local install's new session token, after its sealed one was taken over */
+  renewedLocal?: string;
 };
 
 // -----------------------------------------------------------------------------
@@ -547,7 +552,22 @@ export const localPreflight = (origin: string) =>
     },
   });
 
-export const cookieSession = (request: Request, env: AuthEnv) => unseal<Session>(env, readCookie(request, SESSION_COOKIE), SESSION_COOKIE);
+/**
+ * The session of Kurviq's own pages: the sealed cookie, or (SERVER_STATE on)
+ * the server's session named by the cookie __Host-kq (kq on a local http://
+ * server); a sealed cookie from before is taken over there.
+ */
+export const cookieSession = (request: Request, env: AuthEnv): Promise<Session | null> =>
+  serverStateOn(env)
+    ? serverCookieSession(request, env)
+    : unseal<Session>(env, readCookie(request, SESSION_COOKIE), SESSION_COOKIE);
+
+/** the server's session of the cookie; without one, the sealed cookie from before (taken over there) unless it was ended here */
+const serverCookieSession = async (request: Request, env: AuthEnv) => {
+  const token = serverSessionToken(request);
+  const legacy = token ? null : await legacyPassed(env, readCookie(request, SESSION_COOKIE), SESSION_COOKIE);
+  return sessionFromServer(env, { token, legacy, local: false });
+};
 
 /**
  * Local-install sessions sealed before expiries existed have none: they work
@@ -558,6 +578,11 @@ const LEGACY_LOCAL_DEADLINE = Date.UTC(2027, 0, 31);
 
 /** the local install's sealed session, unless it ran out or comes from another origin than the one it was handed to */
 export const localSession = async (env: AuthEnv, sealed: unknown, origin: string | null) => {
+  if (serverStateOn(env)) {
+    // a sealed session from before the switch only while "sign out everywhere" didn't end it here
+    const presented = isSealed(sealed) ? await legacyPassed(env, sealed, LOCAL_SESSION) : sealed;
+    return sessionFromServer(env, { token: typeof presented === "string" ? presented : null, local: true, origin });
+  }
   const session = await unseal<Session>(env, typeof sealed === "string" ? sealed : undefined, LOCAL_SESSION);
   const until = session?.exp ?? LEGACY_LOCAL_DEADLINE;
   if (!session || until <= Date.now() || (session.lo && session.lo !== origin)) {
@@ -586,7 +611,8 @@ export const accountEpochOf = async (env: AuthEnv, sub: string, init?: RequestIn
 
 /** "sign out everywhere" ended this session (its account's epoch is newer than its sign-in); "unknown": couldn't check */
 export const revokedEverywhere = async (env: AuthEnv, session: Session): Promise<boolean | "unknown"> => {
-  if (!session.sub) {
+  // sessions on the server: signing out everywhere deleted them (the server never names an ended one)
+  if (!session.sub || serverStateOn(env)) {
     return false;
   }
   const epoch = await accountEpochOf(env, session.sub);
@@ -596,7 +622,94 @@ export const revokedEverywhere = async (env: AuthEnv, session: Session): Promise
   return !!epoch && (session.iat ?? 0) < epoch;
 };
 
+/**
+ * SERVER_STATE on: a sign-in sealed here before the switch (cookie or local
+ * install) is taken over by the server, which doesn't know this Worker's
+ * "sign out everywhere" epochs (the ACCOUNT objects; account deletions with
+ * the state on raise them too). It is passed on only while its account's
+ * epoch isn't newer than its sign-in. false: ended or not ours; "unknown":
+ * the guard didn't answer (callers answer "try again", never "signed out").
+ */
+export const legacyAlive = async (env: AuthEnv, sealed: string | null | undefined, purpose: string): Promise<boolean | "unknown"> => {
+  const session = sealed ? await unseal<Session>(env, sealed, purpose) : null;
+  if (!session) {
+    return false;
+  }
+  if (!session.sub) {
+    return true; // from before live sync: no account id to check (the server asks Google first)
+  }
+  const epoch = await accountEpochOf(env, session.sub);
+  if (epoch === null) {
+    return env.ACCOUNT ? "unknown" : true;
+  }
+  return !epoch || (session.iat ?? 0) >= epoch;
+};
+
+/** the sealed value if it may go to the server, else null; throws { status: 503 } when that can't be told now */
+const legacyPassed = async (env: AuthEnv, sealed: string | null | undefined, purpose: string) => {
+  const alive = await legacyAlive(env, sealed, purpose);
+  if (alive === "unknown") {
+    throw Object.assign(new Error("Kurviq can't check this sign-in right now"), { status: 503 });
+  }
+  return alive ? sealed! : null;
+};
+
+/** a sealed value (not one of the server's opaque session tokens) */
+const isSealed = (value: unknown): value is string => typeof value === "string" && value.includes(".");
+
+/**
+ * A browser's request on its way to the server (SERVER_STATE on), without a
+ * sign-in sealed before the switch that "sign out everywhere" ended here: the
+ * cookie kq_google, or the local install's sealed session in /auth/token's
+ * body. The request as it is when there is none; throws { status: 503 }
+ * when the guard can't tell now.
+ */
+export const withoutEndedLegacy = async (request: Request, env: AuthEnv): Promise<Request> => {
+  let out = request;
+  const legacyCookie = readCookie(request, SESSION_COOKIE);
+  // (the server reads the sealed cookie only without one of its own session cookies)
+  if (legacyCookie && !serverSessionToken(request) && !(await legacyPassed(env, legacyCookie, SESSION_COOKIE))) {
+    const headers = new Headers(request.headers);
+    const kept = (request.headers.get("Cookie") ?? "")
+      .split(";")
+      .map((part) => part.trim())
+      .filter((part) => part && !part.startsWith(`${SESSION_COOKIE}=`));
+    if (kept.length) {
+      headers.set("Cookie", kept.join("; "));
+    } else {
+      headers.delete("Cookie");
+    }
+    out = new Request(request, { headers });
+  }
+  if (request.method === "POST" && new URL(request.url).pathname === "/auth/token") {
+    const text = await out.clone().text();
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+    if (body && isSealed(body.session) && !(await legacyPassed(env, body.session, LOCAL_SESSION))) {
+      const rest = { ...body };
+      delete rest.session;
+      out = new Request(out, { body: JSON.stringify(rest) });
+    }
+  }
+  return out;
+};
+
 export const clearSessionCookie = (request: Request) => cookie(request, SESSION_COOKIE, "", 0);
+
+/** the session cookie of the server's sessions (SERVER_STATE on) deleted: __Host-kq, or kq on a local http:// server */
+/** the name of the server's session cookie: __Host-kq on https (a sibling host can't set it), kq only on a local http:// server */
+const serverCookieName = (request: Request) => (new URL(request.url).protocol === "https:" ? "__Host-kq" : "kq");
+
+/** the token of the server's session cookie (SERVER_STATE on) */
+export const serverSessionToken = (request: Request) => readCookie(request, serverCookieName(request));
+
+export const serverSessionCookieCleared = (request: Request) => cookie(request, serverCookieName(request), "", 0);
+
+export { readCookie as readCookieOf };
 
 /**
  * A session whose access token is good for 10 more minutes: as it is, or

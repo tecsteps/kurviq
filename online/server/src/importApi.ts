@@ -17,12 +17,13 @@
 
 import { freeName } from "../../../scenes-mcp/sceneName.mjs";
 
-import { MAX_SCENE_BYTES, nameClash, parsedScene, QUOTA, requireUser, saveWhole, storeSceneImages, submitError } from "./api";
+import { MAX_SCENE_BYTES, nameClash, parsedScene, QUOTA, requireUser, saveWhole, scenesQuotaError, storeSceneImages, submitError } from "./api";
 import { askGoogle, checkedOwnership, googleTokenOf } from "./googleDrive";
 import { HttpError, json, readJson } from "./http";
 import { sha256Hex } from "./scenesJson";
+import { countStat } from "./stats";
 import { changedIds, driveElements, driveStateOf, IMPORT_DETAIL, importAction, mergeChanges, mergeDocOf, sceneNameOfFile } from "./importRules";
-import { createScene, deleteScene, nameKey, sceneById, usageOf } from "./store";
+import { createSceneWithin, deleteScene, nameKey, sceneById } from "./store";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -96,13 +97,13 @@ const versionsNow = async (ctx: Ctx, sceneId: string) => {
 
 /** a new scene from the file (the import, or a copy), under a free name */
 const createFromFile = async (ctx: Ctx, me: UserRow, body: ImportBody): Promise<{ scene: SceneRow; seq: number }> => {
-  if ((await usageOf(ctx.sql, me.id)).scenes >= QUOTA.scenes) {
-    throw new HttpError(413, `An account can have at most ${QUOTA.scenes} scenes`);
-  }
   const name = freeName(body.name, await takenNames(ctx, me.id));
-  const scene = await createScene(ctx.sql, me.id, name).catch((error) => {
+  const scene = await createSceneWithin(ctx.sql, me.id, name, QUOTA.scenes).catch((error) => {
     throw nameClash(error, name);
   });
+  if (!scene) {
+    throw scenesQuotaError();
+  }
   try {
     const { seq } = await saveWhole(ctx, { scene, user: me, role: "owner" }, { text: body.json, batchId: `import-${scene.id}`, base: undefined, kind: "import" });
     return { scene, seq };
@@ -129,6 +130,7 @@ const importNew = async (ctx: Ctx, me: UserRow, body: ImportBody): Promise<Outco
     await deleteScene(ctx.sql, scene.id);
     throw (error as { code?: string }).code === "23505" ? new HttpError(409, "This file is being imported right now") : error;
   }
+  countStat("imports");
   return { status: "imported", id: scene.id, name: scene.name, version: String(seq) };
 };
 

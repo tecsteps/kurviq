@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { handleAccount } from "./account";
 import { handleApi, sceneFor } from "./api";
 import { handleImport } from "./importApi";
 import { backupOnce, runBackups } from "./backup";
@@ -27,7 +28,16 @@ import { PublicSnapshots } from "./publicSnapshot";
 import { handleSharing } from "./sharing";
 import { driveBackupCheckCli, driveBackupJobs, driveBackupRoute } from "./driveBackupMain";
 
+import { agentUpgrade } from "./agents/routes";
+import { handleServerState } from "./serverState";
+import { grantRevokerOf } from "./signIn";
+import { initStats } from "./stats";
+import { importD1Cli } from "./d1Import";
+import { startRetention } from "./retention";
+
+import type { AccountCtx } from "./account";
 import type { SharingCtx } from "./sharing";
+import type { StateCtx } from "./serverState";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -53,6 +63,13 @@ if (process.argv.includes("--drive-backup-check")) {
   process.exit(code);
 }
 
+// phase 6: the one-time copy of the Worker's D1 data (docs/server/RUNBOOK.md)
+if (process.argv.includes("--import-d1")) {
+  const code = await importD1Cli(sql, process.argv);
+  await sql.end();
+  process.exit(code);
+}
+
 if (process.argv.includes("--backup")) {
   const recipient = process.env.BACKUP_AGE_RECIPIENT;
   if (!recipient || !config.blobOrigin) {
@@ -73,12 +90,15 @@ if (process.argv.includes("--backup")) {
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 } else if (config.role === "jobs") {
+  const stopStats = initStats(sql, config.statsEnabled);
   await startFilesGc(sql);
+  await startRetention(sql);
   await driveBackupJobs(sql, config);
   const stop = runJobs({ sql, blobs });
   const shutdown = async () => {
     // the running job may finish (10 s at most: a hung one must not keep the container up)
     await Promise.race([stop(), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    await stopStats();
     await sql.end({ timeout: 5 });
     process.exit(0);
   };
@@ -92,6 +112,11 @@ if (process.argv.includes("--backup")) {
   const ctx: SharingCtx = { sql, rooms, blobs, googleApiBase: config.googleApiBase, snapshots };
   const backupRoute = driveBackupRoute(ctx, config);
   const startedAt = Date.now();
+  // phase 6: sign-in, agents, feedback, short links, statistics (./serverState.ts)
+  const stateCtx: StateCtx = { sql, config };
+  // deleting an account also ends its sessions: Kurviq's grant at Google they hold is revoked by the deletion
+  const accountCtx: AccountCtx = { ...ctx, revokeGrant: (userId) => grantRevokerOf(stateCtx, userId) };
+  const stopStats = initStats(sql, config.statsEnabled);
 
   const identityOf = async (req: import("node:http").IncomingMessage) =>
     verifyEdge(config.edgeSecret, {
@@ -115,7 +140,10 @@ if (process.argv.includes("--backup")) {
       if (!id) {
         throw new HttpError(401, "Requests come through kurviq.com only");
       }
-      if (!(await backupRoute(id, req, res, url)) && !(await handleImport(ctx, id, req, res, url)) && !(await handleSharing(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
+      if (await handleServerState(stateCtx, id, req, res, url)) {
+        return;
+      }
+      if (!(await backupRoute(id, req, res, url)) && !(await handleAccount(accountCtx, id, req, res, url)) && !(await handleImport(ctx, id, req, res, url)) && !(await handleSharing(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
         throw new HttpError(404, "Not found");
       }
     } catch (error) {
@@ -141,6 +169,9 @@ if (process.argv.includes("--backup")) {
       socket.destroy();
     };
     try {
+      if (await agentUpgrade(stateCtx, req, socket, head, () => identityOf(req))) {
+        return;
+      }
       const url = new URL(req.url ?? "/", "http://kurviq"); // NOSONAR S5332: a parsing base for the request path only, no request is made
       const match = LIVE.exec(url.pathname);
       const id = match ? await identityOf(req) : null;
@@ -173,6 +204,7 @@ if (process.argv.includes("--backup")) {
     rooms.closeAll();
     snapshots?.stop();
     setTimeout(async () => {
+      await stopStats();
       await sql.end({ timeout: 5 });
       process.exit(0);
     }, 1_500).unref();

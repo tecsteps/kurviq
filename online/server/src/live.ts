@@ -16,6 +16,7 @@ import { allowed, refusalOf } from "./access";
 import { logSafe } from "./http";
 import { colorOf, OLDEST_PROTOCOL } from "./room/room";
 import { BatchRefused } from "./room/core";
+import { sceneJoined } from "./stats";
 
 import type { WebSocket } from "ws";
 
@@ -103,7 +104,8 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     joined = true;
     clearTimeout(helloTimer);
     room = roomOf();
-    await room.join(conn, sinceOf(message.seq), pendingOf(message.pending)).catch(() => ws.close(1011, "Could not open the scene"));
+    const joining = room;
+    await joining.join(conn, sinceOf(message.seq), pendingOf(message.pending)).then(() => sceneJoined(joining.sceneId), () => ws.close(1011, "Could not open the scene"));
   };
 
   const update = async (room: Room, message: any) => {

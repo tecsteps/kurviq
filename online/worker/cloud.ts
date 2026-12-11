@@ -5,6 +5,7 @@
 // nothing that isn't signed (online/server/src/edge.ts).
 //
 //   /api/scenes…   scenes, the live WebSocket, images
+//   /api/account   export everything, delete the account, agree to the cloud's privacy terms
 //   /api/drive/backup   the Drive backup's setting; turning it on hands the user's
 //                  refresh token to the server (./driveBackup.ts)
 //   /api/scenes/<id>/public   a link-readable scene's public snapshot: for everyone,
@@ -19,6 +20,7 @@ import { signEdge } from "../server/src/edge";
 import { cookieSession, revokedEverywhere } from "./auth";
 import { backupGrant } from "./driveBackup";
 import { GRANT_HEADER } from "../server/src/driveGrant";
+import { PRIVATE_HEADERS, serverStateOn } from "./serverState";
 
 import type { EdgeUser } from "../server/src/edge";
 import type { AuthEnv } from "./auth";
@@ -34,8 +36,8 @@ export type CloudEnv = AuthEnv & {
   CF_ACCESS_CLIENT_SECRET?: string;
 };
 
-/** the scenes, and (/api/drive/backup) the Drive backup's setting (./driveBackup.ts) */
-const CLOUD_PATH = /^\/api\/(?:scenes|drive)(?:\/|$)/;
+/** the scenes, (/api/drive/backup) the Drive backup's setting (./driveBackup.ts), and (/api/account) export, delete and the cloud terms agreed */
+const CLOUD_PATH = /^\/api\/(?:scenes|drive|account)(?:\/|$)/;
 /** reads anyone may make (the server checks the scene's link access): the public snapshot, a Drive file's public cloud scene */
 const PUBLIC_PATH = /^\/api\/scenes\/(?:[0-9a-f-]{36}\/public|drive\/[\w-]{10,200})$/;
 /** how long the edge keeps a public snapshot (the server says the same in Cache-Control) */
@@ -63,7 +65,11 @@ export const cloudFor = (env: CloudEnv, email: string | null) => {
 
 /** the signed-in user of a request (null: signed out, or signed out everywhere since; "unknown": that can't be told now) */
 const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null | "unknown"> => {
-  const session = await cookieSession(request, env);
+  // (sessions on the server, SERVER_STATE on: it may not be reachable right now)
+  const session = await cookieSession(request, env).catch(() => "unknown" as const);
+  if (session === "unknown") {
+    return session;
+  }
   if (!session?.sub || !session.user?.email) {
     return null;
   }
@@ -81,7 +87,7 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
 /** the account of the tab's space (scenes-plugin/src/homes/cloud.ts) */
 export const ACCOUNT_HEADER = "x-kurviq-account";
 
-const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", GRANT_HEADER];
+const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", "x-kurviq-session", GRANT_HEADER, ...PRIVATE_HEADERS];
 
 /** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md) */
 const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
@@ -178,7 +184,27 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   if (grant instanceof Response) {
     return grant;
   }
-  return forward(request, env, url, user, webSocket, grant ?? {});
+  const response = await forward(request, env, url, user, webSocket, grant ?? {});
+  if (user && response.status === 200 && request.method === "DELETE" && url.pathname.replace(/\/$/, "") === "/api/account") {
+    await endOldSignIns(env, user.sub);
+  }
+  return response;
+};
+
+/**
+ * An account deleted with the sessions on the server (SERVER_STATE on): its
+ * sign-ins sealed here before the switch end too (the account guard's epoch,
+ * ./auth.ts legacyAlive), so none can make the account again through the
+ * server's takeover. With the state here the app's "sign out everywhere"
+ * after the deletion does it, as before.
+ */
+const endOldSignIns = async (env: CloudEnv, sub: string) => {
+  if (!serverStateOn(env) || !env.ACCOUNT) {
+    return;
+  }
+  await env.ACCOUNT.get(env.ACCOUNT.idFromName(sub))
+    .fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) })
+    .catch((error) => console.error("[cloud] the account guard didn't take the deletion", error));
 };
 
 const forward = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null, webSocket: boolean, extra: Record<string, string> = {}) => {

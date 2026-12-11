@@ -1,23 +1,32 @@
-// Settings (Kurviq cloud spaces): "Back up my cloud scenes to Google Drive".
-// Its address: ?dialog=settings, so reload, Back and links work. The scene
+// Settings (Kurviq cloud spaces): "Back up my cloud scenes to Google Drive",
+// and the account's data: what it stores against its limits, "Download all
+// my scenes" and "Delete my account" (./account.ts).
+// Its address: ?dialog=settings (&view=export, &view=delete-account), so
+// reload, Back and links work. The scene
 // list shows "Settings…" and, when the backup has a problem, a notice.
 // The state comes from the server when the view opens and when the tab comes
 // back into view (no polling). The rules and the API: ./driveBackup.ts.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { scenesController } from "../controller";
 import { useDialogFocus } from "../dialogFocus";
-import { currentSpace } from "../storage";
-import { isCloudSpace, spaceAccountOf } from "../spaces";
+import { clearSpaceData, currentSpace } from "../storage";
+import { isCloudSpace, OWN_SPACE_KEY, spaceAccountOf } from "../spaces";
 
-import { connectGoogle, connection } from "./drive";
-import { BackupError, backupApi, listNotice, problemText, progressText, searchWithSettings, settingsOpenIn, stopsBackup, stuckText } from "./driveBackup";
+import { accountApi, confirmsEmail, EXPORT_URL, searchWithDialog, settingsViewOf, usageText, usageWarning } from "./account";
+import { rememberCloud } from "./cloud";
+import { authPost, connectGoogle, connection } from "./drive";
+import { BackupError, backupApi, listNotice, problemText, progressText, stopsBackup, stuckText } from "./driveBackup";
+
+import type { AccountInfo, SettingsView } from "./account";
 
 import type { ReactNode } from "react";
 
 import type { BackupStatus } from "./driveBackup";
 
 const api = backupApi(() => spaceAccountOf(currentSpace));
+const account = accountApi(() => spaceAccountOf(currentSpace));
 
 const VIEW_EVENT = "kurviq-settings-view";
 
@@ -30,11 +39,11 @@ const subscribeView = (listener: () => void) => {
   };
 };
 
-const currentOpen = () => settingsOpenIn(window.location.search);
+const currentView = () => settingsViewOf(window.location.search);
 
-/** open or close Settings: a new history entry, so Back goes to where one was */
-export const showSettings = (open: boolean) => {
-  const search = searchWithSettings(window.location.search, open);
+/** open Settings (one of its views) or close it: a new history entry, so Back goes to where one was */
+export const showSettings = (open: boolean, view: SettingsView = "main") => {
+  const search = searchWithDialog(window.location.search, open ? "settings" : null, open && view !== "main" ? view : null);
   if (search !== window.location.search) {
     window.history.pushState(window.history.state, "", `${window.location.pathname}${search}${window.location.hash}`);
     window.dispatchEvent(new Event(VIEW_EVENT));
@@ -75,33 +84,193 @@ const useBackupStatus = () => {
 };
 
 export const SettingsDialogHost = () => {
-  const open = useSyncExternalStore(subscribeView, currentOpen);
-  if (!open || !settingsAvailable()) {
+  const view = useSyncExternalStore(subscribeView, currentView);
+  if (!view || !settingsAvailable()) {
     return null;
   }
-  return <SettingsDialog />;
+  return <SettingsDialog view={view} />;
 };
 
-const SettingsDialog = () => {
+const TITLES: Record<SettingsView, string> = { main: "Settings", export: "Download all my scenes", "delete-account": "Delete my account" };
+
+const SettingsDialog = ({ view }: { view: SettingsView }) => {
   const dialog = useRef<HTMLDialogElement>(null);
   useDialogFocus(dialog, close);
   return (
     <div className="kq-overlay" onPointerDown={(event) => event.target === event.currentTarget && close()}>
-      <dialog open className="kq-dialog kq-settings" aria-modal="true" aria-labelledby="kq-settings-title" ref={dialog}>
+      <dialog open className="kq-dialog kq-settings" aria-modal="true" aria-labelledby="kq-settings-title" ref={dialog} data-settings-view={view}>
         <div className="kq-dialog__head">
-          <h2 id="kq-settings-title">Settings</h2>
+          <h2 id="kq-settings-title">{TITLES[view]}</h2>
           <button type="button" className="kq-close" aria-label="Close" onClick={close}>
             ×
           </button>
         </div>
-        <BackupSection />
-        <div className="scenes-row">
-          <button type="button" className="scenes-btn scenes-btn--primary" onClick={close}>
-            Done
-          </button>
-        </div>
+        {view === "main" && (
+          <>
+            <BackupSection />
+            <DataSection />
+            <div className="scenes-row">
+              <button type="button" className="scenes-btn scenes-btn--primary" onClick={close}>
+                Done
+              </button>
+            </div>
+          </>
+        )}
+        {view === "export" && <ExportView />}
+        {view === "delete-account" && <DeleteAccountView />}
       </dialog>
     </div>
+  );
+};
+
+// -----------------------------------------------------------------------------
+// the account's data: usage, download, delete
+// -----------------------------------------------------------------------------
+
+const useAccountInfo = () => {
+  const [info, setInfo] = useState<AccountInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    account.info().then(
+      (next) => live && setInfo(next),
+      (error_: Error) => live && setError(error_.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return { info, error };
+};
+
+const DataSection = () => {
+  const { info, error } = useAccountInfo();
+  const warning = info ? usageWarning(info) : null;
+  return (
+    <section className="kq-settings__section" aria-labelledby="kq-data-title" data-account-section>
+      <h3 id="kq-data-title">Your data</h3>
+      {info && (
+        <p className="kq-settings__info" data-usage>
+          {usageText(info)}
+        </p>
+      )}
+      {warning && (
+        <p className="kq-settings__error" role="alert">
+          {warning}
+        </p>
+      )}
+      {error && <p className="kq-settings__error">{error}</p>}
+      <div className="scenes-row">
+        <button type="button" className="scenes-btn" onClick={() => showSettings(true, "export")}>
+          Download all my scenes…
+        </button>
+        <button type="button" className="scenes-btn kq-settings__danger" onClick={() => showSettings(true, "delete-account")}>
+          Delete my account…
+        </button>
+      </div>
+    </section>
+  );
+};
+
+const BackToSettings = ({ disabled = false }: { disabled?: boolean }) => (
+  <button type="button" className="scenes-btn" disabled={disabled} onClick={() => showSettings(true)}>
+    Back to Settings
+  </button>
+);
+
+const ExportView = () => (
+  <>
+    <p>
+      One zip file with every scene you own in Kurviq cloud as a <code>.excalidraw</code> file, with its images and comments, so it opens in Kurviq and in
+      Excalidraw. Scenes in your trash are in the folder <code>trash</code>. <code>account.json</code> lists your account, who you shared each scene with, the scenes
+      shared with you, and your Drive backup and imports.
+    </p>
+    <p className="kq-muted">Scenes others shared with you are theirs and not in the file. Scenes kept only in this browser are not either: they stay here.</p>
+    <div className="scenes-row">
+      <a className="scenes-btn scenes-btn--primary" href={EXPORT_URL} download data-export-download>
+        Download all my scenes
+      </a>
+      <BackToSettings />
+    </div>
+  </>
+);
+
+/** after the deletion: this browser forgets the account's cloud scenes and signs out everywhere */
+const leaveDeletedAccount = async (email: string) => {
+  await scenesController.leaveForReload().catch(() => {});
+  await clearSpaceData(currentSpace).catch(() => {});
+  rememberCloud(email, false);
+  try {
+    localStorage.removeItem(OWN_SPACE_KEY);
+  } catch {}
+  // every session (other browsers, the local install, agents) ends too
+  await authPost("/auth/logout-all").catch(() => {});
+  window.location.replace("/");
+};
+
+const DeleteAccountView = () => {
+  const conn = useSyncExternalStore(connection.subscribe, connection.getState);
+  const email = conn.user?.email ?? spaceAccountOf(currentSpace);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirmed = confirmsEmail(typed, email);
+  const remove = () => {
+    setBusy(true);
+    setError(null);
+    account.remove(typed).then(
+      () => {
+        setDone(true);
+        leaveDeletedAccount(email ?? "").catch(() => {});
+      },
+      (error_: Error) => {
+        setError(error_.message);
+        setBusy(false);
+      },
+    );
+  };
+  if (done) {
+    return (
+      <output className="kq-settings__info" data-account-deleted>
+        Your account was deleted. Signing you out…
+      </output>
+    );
+  }
+  return (
+    <>
+      <p>This deletes your Kurviq account and everything it keeps in Kurviq cloud, at once and for good:</p>
+      <ul className="kq-settings__list">
+        <li>every scene you own, the trash included, with its images (gone from storage within a day), comments and history: the people you shared them with lose them too;</li>
+        <li>your access to scenes others shared with you;</li>
+        <li>your Drive backup setting and Kurviq’s access for it.</li>
+      </ul>
+      <p>
+        <strong>Your Google Drive is not touched:</strong> your files there, the scenes you imported and the folder “Kurviq backup”, stay as they are. Comments you wrote in
+        other people’s scenes stay there. Kurviq’s encrypted backups still hold your data until they expire, within 15 days.
+      </p>
+      <p>
+        <button type="button" className="kq-settings__link" onClick={() => showSettings(true, "export")}>
+          Download all your scenes first
+        </button>{" "}
+        if you want to keep them.
+      </p>
+      <label className="kq-settings__field">
+        <span>Type your email address ({email}) to confirm</span>
+        <input type="email" autoComplete="off" value={typed} disabled={busy} onChange={(event) => setTyped(event.target.value)} data-delete-confirm />
+      </label>
+      {error && (
+        <p className="kq-settings__error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="scenes-row">
+        <button type="button" className="scenes-btn kq-settings__danger" disabled={!confirmed || busy} onClick={remove} data-delete-account>
+          {busy ? "Deleting…" : "Delete my account"}
+        </button>
+        <BackToSettings disabled={busy} />
+      </div>
+    </>
   );
 };
 

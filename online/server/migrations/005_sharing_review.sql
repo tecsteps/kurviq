@@ -5,7 +5,7 @@
 -- * someone added shows with name and picture only once they accepted it by
 --   their own sign-in (accepted_at), so adding an address tells nothing about
 --   whether it has an account.
-update users set email_verified = false;
+update users set email_verified = false where email_verified is distinct from false;
 alter table users alter column email_verified set default false;
 alter table scene_members add column accepted_at timestamptz;
 update scene_members set accepted_at = created_at where user_id is not null;

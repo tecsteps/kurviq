@@ -2,5 +2,11 @@
 *
 !scenes-mcp/
 !online/server/
+!scripts/setup.mjs
+!online/worker/skill.ts
+!online/google.json
+!scenes-plugin/src/online/frames.ts
+!scenes-plugin/src/online/pubName.ts
+scenes-mcp/node_modules
 online/server/node_modules
 online/server/dist

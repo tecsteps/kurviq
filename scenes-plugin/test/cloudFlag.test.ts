@@ -26,8 +26,9 @@ describe("cloud flag", () => {
   });
 
   it("reads the server's answer, null when it can't be told", async () => {
-    expect(await checkCloud(answering(200, { signedIn: true, enabled: true, user: { email: "a@example.com" } }))).toEqual({ email: "a@example.com", enabled: true });
-    expect(await checkCloud(answering(200, { signedIn: true, enabled: false, user: { email: "a@example.com" } }))).toEqual({ email: "a@example.com", enabled: false });
+    expect(await checkCloud(answering(200, { signedIn: true, enabled: true, user: { email: "a@example.com" } }))).toEqual({ email: "a@example.com", enabled: true, consented: false });
+    expect(await checkCloud(answering(200, { signedIn: true, enabled: true, consented: true, user: { email: "a@example.com" } }))).toEqual({ email: "a@example.com", enabled: true, consented: true });
+    expect(await checkCloud(answering(200, { signedIn: true, enabled: false, user: { email: "a@example.com" } }))).toEqual({ email: "a@example.com", enabled: false, consented: false });
     expect(await checkCloud(answering(200, { signedIn: false, enabled: false }))).toBeNull();
     expect(await checkCloud(answering(502, { error: "down" }))).toBeNull();
     expect(await checkCloud((async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch)).toBeNull();

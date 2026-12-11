@@ -26,8 +26,10 @@ import { database } from "./database";
 import type { D1 } from "./database";
 import { FILE_ID_RE, getFile, problemOf } from "./driveApi";
 import type { GoogleEnv } from "./google";
+import { callServer, serverStateOn } from "./serverState";
+import type { ServerStateEnv } from "./serverState";
 
-export type PubEnv = GoogleEnv & { FEEDBACK?: D1 };
+export type PubEnv = GoogleEnv & ServerStateEnv & { FEEDBACK?: D1 };
 
 /** a claim's body: a file id and a name (a few hundred bytes) */
 const MAX_BODY = 2000;
@@ -36,6 +38,12 @@ const MAX_BODY = 2000;
 export const pubFile = async (env: PubEnv, name: string): Promise<string | null> => {
   if (name.length > PUB_MAX || !/^[a-z0-9-]+$/.test(name)) {
     return null;
+  }
+  if (serverStateOn(env)) {
+    // on Kurviq's server since phase 6 (online/server/src/pubLinks.ts)
+    const res = await callServer(env, `/internal/pub/${name}`);
+    const body = (await res.json().catch(() => null)) as { fileId?: unknown } | null;
+    return res.status === 200 && typeof body?.fileId === "string" ? body.fileId : null;
   }
   const db = await database(env.FEEDBACK);
   const row = db && (await db.prepare("SELECT file_id FROM pub_links WHERE name = ?").bind(name).first<{ file_id: string }>());

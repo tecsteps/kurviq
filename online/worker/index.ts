@@ -36,7 +36,7 @@ import type { FeedbackEnv } from "./feedback";
 import { createScenesMcp } from "../../scenes-mcp/tools.mjs";
 
 import llmsTxt from "../llms.txt";
-import { devGate, handleAuth } from "./auth";
+import { devGate, handleAuth, withoutEndedLegacy } from "./auth";
 import { FakeGoogle as FakeGoogleStore, handleFakeGoogle } from "./fakeGoogle";
 import { handleFonts } from "./fonts";
 import { base64FromBytes, readBytes } from "./bytes";
@@ -57,6 +57,8 @@ import type { CloudEnv } from "./cloud";
 import { handleContact } from "./contact";
 import type { ContactEnv } from "./contact";
 import { runRetention } from "./retention";
+import { serverStateRoute } from "./serverState";
+import type { ServerStateEnv } from "./serverState";
 import { DRIVE_NEW_PATH, handleDriveNew } from "./driveNew";
 import type { DriveNewEnv } from "./driveNew";
 
@@ -82,7 +84,7 @@ declare const __KURVIQ_DEV__: boolean;
  */
 export const FakeGoogle = __KURVIQ_DEV__ ? FakeGoogleStore : class extends DurableObject {};
 
-type Env = AuthEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
+type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
   ASSETS: Fetcher;
   PAIRING: DurableObjectNamespace;
   /** canonical host (www and workers.dev redirect there), e.g. kurviq.com */
@@ -478,6 +480,12 @@ export default {
     const server = await serverRoute(request, env, url);
     if (server) {
       return server;
+    }
+
+    // phase 6, SERVER_STATE on: sign-in, agents, feedback and short links are the server's (./serverState.ts)
+    const state = await serverStateRoute(request, env, url, (forwarded) => withoutEndedLegacy(forwarded, env));
+    if (state) {
+      return state;
     }
 
     // relay tickets (docs/relay/CONCEPT.md), sign-in: counted in the statistics

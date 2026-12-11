@@ -16,7 +16,7 @@ import { createStore } from "../externalStore";
 import { QuickTip } from "../quickTip";
 import { useCopy } from "../useCopy";
 import { isCloudSpace, LEGACY_ACCOUNT_KEY, OWN_SPACE_KEY, ownSpaceTarget, spaceMoves } from "../spaces";
-import { checkCloud, cloudKnownFor, rememberCloud } from "./cloud";
+import { checkCloud, cloudDecision, cloudKnownFor, cloudOffer, rememberCloud } from "./cloud";
 import { currentSpace, moveSpaceData } from "../storage";
 
 import {
@@ -333,7 +333,13 @@ export const startDrive = () => {
       cloudChecked.add(user.email);
       checkCloud()
         .then((answer) => {
-          if (answer && rememberCloud(answer.email, answer.enabled)) {
+          if (!answer) {
+            return;
+          }
+          // into the cloud only once the account agreed to its terms; until then the banner offers it (D50)
+          const decision = cloudDecision(answer);
+          cloudOffer.set(decision.offer ? answer.email : null);
+          if (rememberCloud(answer.email, decision.cloud)) {
             connection.notify();
           }
         })

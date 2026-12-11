@@ -27,13 +27,25 @@
 // deleted when the day is closed, then only the estimate is kept (the hashes
 // themselves are never stored, only the HLL registers until the day closes).
 // Active live scenes per hour work the same way with the scene's Drive id.
+//
+// SERVER_STATE "on" (phase 6, ./serverState.ts): the counts go to Kurviq's
+// server instead (online/server/src/stats.ts, Postgres). The Worker asks it
+// for the day's key, hashes IP + user agent (and relay scenes' Drive ids)
+// here, and sends only the register positions: IP addresses and user agents
+// never leave Cloudflare. The Stats object below stays for the way back.
 
 import { DurableObject } from "cloudflare:workers";
+
+import { HLL_BITS, dayOf, hllEstimate, hllPosition, hourOf, periodEnd, positionOf, scenePositions } from "../server/src/statsHll";
 
 import { database } from "./database";
 import type { D1 } from "./database";
 import { FILE_ID_RE } from "./driveApi";
 import { isDevOrigin } from "./origins";
+import { callServer, serverStateOn } from "./serverState";
+import type { ServerStateEnv } from "./serverState";
+
+export { hllEstimate, hllPosition } from "../server/src/statsHll";
 
 // -----------------------------------------------------------------------------
 // what is counted
@@ -90,7 +102,7 @@ const BOT_RE = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|curl|
 // the Worker's side
 // -----------------------------------------------------------------------------
 
-export type StatsEnv = {
+export type StatsEnv = ServerStateEnv & {
   STATS?: DurableObjectNamespace;
   /** "on" in wrangler.jsonc; anything else switches statistics off */
   STATS_ENABLED?: string;
@@ -104,13 +116,83 @@ type Count = [string, string, number];
 /** what the Worker sends to the Stats object */
 type StatsBatch = { c: Count[]; /** IP + user agent, for the visitors estimate (hashed there, never stored) */ u?: string; /** live scenes' Drive ids, for the active scenes estimate (hashed there, never stored) */ s?: string[] };
 
-const statsEnabled = (env: StatsEnv) => !!env.STATS && env.STATS_ENABLED === "on" && (!env.DEV_ORIGIN || env.STATS_DEV === "1");
+const statsEnabled = (env: StatsEnv) => (!!env.STATS || serverStateOn(env)) && env.STATS_ENABLED === "on" && (!env.DEV_ORIGIN || env.STATS_DEV === "1");
 
 const statsStub = (env: StatsEnv) => env.STATS!.get(env.STATS!.idFromName("stats"));
 
-/** hand a batch to the Stats object, after the response (one Durable Object request) */
+/** the server's key of the day (SERVER_STATE on), per isolate until the UTC day changes; null: not to be had now */
+let serverKey: { day: string; key: Promise<{ day: string; key: Uint8Array } | null> } | null = null;
+
+const serverDayKey = (env: StatsEnv) => {
+  const day = dayOf(Date.now());
+  if (serverKey?.day !== day) {
+    const key = callServer(env, "/internal/stats/key")
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as { day?: unknown; key?: unknown } | null;
+        return res.ok && typeof body?.day === "string" && typeof body.key === "string" ? { day: body.day, key: Uint8Array.from(atob(body.key), (char) => char.charCodeAt(0)) } : null; // NOSONAR S7758: base64 decoding reads binary bytes, not Unicode code points
+      })
+      .catch(() => null);
+    serverKey = { day, key };
+    // not cached when it failed: asked again with the next count
+    void key.then((value) => {
+      if (!value && serverKey?.key === key) {
+        serverKey = null;
+      }
+    });
+  }
+  return serverKey.key;
+};
+
+/** for tests: the next count asks the server for the day's key again */
+export const forgetServerKeyForTests = () => {
+  serverKey = null;
+};
+
+/**
+ * The batch as the server takes it (SERVER_STATE on): the counts, and for the
+ * visitor and relay scenes only their positions in the estimates, hashed here
+ * with the day's key. IP address and user agent never leave Cloudflare.
+ */
+export const serverBatch = async (env: StatsEnv, batch: StatsBatch, now = Date.now()) => {
+  const out: { c: Count[]; v?: { day: string; idx: number; rank: number }; s?: Array<{ day: string; hour: string; h: unknown; d: unknown }> } = { c: batch.c };
+  const scenes = (batch.s ?? []).filter((fileId) => FILE_ID_RE.test(fileId)).slice(0, 5);
+  if (batch.u === undefined && !scenes.length) {
+    return out;
+  }
+  const key = await serverDayKey(env);
+  if (!key) {
+    return out;
+  }
+  if (typeof batch.u === "string" && batch.u.length <= 2000) {
+    // the same value the Stats object hashes: "visitor\n<ip>\n<user agent>"
+    out.v = { day: key.day, ...(await positionOf(key.key, "visitors", `visitor\n${batch.u}`)) };
+  }
+  if (scenes.length) {
+    const hour = hourOf(now);
+    out.s = [];
+    for (const fileId of scenes) {
+      out.s.push({ day: key.day, hour, ...(await scenePositions(key.key, hour, fileId)) }); // NOSONAR S9382: a handful, in order
+    }
+  }
+  return out;
+};
+
+const sendToServer = async (env: StatsEnv, batch: StatsBatch) => {
+  const out = await serverBatch(env, batch);
+  if (!out.c.length && !out.v && !out.s?.length) {
+    return;
+  }
+  const res = await callServer(env, "/internal/stats/add", out);
+  await res.body?.cancel();
+};
+
+/** hand a batch to the Stats object (or, SERVER_STATE on, the server), after the response (one request) */
 const recordStats = (env: StatsEnv, ctx: ExecutionContext, batch: StatsBatch) => {
   if (!statsEnabled(env) || (!batch.c.length && !batch.s?.length)) {
+    return;
+  }
+  if (serverStateOn(env)) {
+    ctx.waitUntil(sendToServer(env, batch).catch(() => {}));
     return;
   }
   ctx.waitUntil(
@@ -224,7 +306,7 @@ export const publicReadStats = (request: Request, env: StatsEnv, ctx: ExecutionC
  */
 export const handleStatsDev = async (request: Request, env: StatsEnv, retention: () => Promise<unknown>) => {
   const url = new URL(request.url);
-  if (request.method !== "POST" || !statsEnabled(env) || !isDevOrigin(env.DEV_ORIGIN)) {
+  if (request.method !== "POST" || !statsEnabled(env) || !env.STATS || serverStateOn(env) || !isDevOrigin(env.DEV_ORIGIN)) {
     return new Response("Not found", { status: 404 });
   }
   if (url.pathname.endsWith("/retention")) {
@@ -272,59 +354,13 @@ export const routeStats = (request: Request, response: Response, env: StatsEnv, 
 };
 
 // -----------------------------------------------------------------------------
-// HyperLogLog
-// -----------------------------------------------------------------------------
-
-/** register index and rank of a 64-bit hash (the first 8 bytes) for 2^p registers */
-export const hllPosition = (hash: Uint8Array, p: number) => {
-  const view = new DataView(hash.buffer, hash.byteOffset, 8);
-  const hi = view.getUint32(0);
-  const lo = view.getUint32(4);
-  const index = hi >>> (32 - p);
-  const restHi = (hi << p) >>> 0;
-  let rank;
-  if (restHi !== 0) {
-    rank = Math.clz32(restHi) + 1;
-  } else {
-    rank = 32 - p + (lo !== 0 ? Math.clz32(lo) + 1 : 33);
-  }
-  return { index, rank };
-};
-
-/** the HLL estimate of the registers (with linear counting for small numbers) */
-export const hllEstimate = (registers: Uint8Array) => {
-  const m = registers.length;
-  let sum = 0;
-  let zeros = 0;
-  for (const rank of registers) {
-    sum += 2 ** -rank;
-    if (rank === 0) {
-      zeros++;
-    }
-  }
-  const alpha = 0.7213 / (1 + 1.079 / m);
-  const raw = (alpha * m * m) / sum;
-  return Math.round(raw <= 2.5 * m && zeros > 0 ? m * Math.log(m / zeros) : raw);
-};
-
-// -----------------------------------------------------------------------------
 // the Durable Object
 // -----------------------------------------------------------------------------
 
-/** register bits per estimate: 2^12 registers ≈ 1.6 % error, 2^10 ≈ 3.3 % */
-const HLL_BITS: Record<string, number> = { visitors: 12, scenes_day: 12, scenes_hour: 10 };
 const FLUSH_MS = 15 * 60_000;
 /** D1 takes at most 100 bound values per statement: 25 rows of 4 */
 const ROWS_PER_INSERT = 25;
 
-const hourOf = (time: number) => new Date(time).toISOString().slice(0, 13);
-const dayOf = (time: number) => new Date(time).toISOString().slice(0, 10);
-
-/** an estimate's period "<kind>|<day or hour>" and when it ends */
-const periodEnd = (period: string) => {
-  const [, at] = period.split("|");
-  return at.length === 10 ? Date.parse(`${at}T00:00:00Z`) + 86_400_000 : Date.parse(`${at}:00:00Z`) + 3_600_000;
-};
 
 /** written D1 ids (stats_flushes) are kept this long: far longer than any retry */
 const FLUSH_IDS_DAYS = 7;

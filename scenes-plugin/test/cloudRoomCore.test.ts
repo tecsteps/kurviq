@@ -3,7 +3,7 @@
 // merges, and whole-scene saves as batches.
 import { describe, expect, it } from "vitest";
 
-import { applyBatch, batchOfScene, BatchRefused, LIMITS, mergeDoc, orderedElements, rebased, repairedReferences } from "../../online/server/src/room/core";
+import { applyBatch, batchOfScene, BatchRefused, LIMITS, mergeDoc, orderedElements, rebased, repairedReferences, sceneBytes } from "../../online/server/src/room/core";
 
 import type { El, SceneState } from "../../online/server/src/room/core";
 
@@ -74,7 +74,24 @@ describe("applyBatch", () => {
     for (let i = 0; i < LIMITS.elementsPerScene; i++) {
       state.elements.set(`e${i}`, el(`e${i}`, { index: `a${i}` }));
     }
-    expect(() => applyBatch(state, { id: "b", elements: [{ el: el("new") }] }, opts)).toThrow(/at most/);
+    expect(() => applyBatch(state, { id: "b", elements: [{ el: el("new") }] }, opts)).toThrow(/limit of 20,000 elements/);
+  });
+
+  it("refuses a change that makes the scene's drawing data larger than its limit, not one that makes it smaller", () => {
+    const big = "x".repeat(900_000);
+    const state = stateOf();
+    const count = Math.floor(LIMITS.sceneBytes / 900_000);
+    for (let i = 0; i < count; i++) {
+      state.elements.set(`e${i}`, el(`e${i}`, { index: `a${i}`, customData: { big } } as Partial<El>));
+    }
+    expect(sceneBytes(state.elements)).toBeGreaterThan(LIMITS.sceneBytes - 900_000);
+    expect(() => applyBatch(state, { id: "b", elements: [{ el: el("new", { customData: { big } } as Partial<El>) }] }, opts)).toThrow(/size limit/);
+    expect(state.elements.has("new")).toBe(false);
+    // smaller: passes even though the scene stays near its limit
+    const smaller = applyBatch(state, { id: "c", elements: [{ el: el("e0", { index: "a0", version: 2, customData: {} } as Partial<El>) }] }, opts);
+    expect(smaller.elements).toHaveLength(1);
+    // a small new element still fits after that
+    expect(applyBatch(state, { id: "d", elements: [{ el: el("small") }] }, opts).elements).toHaveLength(1);
   });
 
   it("repairs references to missing elements", () => {

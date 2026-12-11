@@ -16,6 +16,15 @@ x-env: &env
   # (base64 of 32 random bytes; unset: the backup can't be turned on). DRIVE_TOKEN_KEY_PREVIOUS: after a rotation
   DRIVE_TOKEN_KEY: ${DRIVE_TOKEN_KEY:-}
   DRIVE_TOKEN_KEY_PREVIOUS: ${DRIVE_TOKEN_KEY_PREVIOUS:-}
+  # Kurviq's Google OAuth client (the Worker's; the id is public, online/google.json): sign-in (phase 6) and the backup's tokens
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-80673250181-2ova7ut86v856cf774n0t7hjaun9g3lu.apps.googleusercontent.com}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  # phase 6 (src/serverState.ts): kurviq.com's address, the Worker's COOKIE_KEY (opens sign-ins and agents'
+  # tokens sealed by the Worker; unset: sign-in and agents are off here), statistics on/off
+  PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://kurviq.com}
+  COOKIE_KEY: ${COOKIE_KEY:-}
+  COOKIE_KEY_PREVIOUS: ${COOKIE_KEY_PREVIOUS:-}
+  STATS_ENABLED: ${STATS_ENABLED:-on}
 
 services:
   db:
@@ -72,9 +81,6 @@ services:
     environment:
       <<: *env
       KURVIQ_ROLE: jobs
-      # the Drive backup's access tokens: Kurviq's Google OAuth client (the Worker's; the id is public, online/google.json)
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-80673250181-2ova7ut86v856cf774n0t7hjaun9g3lu.apps.googleusercontent.com}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     mem_limit: 384m

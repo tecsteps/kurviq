@@ -40,7 +40,7 @@ export const planBackup = (scene: BackupScene, file: BackupFile | null): BackupP
     // a scene in the trash: its file goes to Drive's bin (never made for a scene that never had one)
     return file?.pushedTrashed === false ? { kind: "meta", name: scene.name, trashed: true } : { kind: "none" };
   }
-  if (!file || file.pushedSeq !== scene.seq) {
+  if (file?.pushedSeq !== scene.seq) {
     return { kind: "content" };
   }
   if (file.pushedName !== scene.name || file.pushedTrashed) {

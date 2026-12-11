@@ -16,17 +16,19 @@
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 
 import { accessOf, allowed, refusalOf } from "./access";
+import { consentOf } from "./accountStore";
 import { HttpError, json, readBody, readJson } from "./http";
 import { fileKey } from "./r2";
 import { accountLimits } from "./rateLimit";
 import { BatchRefused } from "./room/core";
 import { StaleBase } from "./room/room";
+import { countStat } from "./stats";
 import { dataUrlOf, FILE_ID_RE, imageOfDataUrl, parseSceneJson, sceneJsonOf, sha256Hex, sniffMatches, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./scenesJson";
 import {
   acceptInvites,
-  addFile,
+  addFileWithin,
   atLeast,
-  createScene,
+  createSceneWithin,
   deleteScene,
   fileOf,
   filesOf,
@@ -93,7 +95,7 @@ export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, 
 };
 
 /** the images of a scene as the scene file carries them (data URLs) */
-const inlineFiles = async (ctx: Ctx, sceneId: string): Promise<Record<string, SceneFile>> => {
+export const inlineFiles = async (ctx: Ctx, sceneId: string): Promise<Record<string, SceneFile>> => {
   const files: Record<string, SceneFile> = {};
   for (const file of await filesOf(ctx.sql, sceneId)) {
     const bytes = await ctx.blobs.get(fileKey(file.sha256)); // NOSONAR S9382: one at a time, images can be MBs
@@ -105,12 +107,16 @@ const inlineFiles = async (ctx: Ctx, sceneId: string): Promise<Record<string, Sc
 };
 
 /** store an image (once per bytes in R2) and note that the scene uses it */
-export const storeImage = async (ctx: Ctx, sceneId: string, fileId: string, mime: string, bytes: Uint8Array, by: string | null) => {
+export const storeImage = async (ctx: Ctx, scene: SceneRow, fileId: string, mime: string, bytes: Uint8Array, by: string | null) => {
   const sha256 = sha256Hex(bytes);
   if (!(await ctx.blobs.has(fileKey(sha256)))) {
     await ctx.blobs.put(fileKey(sha256), bytes, mime);
   }
-  await addFile(ctx.sql, sceneId, { file_id: fileId, sha256, mime, bytes: bytes.length }, by);
+  // checked again with the row written, one request of the account at a time (parallel uploads can't each see room)
+  const over = await addFileWithin(ctx.sql, scene, { file_id: fileId, sha256, mime, bytes: bytes.length }, by, { sceneBytes: QUOTA.sceneImageBytes, userBytes: QUOTA.userImageBytes });
+  if (over) {
+    throw imageQuotaError(over);
+  }
 };
 
 const listed = (row: SceneRow & { role: Role; owner_email: string; owner_name: string | null }, me: UserRow) => ({
@@ -124,16 +130,26 @@ const listed = (row: SceneRow & { role: Role; owner_email: string; owner_name: s
   owner: { email: row.owner_email, name: row.owner_name },
 });
 
-/** what one account may keep (images, scenes); checked before anything is added */
+/** what one account may keep (images, scenes); checked before anything is added (the app shows them in Settings) */
 export const QUOTA = { sceneImageBytes: 50 * 1024 * 1024, userImageBytes: 1024 * 1024 * 1024, scenes: 2_000 };
 
+/** the refusal when an account has as many scenes as it may keep (the trash counts: emptying it frees room) */
+export const scenesQuotaError = () =>
+  new HttpError(413, `An account can keep at most ${QUOTA.scenes.toLocaleString("en")} scenes, the trash included: delete some (and empty the trash) to make new ones`, { quota: "scenes" });
+
+const imageQuotaError = (over: "scene" | "account") =>
+  over === "scene"
+    ? new HttpError(413, `A scene can hold at most ${QUOTA.sceneImageBytes / 1024 / 1024} MB of images: this image doesn't fit any more (put it in another scene)`, { quota: "sceneImages" })
+    : new HttpError(413, "The images of your scenes use all the space an account has (1 GB): remove images or scenes to add new ones", { quota: "accountImages" });
+
+/** before the bytes are stored: refused early when it can't fit (storeImage checks again, atomically) */
 export const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number) => {
   const [row] = await ctx.sql<{ bytes: number }[]>`select bytes from scenes where id = ${scene.id}`;
   if ((row?.bytes ?? 0) + adding > QUOTA.sceneImageBytes) {
-    throw new HttpError(413, `A scene can hold at most ${QUOTA.sceneImageBytes / 1024 / 1024} MB of images`);
+    throw imageQuotaError("scene");
   }
   if ((await usageOf(ctx.sql, scene.owner_id)).bytes + adding > QUOTA.userImageBytes) {
-    throw new HttpError(413, "This account's images are at their limit (1 GB)");
+    throw imageQuotaError("account");
   }
 };
 
@@ -156,7 +172,7 @@ export const storeSceneImages = async (ctx: Ctx, scene: SceneRow, user: UserRow,
     const image = imageOfDataUrl(file.dataURL);
     if (image && !(await fileOf(ctx.sql, scene.id, file.id))) { // NOSONAR S9382: one image at a time (quota, memory)
       await checkImageQuota(ctx, scene, image.bytes.length); // NOSONAR S9382: one at a time (quota, memory)
-      await storeImage(ctx, scene.id, file.id, image.mime, image.bytes, user.id); // NOSONAR S9382: one at a time
+      await storeImage(ctx, scene, file.id, image.mime, image.bytes, user.id); // NOSONAR S9382: one at a time
     }
   }
 };
@@ -220,7 +236,9 @@ const sendMe = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse) => {
     return;
   }
   const me = await userOf(ctx.sql, id.user);
-  json(res, 200, { signedIn: true, enabled: true, user: { id: me.id, email: me.email, name: me.name } });
+  // consented: the account agreed to the cloud's privacy terms (the launch banner, ./account.ts); until then the app keeps it in Drive
+  const consent = await consentOf(ctx.sql, me.id);
+  json(res, 200, { signedIn: true, enabled: true, consented: !!consent, user: { id: me.id, email: me.email, name: me.name } });
 };
 
 /** GET /api/scenes (?trash=1) */
@@ -237,7 +255,7 @@ const listScenes = async ({ ctx, id, res, url }: Call) => {
 /** POST /api/scenes {name, json?, kind?} */
 const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
   const me = await requireUser(ctx, id);
-  accountLimits.check("create", me.id);
+  accountLimits.check("create", me.id, "createDay");
   const body = await readJson<{ name?: unknown; json?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
   if (!isSceneName(body.name)) {
     throw new HttpError(400, "Not a valid scene name");
@@ -245,15 +263,17 @@ const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
   if (await ownSceneByName(ctx.sql, me.id, body.name)) {
     throw sameNameError(body.name);
   }
-  if ((await usageOf(ctx.sql, me.id)).scenes >= QUOTA.scenes) {
-    throw new HttpError(413, `An account can have at most ${QUOTA.scenes} scenes`);
-  }
-  let scene: SceneRow;
+  let scene: SceneRow | null;
   try {
-    scene = await createScene(ctx.sql, me.id, body.name);
+    // the count and the new row in one step per account (parallel requests can't each see room for one more)
+    scene = await createSceneWithin(ctx.sql, me.id, body.name, QUOTA.scenes);
   } catch (error) {
     throw nameClash(error, body.name);
   }
+  if (!scene) {
+    throw scenesQuotaError();
+  }
+  countStat("scenes_created");
   let seq = 0;
   if (typeof body.json === "string") {
     try {
@@ -435,7 +455,7 @@ const storeImageRoute = async ({ ctx, id, req, res, sceneId }: Call, fileId: str
   }
   if (!(await fileOf(ctx.sql, scene.id, fileId))) {
     await checkImageQuota(ctx, scene, bytes.length);
-    await storeImage(ctx, scene.id, fileId, mime, bytes, me.id);
+    await storeImage(ctx, scene, fileId, mime, bytes, me.id);
   }
   json(res, 200, { ok: true });
 };

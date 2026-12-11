@@ -3,6 +3,10 @@
 // answer is kept in this browser per account, so a tab knows its space
 // (../spaces.ts, "c:<email>") at once when it starts; it is checked again on
 // every sign-in and start, and the tab moves when it changed.
+//
+// An account moves into its cloud space only once it agreed to the cloud's
+// privacy terms (the launch banner, ./launchUI.tsx; D50). Offered but not
+// agreed: the tab stays in Drive and the banner offers the move.
 
 import { accountKey } from "../spaces";
 
@@ -46,18 +50,40 @@ export const rememberCloud = (email: string, enabled: boolean) => {
  * Ask the server whether cloud scenes are on for the signed-in account.
  * Null when it can't be told (offline, not deployed): the last answer stays.
  */
-export const checkCloud = async (fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<{ email: string; enabled: boolean } | null> => {
+export const checkCloud = async (fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<{ email: string; enabled: boolean; consented: boolean } | null> => {
   try {
     const res = await fetchImpl("/api/scenes/me", { credentials: "same-origin" });
     if (!res.ok) {
       return null;
     }
-    const me = (await res.json()) as { signedIn?: boolean; enabled?: boolean; user?: { email?: string } };
+    const me = (await res.json()) as { signedIn?: boolean; enabled?: boolean; consented?: boolean; user?: { email?: string } };
     if (!me.signedIn) {
       return null;
     }
-    return me.user?.email ? { email: me.user.email, enabled: me.enabled === true } : null;
+    return me.user?.email ? { email: me.user.email, enabled: me.enabled === true, consented: me.consented === true } : null;
   } catch {
     return null;
   }
 };
+
+/** the account the server offers Kurviq cloud to, and which hasn't agreed to its terms yet (the banner's cue); in this tab only */
+let offeredTo: string | null = null;
+const offerListeners = new Set<() => void>();
+
+export const cloudOffer = {
+  get: () => offeredTo,
+  set: (email: string | null) => {
+    const next = email ? accountKey(email) : null;
+    if (next !== offeredTo) {
+      offeredTo = next;
+      offerListeners.forEach((listener) => listener());
+    }
+  },
+  subscribe: (listener: () => void) => {
+    offerListeners.add(listener);
+    return () => offerListeners.delete(listener);
+  },
+};
+
+/** what the server's answer means here: the space to be in (cloud only once agreed), and the banner's cue */
+export const cloudDecision = (answer: { email: string; enabled: boolean; consented: boolean }) => ({ cloud: answer.enabled && answer.consented, offer: answer.enabled && !answer.consented });

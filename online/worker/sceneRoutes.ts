@@ -19,6 +19,9 @@ import {
   accountEpochOf,
   clearSessionCookie,
   cookieSession,
+  readCookieOf,
+  serverSessionCookieCleared,
+  serverSessionToken,
   devGate,
   freshSession,
   isLocalInstall,
@@ -30,6 +33,8 @@ import {
   unseal,
 } from "./auth";
 import type { AuthEnv, Session } from "./auth";
+import { logoutAllOnServer } from "./serverSession";
+import { serverStateOn } from "./serverState";
 import { getFile, patchFile, problemOf, readLimited } from "./driveApi";
 import type { DriveAnswer } from "./driveApi";
 import { CLAIMS_HEADER } from "./relay";
@@ -120,7 +125,8 @@ export const signedIn = async (ctx: Ctx): Promise<{ session: Session; sealedLoca
   if (!fresh.session.sub || !fresh.session.iat) {
     return fail(ctx, 401, "sign-in-again", "Sign in again to work together on scenes");
   }
-  let sealedLocal: string | undefined;
+  // sessions on the server: the install's sealed session from before became a session there
+  let sealedLocal: string | undefined = ctx.local ? fresh.session.renewedLocal : undefined;
   if (fresh.renewed) {
     if (ctx.local) {
       sealedLocal = await sealLocalSession(ctx.env, fresh.session);
@@ -319,7 +325,35 @@ export const logoutAllAnswer = (revoked: boolean, scenes: number) => ({
  * Sign out everywhere: epoch raised, Kurviq revoked at Google (tried a few times within this request; the token
  * is never kept for a later try), the old scene objects told to drop this account's tokens
  */
+/** sign out everywhere with the sessions on the server (SERVER_STATE on): it ends them all, agents' tokens too, and revokes at Google */
+const logoutAllServer = async (ctx: Ctx) => {
+  const ended = await logoutAllOnServer(
+    ctx.env,
+    ctx.local ? { token: typeof ctx.body.session === "string" ? ctx.body.session : null, local: true, origin: ctx.origin } : { token: serverSessionToken(ctx.request), legacy: readCookieOf(ctx.request, "kq_google"), local: false },
+  );
+  if (!ctx.local) {
+    ctx.cookies.push(clearSessionCookie(ctx.request), serverSessionCookieCleared(ctx.request));
+  }
+  if (!ended) {
+    return fail(ctx, 401, "signed-out", "Not signed in");
+  }
+  return forgetOldScenes(ctx, ended.sub, ended.revoked);
+};
+
+/** the account guard tells every old scene object it knows (tokens they still hold go) and retries until each confirmed */
+const forgetOldScenes = async (ctx: Ctx, sub: string, revoked: boolean) => {
+  const res = await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
+  const { scenes = [], epoch } = (await res.json().catch(() => ({}))) as { scenes?: string[]; epoch?: number };
+  await Promise.all(
+    scenes.map((fileId) => sceneStub(ctx.env, fileId).fetch("https://scene/forget", { method: "POST", body: JSON.stringify({ fileId, sub, epoch }) }).catch(() => null)),
+  );
+  return answer(ctx, 200, logoutAllAnswer(revoked, scenes.length));
+};
+
 const logoutAll = async (ctx: Ctx) => {
+  if (serverStateOn(ctx.env)) {
+    return logoutAllServer(ctx);
+  }
   const session = ctx.local ? await localSession(ctx.env, ctx.body.session, ctx.origin) : await cookieSession(ctx.request, ctx.env);
   if (!session) {
     return fail(ctx, 401, "signed-out", "Not signed in");
@@ -336,13 +370,7 @@ const logoutAll = async (ctx: Ctx) => {
   if (!sub) {
     return answer(ctx, 200, logoutAllAnswer(revoked, 0));
   }
-  // the account guard tells every old scene object it knows (tokens they still hold go) and retries until each confirmed
-  const res = await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
-  const { scenes = [], epoch } = (await res.json().catch(() => ({}))) as { scenes?: string[]; epoch?: number };
-  await Promise.all(
-    scenes.map((fileId) => sceneStub(ctx.env, fileId).fetch("https://scene/forget", { method: "POST", body: JSON.stringify({ fileId, sub, epoch }) }).catch(() => null)),
-  );
-  return answer(ctx, 200, logoutAllAnswer(revoked, scenes.length));
+  return forgetOldScenes(ctx, sub, revoked);
 };
 
 const dispatch = async (ctx: Ctx, action: string, fileId: string | null) => {
@@ -365,7 +393,8 @@ const dispatch = async (ctx: Ctx, action: string, fileId: string | null) => {
 
 const readBody = async (ctx: Ctx) => {
   // Kurviq's own pages: the sign-in cookie is checked before any body is read; bodies are small
-  const signedOut = !ctx.local && !(await cookieSession(ctx.request, ctx.env));
+  // (sessions on the server and it can't be asked: not "signed out"; the route answers "try again")
+  const signedOut = !ctx.local && !(await cookieSession(ctx.request, ctx.env).catch(() => true));
   // read at most the limit either way (nothing beyond it is buffered); without a cookie it is never parsed
   const text = await readLimited(ctx.request.body, ROUTE_BODY_BYTES);
   if (signedOut) {

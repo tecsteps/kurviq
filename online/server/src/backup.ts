@@ -29,6 +29,9 @@ const run = (command: string, args: string[], input: NodeJS.ReadableStream | nul
   return { stdout: child.stdout!, done };
 };
 
+/** never dumped: the contents of unlogged tables (the statistics' day keys and HLL registers), named too */
+export const DUMP_EXCLUDES = ["--no-unlogged-table-data", "--exclude-table-data=stats_hll", "--exclude-table-data=stats_keys"];
+
 export const backupKey = (now = new Date()) => {
   const iso = now.toISOString();
   return `db/${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(11, 13)}${iso.slice(14, 16)}.dump.age`;
@@ -36,7 +39,8 @@ export const backupKey = (now = new Date()) => {
 
 /** one backup: dump, encrypt, upload, note it */
 export const backupOnce = async (sql: Sql, { origin, secret, recipient }: { origin: string; secret: string; recipient: string }) => {
-  const dump = run("pg_dump", ["--format=custom", "--compress=6", "--no-owner", "--no-privileges"], null);
+  // the statistics' day keys and HLL registers (unlogged tables) are never in a backup (./stats.ts)
+  const dump = run("pg_dump", ["--format=custom", "--compress=6", "--no-owner", "--no-privileges", ...DUMP_EXCLUDES], null);
   const age = run("age", ["-r", recipient], dump.stdout);
   const chunks: Buffer[] = [];
   age.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));

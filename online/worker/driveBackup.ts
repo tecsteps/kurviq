@@ -7,7 +7,11 @@
 // logged. Any other request carries no token.
 
 import { GRANT_HEADER, sealGrant } from "../server/src/driveGrant";
-import { cookieSession } from "./auth";
+import { cookieSession, serverSessionToken } from "./auth";
+import { serverStateOn } from "./serverState";
+
+/** the session token for the server (sessions on the server): only on the request that turns the backup on */
+export const SESSION_HEADER = "x-kurviq-session";
 
 import type { EdgeUser } from "../server/src/edge";
 import type { AuthEnv } from "./auth";
@@ -21,9 +25,14 @@ const refuse = (status: number, body: Record<string, unknown>) =>
  * The header carrying the user's refresh token when the request turns the
  * backup on (null: any other request); a Response when there is none to give.
  */
-export const backupGrant = async (request: Request, env: AuthEnv & { EDGE_SECRET?: string }, url: URL, user: EdgeUser | null): Promise<Record<string, string> | Response | null> => {
+export const backupGrant = async (request: Request, env: AuthEnv, url: URL, user: EdgeUser | null): Promise<Record<string, string> | Response | null> => {
   if (url.pathname !== BACKUP_PATH || request.method !== "PUT") {
     return null;
+  }
+  // sessions on the server (SERVER_STATE on): the refresh token is there already; the server takes it from the session named here
+  if (serverStateOn(env)) {
+    const token = serverSessionToken(request);
+    return user && token ? { [SESSION_HEADER]: token } : refuse(401, { error: "Sign in with Google to turn on the backup", needsSignIn: true });
   }
   const session = await cookieSession(request, env);
   if (!user || !env.EDGE_SECRET || !session?.r || session.sub !== user.sub) {

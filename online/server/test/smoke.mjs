@@ -134,6 +134,42 @@ assert.equal(t1.ws.readyState, WebSocket.CLOSED);
 const forever = await api("DELETE", `/api/scenes/${id}?forever=1`, userA);
 assert.equal(forever.status, 200);
 
+// the account (phase 7): usage and limits, the agreement, the export (a zip), the deletion (the address typed)
+await accountCases();
+
+async function accountCases() {
+  const user = { sub: `smoke-c-${Date.now()}`, email: `c${Date.now()}@example.com`, name: "Cleo", avatar: null };
+  const meBefore = await api("GET", "/api/scenes/me", user);
+  assert.equal(meBefore.body.consented, false);
+  const info = await api("GET", "/api/account", user);
+  assert.equal(info.status, 200);
+  assert.equal(info.body.limits.scenes, 2000);
+  assert.equal(info.body.consent, null);
+  assert.equal((await api("PUT", "/api/account/consent", user, { version: "../x" })).status, 400);
+  assert.equal((await api("PUT", "/api/account/consent", user, { version: "2026-01-01" })).status, 400); // only the terms in force
+  const agreed = await api("PUT", "/api/account/consent", user, { version: "2026-12-10" });
+  assert.equal(agreed.body.consent.version, "2026-12-10");
+  assert.equal((await api("GET", "/api/scenes/me", user)).body.consented, true);
+  const made = await api("POST", "/api/scenes", user, { name: `export ${Date.now()}`, json: scene([rect("e1", 0)]) });
+  assert.equal(made.status, 201);
+  const exportPath = "/api/account/export";
+  const zip = await fetch(SERVER + exportPath, { headers: await headers("GET", exportPath, user) }); // NOSONAR S7044 S8476: test client of the local server under test
+  assert.equal(zip.status, 200);
+  assert.equal(zip.headers.get("content-type"), "application/zip");
+  const bytes = Buffer.from(await zip.arrayBuffer());
+  assert.equal(bytes.readUInt32LE(0), 0x04034b50); // a zip's first local header
+  assert.equal(bytes.readUInt16LE(bytes.length - 22 + 10), 2); // the scene and account.json
+  assert.equal((await api("DELETE", "/api/account", user, { email: "someone@example.com" })).status, 400);
+  assert.equal((await api("POST", "/api/account", user, {})).status, 405);
+  const gone = await api("DELETE", "/api/account", user, { email: user.email });
+  assert.equal(gone.status, 200);
+  assert.equal(gone.body.scenes, 1);
+  assert.equal((await api("GET", `/api/scenes/${made.body.id}`, user)).status, 404);
+  assert.equal((await api("GET", "/api/account", user)).body.usage.scenes, 0); // a new, empty account
+  await api("DELETE", "/api/account", user, { email: user.email });
+  console.log("smoke: account cases good");
+}
+
 // the Drive backup's setting (phase 5): off at first; on only with the Worker's grant for this user (the
 // refresh token, encrypted with a key derived from EDGE_SECRET and bound to the user and the time); off again.
 // The writes to Drive are the jobs' (scenes-plugin/test/e2e/cloud-backup.mjs).

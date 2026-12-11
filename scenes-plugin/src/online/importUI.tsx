@@ -43,6 +43,12 @@ export const showImport = (view: ImportView | null) => {
   }
 };
 
+/** the next files view starts importing what is pre-selected by itself (the launch's move, ./launchUI.tsx) */
+let autoStart = false;
+export const startImportOnOpen = () => {
+  autoStart = true;
+};
+
 /** the import is offered in Kurviq cloud spaces */
 export const importAvailable = () => isCloudSpace(currentSpace) && !sharedCloudIdOf(currentSpace);
 
@@ -155,12 +161,30 @@ const toggled = (set: Set<string>, id: string) => {
   return next;
 };
 
+type Progress = { done: number; total: number; name: string };
+
+/** import the chosen files one after the other, then show the report */
+const importChosen = async (chosen: DriveSceneFile[], copies: Set<string>, setProgress: (progress: Progress) => void) => {
+  setProgress({ done: 0, total: chosen.length, name: chosen[0]?.name ?? "" });
+  lastRun = await runImports(chosen, copies, { read: readDriveFile, send: api.send }, (done) => setProgress({ done, total: chosen.length, name: chosen[done]?.name ?? "" }));
+  showImport("report");
+};
+
 const ImportFiles = ({ me }: { me: string }) => {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [copies, setCopies] = useState<Set<string>>(new Set());
-  const [progress, setProgress] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [auto, setAuto] = useState(false);
+
+  // the launch's move: the pre-selected files are imported right away (one click was enough)
+  useEffect(() => {
+    if (auto && listing) {
+      setAuto(false);
+      importChosen(listing.files.filter((file) => picked.has(file.fileId)), copies, setProgress).catch((error_: Error) => setError(error_.message));
+    }
+  }, [auto, listing, picked, copies]);
 
   useEffect(() => {
     let live = true;
@@ -169,6 +193,8 @@ const ImportFiles = ({ me }: { me: string }) => {
         if (live) {
           setListing(found);
           setPicked(preselected(found.files, me, found.imported));
+          setAuto(autoStart);
+          autoStart = false;
         }
       },
       (error_: Error) => live && setError(error_.message),
@@ -185,12 +211,8 @@ const ImportFiles = ({ me }: { me: string }) => {
     return <p className="kq-muted">Looking for your scenes in Google Drive…</p>;
   }
   const chosen = listing.files.filter((file) => picked.has(file.fileId));
-  const start = async () => {
-    setProgress({ done: 0, total: chosen.length, name: chosen[0]?.name ?? "" });
-    lastRun = await runImports(chosen, copies, { read: readDriveFile, send: api.send }, (done) =>
-      setProgress({ done, total: chosen.length, name: chosen[done]?.name ?? "" }),
-    );
-    showImport("report");
+  const start = () => {
+    importChosen(chosen, copies, setProgress).catch((error_: Error) => setError(error_.message));
   };
   return (
     <>
@@ -218,7 +240,7 @@ const ImportFiles = ({ me }: { me: string }) => {
         </output>
       ) : (
         <div className="scenes-row">
-          <button type="button" className="scenes-btn scenes-btn--primary" disabled={!chosen.length} onClick={() => start().catch((error_: Error) => setError(error_.message))}>
+          <button type="button" className="scenes-btn scenes-btn--primary" disabled={!chosen.length} onClick={start}>
             Import {chosen.length === 1 ? "1 scene" : `${chosen.length} scenes`}
           </button>
           <button type="button" className="scenes-btn" onClick={() => showImport("report")}>

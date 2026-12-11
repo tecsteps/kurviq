@@ -34,6 +34,7 @@ import { registerJob, scheduleJob } from "./jobs";
 import { fileKey } from "./r2";
 import { filesOf, loadState } from "./store";
 import { logSafe } from "./http";
+import { countStat } from "./stats";
 
 import type { Sql } from "./db";
 import type { Drive, GoogleApp } from "./driveClient";
@@ -128,6 +129,7 @@ const writeContent = async (deps: BackupDeps, drive: Drive, target: Target) => {
     await refuseImported(deps, existing);
   }
   const written = (existing && (await drive.updateFile(existing, name, text))) || (await drive.createFile(folderId, scene.id, name, text));
+  countStat("backups");
   await noteWritten(deps, drive, target, { driveFileId: written.id, ...noted });
 };
 

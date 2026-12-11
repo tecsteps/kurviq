@@ -550,9 +550,33 @@ describe("adding people (security review)", () => {
     expect(limits.take("addMember", "u1")).toBe(false);
     expect(limits.take("addMember", "u2")).toBe(true); // per account
     expect(limits.take("sharing", "u1")).toBe(true); // per kind
-    expect(() => limits.check("addMember", "u1")).toThrow("Too many");
+    expect(() => limits.check("addMember", "u1")).toThrow("in a short time");
     now += 2_000;
     expect(limits.take("addMember", "u1")).toBe(true);
+  });
+  it("caps a whole day on top of the bursts, with a message that says when to try again", () => {
+    let now = 0;
+    const limits = new AccountLimits(() => now);
+    let made = 0;
+    // one new scene a second (the burst's refill) for a day: the daily cap stops it at 500
+    for (let i = 0; i < 2_000; i++) {
+      now += 1_000;
+      try {
+        limits.check("create", "u1", "createDay");
+        made++;
+      } catch (error) {
+        expect((error as Error).message).toMatch(/at most 500 new scenes a day/);
+        expect((error as { status?: number }).status).toBe(429);
+      }
+    }
+    expect(made).toBeGreaterThanOrEqual(500);
+    expect(made).toBeLessThan(520); // 2,000 s refill only ~12 more
+    now += 86_400_000;
+    expect(() => limits.check("create", "u1", "createDay")).not.toThrow();
+    for (let i = 0; i < LIMITS.export.burst; i++) {
+      limits.check("export", "u2");
+    }
+    expect(() => limits.check("export", "u2")).toThrow(/last hour/);
   });
   it("binds invitations only to addresses Google verified", () => {
     const idToken = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;

@@ -905,3 +905,86 @@
 .excalidraw .kq-settings__notice {
   color: var(--color-danger, #c92a2a);
 }
+
+// Settings: the account's data (download, delete; settingsUI.tsx)
+.excalidraw .kq-settings {
+  // the download is a link that looks like the primary button
+  a.scenes-btn {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-primary-color);
+    text-decoration: none;
+  }
+
+  .kq-settings__danger:not(:disabled) {
+    border-color: var(--color-danger, #c92a2a);
+    color: var(--color-danger, #c92a2a);
+  }
+
+  .kq-settings__list {
+    margin: 0;
+    padding-left: 1.2rem;
+  }
+
+  .kq-settings__field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-weight: 600;
+
+    input {
+      padding: 0.4rem 0.5rem;
+      border: 1px solid var(--default-border-color);
+      border-radius: var(--border-radius-md);
+      font: inherit;
+      font-weight: normal;
+    }
+  }
+
+  .kq-settings__link {
+    @extend %kq-text-button;
+    color: var(--link-color, #1c7ed6);
+    text-decoration: underline;
+  }
+}
+
+// the launch (launchUI.tsx): the banner offering the move into Kurviq cloud, and its dialog
+.excalidraw .kq-launch {
+  @extend %kq-banner;
+  top: 4.5rem;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: min(46rem, calc(100% - 2rem));
+  padding: 0.5rem 0.6rem 0.5rem 1rem;
+  font-size: 0.85rem;
+  pointer-events: all;
+}
+
+.excalidraw .kq-launch-dialog {
+  width: min(36rem, 100%);
+
+  .kq-launch-dialog__facts {
+    margin: 0;
+    padding-left: 1.2rem;
+    font-size: 0.85rem;
+  }
+
+  .kq-launch-dialog__choice {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .kq-settings__error {
+    color: var(--color-danger, #c92a2a);
+  }
+
+  a {
+    color: var(--link-color, #1c7ed6);
+    text-decoration: underline;
+  }
+}

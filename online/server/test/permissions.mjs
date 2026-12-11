@@ -159,7 +159,7 @@ const socket = async (id, user, expired = false, { hello = true } = {}) => {
   const path = `/api/scenes/${id}/live`;
   const ws = new WebSocket(SERVER.replace("http", "ws") + path, { headers: await headers("GET", path, user, expired) }); // NOSONAR S7044: the local server under test
   const inbox = [];
-  const closed = { code: null };
+  const closed = { code: 0 }; // 0: still open, else the close code
   ws.on("message", (data) => inbox.push(JSON.parse(data.toString())));
   ws.on("close", (code) => (closed.code = code));
   const opened = await new Promise((resolve) => {
@@ -179,7 +179,7 @@ const socket = async (id, user, expired = false, { hello = true } = {}) => {
 
 const sayHello = async (me) => {
   me.send({ t: "hello", v: 1 });
-  for (let i = 0; i < 50 && !me.inbox.some((m) => m.t === "init") && me.closed.code === null; i++) {
+  for (let i = 0; i < 50 && !me.inbox.some((m) => m.t === "init") && me.closed.code === 0; i++) {
     await sleep(20); // NOSONAR S9382: waiting for the room's init
   }
 };

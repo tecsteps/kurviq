@@ -73,6 +73,8 @@ export const LIMITS = {
   elementsPerScene: 20_000,
   elementsPerBatch: 5_000,
   elementBytes: 1_000_000,
+  /** all elements of a scene together (as JSON, without images): a scene stays loadable, exportable and fits a whole save */
+  sceneBytes: 25_000_000,
   docBytes: 2_000_000,
   idLength: 100,
 };
@@ -333,8 +335,9 @@ export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { no
   const next = reconciled(state, changes, { now, stamp });
   const newCount = [...next.keys()].filter((id) => !state.elements.has(id)).length;
   if (state.elements.size + newCount > LIMITS.elementsPerScene) {
-    throw new BatchRefused(`A scene can have at most ${LIMITS.elementsPerScene} elements`);
+    throw new BatchRefused(`This scene is at its limit of ${LIMITS.elementsPerScene.toLocaleString("en")} elements: start a new scene for more`);
   }
+  checkSceneBytes(state, next);
   const doc = mergeDoc(state.doc, batch.doc);
 
   repairBatch(state, next);
@@ -360,6 +363,42 @@ export const orderedElements = (elements: Iterable<El>) =>
     }
     return x < y ? -1 : 1;
   });
+
+/** an element's size as JSON (cached: stored elements are never changed in place, a change is a new object) */
+const sizes = new WeakMap<El, number>();
+export const elementBytes = (el: El) => {
+  let size = sizes.get(el);
+  if (size === undefined) {
+    size = JSON.stringify(el).length;
+    sizes.set(el, size);
+  }
+  return size;
+};
+
+/** all elements of a scene, as JSON bytes */
+export const sceneBytes = (elements: Map<string, El>) => {
+  let total = 0;
+  for (const el of elements.values()) {
+    total += elementBytes(el);
+  }
+  return total;
+};
+
+/**
+ * A change that makes the scene's elements larger than LIMITS.sceneBytes is
+ * refused; one that makes it smaller (deleting, simplifying) always passes,
+ * so a scene over the limit can be brought under it again.
+ */
+const checkSceneBytes = (state: SceneState, next: Map<string, El>) => {
+  let growth = 0;
+  for (const [id, el] of next) {
+    const stored = state.elements.get(id);
+    growth += elementBytes(el) - (stored ? elementBytes(stored) : 0);
+  }
+  if (growth > 0 && sceneBytes(state.elements) + growth > LIMITS.sceneBytes) {
+    throw new BatchRefused(`This scene is at its size limit (${LIMITS.sceneBytes / 1_000_000} MB of drawing data, images not counted): remove elements or start a new scene`);
+  }
+};
 
 /**
  * A whole scene (a save from the API: a merge, an offline catch-up, an

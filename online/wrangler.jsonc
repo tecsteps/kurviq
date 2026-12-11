@@ -69,7 +69,12 @@
     // Kurviq cloud scenes (worker/cloud.ts): "off", "owner" (only the emails in the secret CLOUD_OWNERS), "on" (everyone signed in)
     "CLOUD_SCENES": "owner",
     // the Kurviq server's tunnel hostname (behind Cloudflare Access; secrets CF_ACCESS_CLIENT_ID / _SECRET, EDGE_SECRET)
-    "CLOUD_ORIGIN": "https://origin.kurviq.com"
+    "CLOUD_ORIGIN": "https://origin.kurviq.com",
+    // phase 6 (worker/serverState.ts): "on" = sign-in sessions, agents (pairing, OAuth, MCP), statistics,
+    // feedback, contact messages, short links and retention live on the server (Postgres); "off" = the
+    // Worker's Durable Objects and D1 as before. Kept for 30 days after the switch as the way back
+    // (D1 stays read-only then); before switching on: docs/server/RUNBOOK.md, phase 6
+    "SERVER_STATE": "off"
   },
   // hourly: retention (worker/retention.ts): feedback deleted after 2 years, contact messages after 1 year,
   // their sender hashes blanked after 1 day

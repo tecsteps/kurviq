@@ -85,6 +85,7 @@ import {
 
 import { ImportDialogHost, importAvailable, showImport } from "./online/importUI";
 import { SettingsDialogHost, SettingsMenuEntry, settingsAvailable } from "./online/settingsUI";
+import { LaunchHost } from "./online/launchUI";
 
 import type { Activity, SceneListItem, ScenesState, SyncStatus } from "./controller";
 import type { HomeHistoryEntry } from "./homes/types";
@@ -1762,6 +1763,7 @@ export const ScenesSidebar = () => {
       <DriveDialogs />
       {IS_ONLINE && <ImportDialogHost />}
       {IS_ONLINE && <SettingsDialogHost />}
+      {IS_ONLINE && <LaunchHost />}
       {IS_ONLINE && <DriveNewHost />}
       <ReadOnlyGuard />
       {!IS_RENDERER && <PenBar />}

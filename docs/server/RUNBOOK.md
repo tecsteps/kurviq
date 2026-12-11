@@ -47,6 +47,9 @@ config; no `docker system prune`). Phase 6 moves Kurviq to its own CX23
 | password manager | the age identity (`AGE-SECRET-KEY-…`): **without it no backup can be read** |
 | repo `.env` (local, never committed) | copies of all of the above as `KURVIQ_*` |
 
+Every `docker compose` command by hand needs the exports from "Compose
+commands by hand" below first.
+
 Rotating `EDGE_SECRET`: set the new value in the Worker and in
 `/opt/kurviq/.env` within a minute of each other, then
 `docker compose --env-file .env up -d` (requests in between fail with 401 and
@@ -105,26 +108,84 @@ Logs: `cd /opt/kurviq && docker compose logs --tail 200 app` (or `jobs`,
     node online/server/test/restore-drill.mjs
   ```
 
+## Compose commands by hand
+
+The image tag lives in `/opt/kurviq/release`, not in `.env`: without
+`KURVIQ_RELEASE` compose looks for `kurviq-server:current`, which does not
+exist. Before any `docker compose` command by hand on the server:
+
+```bash
+cd /opt/kurviq && export KURVIQ_RELEASE="$(cat release)" KURVIQ_BUILD="$(cut -c1-12 release)"
+```
+
 ## Restore into production
 
 Only with a verified backup from the last hour, and after telling the owner.
 
-1. `cd /opt/kurviq && docker compose stop app jobs backup`
-2. Fetch and decrypt the chosen backup (restore drill script with `KEEP=1`,
-   on your machine), copy `restore.dump` to the server.
-3. `docker compose exec -T db dropdb -U kurviq kurviq && docker compose exec -T db createdb -U kurviq kurviq`
-4. `docker compose exec -T db pg_restore -U kurviq -d kurviq --no-owner < restore.dump`
+1. On the server (with the exports above):
+   `docker compose --env-file .env stop app jobs backup`
+2. On your machine: fetch and decrypt the chosen backup with the restore
+   drill script and `KEEP=1`. The script always restores too, so give it an
+   empty scratch database (Postgres 17 tools first in `PATH`, e.g.
+   `PATH=/opt/homebrew/opt/postgresql@17/bin:$PATH`; it writes `./restore.dump`).
+   Copy it over: `scp restore.dump root@<server>:/opt/kurviq/restore.dump`,
+   then delete the local copy.
+3. `docker compose --env-file .env exec -T db dropdb -U kurviq kurviq && docker compose --env-file .env exec -T db createdb -U kurviq kurviq`
+4. `docker compose --env-file .env exec -T db pg_restore -U kurviq -d kurviq --no-owner --exit-on-error < restore.dump && rm restore.dump`
 5. `docker compose --env-file .env run --rm migrate && docker compose --env-file .env up -d`
    (migrate also re-grants `kurviq_app`).
 
 ## Move to a new server
 
-1. Create the CX23 (`nbg1`, Ubuntu, SSH key only), firewall: SSH only.
-2. Install Docker; create `/opt/kurviq/.env` (same values), copy
-   `online/server/deploy/kurviq-deploy.{sh,service,timer}`, enable the timer.
-3. Restore the newest backup (above), with the old server's `app` stopped.
-4. Start the new `tunnel` (same `TUNNEL_TOKEN`), stop the old one: Cloudflare
-   sends traffic to whichever connector is up.
+The new server must not start its `tunnel` before its database holds the
+restored data: Cloudflare sends traffic to every connector that is up. So the
+first build is done by hand (not by the deploy script, whose `up -d` starts
+everything) and the timer stays off until the cutover.
+
+1. Create the server (`nbg1`, Ubuntu LTS, the SSH key, no root password),
+   Hetzner firewall: SSH only. sshd keys only:
+   `/etc/ssh/sshd_config.d/00-kurviq.conf` with `PasswordAuthentication no`,
+   `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`;
+   `systemctl reload ssh`.
+2. Docker from Docker's apt repository (`docker-ce docker-ce-cli
+   containerd.io docker-buildx-plugin docker-compose-plugin`, see
+   docs.docker.com/engine/install/ubuntu) and `git`.
+3. `install -d -m 700 /opt/kurviq`; `/opt/kurviq/.env` (mode 600, the same
+   values as the old server, typed over SSH from the repo `.env`);
+   `install -m 700 kurviq-deploy.sh /opt/kurviq/`, the two units into
+   `/etc/systemd/system/`, `systemctl daemon-reload`. **Don't enable the
+   timer yet.**
+4. First build without starting the stack, at the commit the old server runs
+   (`cat /opt/kurviq/release` there):
+
+   ```bash
+   cd /opt/kurviq && C=<commit>
+   git clone --quiet --filter=blob:none --no-checkout https://github.com/tecsteps/kurviq.git src
+   git -C src -c advice.detachedHead=false checkout --quiet "$C"
+   docker build --quiet -f src/online/server/Dockerfile -t "kurviq-server:$C" src
+   cp src/online/server/deploy/compose.yaml compose.yaml
+   echo "$C" > release && echo "$C" > releases
+   export KURVIQ_RELEASE="$C" KURVIQ_BUILD="$(echo "$C" | cut -c1-12)"
+   docker compose --env-file .env up -d db && docker compose --env-file .env run --rm migrate
+   ```
+5. Rehearse: restore the newest backup into it ("Restore into production",
+   steps 2–4, then only `run --rm migrate`) and compare counts with the old
+   server.
+6. Cutover: take a backup on the old server
+   (`docker compose --env-file .env run --rm backup node server.mjs --backup --once`)
+   and check it decrypts; stop the old `app jobs tunnel` (and its timer);
+   take the final dump there
+   (`docker compose exec -T db pg_dump -U kurviq --format=custom kurviq > final.dump`),
+   copy it to the new server and restore it (steps 3–4 above); then
+   `docker compose --env-file .env run --rm migrate && docker compose --env-file .env up -d`
+   (the new `tunnel` with the same `TUNNEL_TOKEN` takes the traffic).
+7. Check `/api/health` (build), the origin without the Access token (403),
+   then `systemctl enable --now kurviq-deploy.timer` and watch
+   `journalctl -u kurviq-deploy` once.
+8. On the old server: `systemctl disable --now kurviq-deploy.timer`,
+   `docker compose down`; remove `/opt/kurviq`, its images and units only
+   after the new server served correctly and one of its own backups was
+   restored and checked.
 
 ## Local development
 
@@ -154,6 +215,48 @@ KURVIQ_ROLE=jobs GOOGLE_CLIENT_ID=$(node -p "require('../google.json').clientId"
   DRIVE_BACKUP_QUIET_S=2 DRIVE_BACKUP_MAX_S=10 DRIVE_BACKUP_SCAN_S=2 DATABASE_URL=postgres://kurviq_app:app@127.0.0.1:55432/kurviq node dist/server.mjs &
 node scenes-plugin/test/e2e/cloud-backup.mjs
 ```
+
+One jobs process per database: every jobs process takes due jobs from the
+same table, so a second one left running from another local stack (another
+`BLOB_ORIGIN`, fake Google or build) writes some backups without their images
+or notes the account as revoked, and cloud-backup.mjs fails a random "the file
+has the edit…" step (seen 2026-12-11; with one jobs process it is green in
+both `SERVER_STATE` modes). Check with
+`SELECT pid, application_name, backend_start FROM pg_stat_activity WHERE datname = '<db>'`
+or `ps eww` for `KURVIQ_ROLE=jobs`.
+
+## The switch (SERVER_STATE): freeze, export, import once, switch
+
+Sessions, agents, feedback, contact messages, short links and the statistics
+move from the Worker (Durable Objects, D1 `kurviq-feedback`) to Postgres when
+`SERVER_STATE` in `online/wrangler.jsonc` goes to `"on"`. The order matters:
+
+1. **Freeze**: deploy the Worker with D1 written by nobody new for the
+   minutes of the copy (keep `SERVER_STATE` off; accept that a feedback or
+   contact message sent in those minutes may be refused).
+2. **Export**: `node online/d1-export.mjs <file>` (SELECTs only, file mode
+   600, outside the repo).
+3. **Import once**: copy the file to the server and run
+   `docker compose --env-file .env run --rm app node server.mjs --import-d1 <file>`
+   (owner role). It prints per table `rows` / `copied`; a row whose id the
+   server had already given to another row gets a new id and is listed under
+   `renumbered` (with a frozen D1 and an empty table there are none). Running
+   it again copies nothing new.
+4. **Switch**: `SERVER_STATE: "on"` in `online/wrangler.jsonc`, deploy. Then
+   delete the export file.
+
+**The way back** (`SERVER_STATE: "off"`, possible for 30 days): everything
+returns to the Durable Objects and D1, as before the switch. Keep it simple
+and know what it means:
+- Sessions made on the server are not known to the Worker: people sign in
+  once more. Sign-ins sealed before the switch work again.
+- **Agent tokens ended on the server come back**: tokens sealed by the Worker
+  that the server ended (sign out everywhere, account deleted)
+  are not known as ended to the Worker's guards. If that matters, rotate
+  `COOKIE_KEY` (every agent and every sealed sign-in then has to sign in
+  again) instead of living with it.
+- Feedback, contact messages, short links and counts written to Postgres
+  meanwhile stay there (copy what you need by hand).
 
 ## The Drive backup
 

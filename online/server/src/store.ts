@@ -61,6 +61,9 @@ export const userOf = async (sql: Sql, user: EdgeUser): Promise<UserRow> => {
 
 export const forgetUserCache = () => userCache.clear();
 
+/** an account deleted (./account.ts): its next request makes a new, empty one */
+export const forgetUser = (sub: string) => userCache.delete(sub);
+
 /** the person's own sign-in has seen their invitations: from now on the owner sees their name and picture (../sharing.ts) */
 export const acceptInvites = async (sql: Sql, userId: string) => {
   await sql`update scene_members set accepted_at = now() where user_id = ${userId} and accepted_at is null`;
@@ -243,6 +246,55 @@ export const addFile = async (sql: Sql, sceneId: string, file: FileRow, by: stri
     on conflict (scene_id, file_id) do nothing`;
   await sql`update scenes set bytes = (select coalesce(sum(bytes), 0) from scene_files where scene_id = ${sceneId}) where id = ${sceneId}`;
 };
+
+/**
+ * The account's quota lock, held to the end of the transaction: its quota
+ * checks and the write that follows them happen one at a time per account,
+ * so parallel requests can't each see room for one more.
+ */
+const lockQuota = (tx: Sql, userId: string) => tx`select pg_advisory_xact_lock(hashtextextended(${`quota:${userId}`}, 0))`;
+
+/** a scene of the account, if it has fewer than `max` (the trash counts); null: it has as many as it may */
+export const createSceneWithin = (sql: Sql, ownerId: string, name: string, max: number): Promise<SceneRow | null> =>
+  sql.begin(async (tx) => {
+    await lockQuota(tx, ownerId);
+    const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from scenes where owner_id = ${ownerId}`;
+    return n >= max ? null : createScene(tx, ownerId, name);
+  });
+
+/**
+ * An image of a scene, if it fits the scene's and its owner's image space;
+ * what it doesn't fit ("scene", "account"), else null (added, or the scene
+ * had it already). A refused image's bytes (already in R2) are marked unused,
+ * so files-gc takes them away like any other.
+ */
+export const addFileWithin = (
+  sql: Sql,
+  scene: { id: string; owner_id: string },
+  file: FileRow,
+  by: string | null,
+  limits: { sceneBytes: number; userBytes: number },
+): Promise<"scene" | "account" | null> =>
+  sql.begin(async (tx) => {
+    await lockQuota(tx, scene.owner_id);
+    if (await fileOf(tx, scene.id, file.file_id)) {
+      return null;
+    }
+    const [row] = await tx<{ bytes: number }[]>`select bytes from scenes where id = ${scene.id}`;
+    const [{ bytes: total }] = await tx<{ bytes: number }[]>`select coalesce(sum(bytes), 0)::bigint as bytes from scenes where owner_id = ${scene.owner_id}`;
+    let over: "scene" | "account" | null = null;
+    if (Number(row?.bytes ?? 0) + file.bytes > limits.sceneBytes) {
+      over = "scene";
+    } else if (Number(total) + file.bytes > limits.userBytes) {
+      over = "account";
+    }
+    if (over) {
+      await tx`insert into file_blobs (sha256, bytes, unused_since) values (${file.sha256}, ${file.bytes}, now()) on conflict (sha256) do nothing`;
+      return over;
+    }
+    await addFile(tx, scene.id, file, by);
+    return null;
+  });
 
 /** the history of a scene: one entry per hour that had changes (newest first), with who changed it */
 export const historyOf = (sql: Sql, sceneId: string, limit = 200) =>

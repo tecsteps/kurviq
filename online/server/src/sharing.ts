@@ -117,7 +117,7 @@ const addMember = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: 
   }
   const memberRole = body.role as Role;
   const { scene, role, entry } = await sceneAllowed(ctx, sceneId, me, addAction(memberRole));
-  accountLimits.check("addMember", me.id);
+  accountLimits.check("addMember", me.id, "addMemberDay");
   const [owner] = await ctx.sql<{ email: string }[]>`select email from users where id = ${scene.owner_id}`;
   if (owner?.email.toLowerCase() === email) {
     throw new HttpError(400, "That is the scene's owner");

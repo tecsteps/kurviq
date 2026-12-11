@@ -29,6 +29,13 @@ export type Config = {
   /** Kurviq's Google OAuth client (the jobs refresh the backup's access tokens); the id is public (online/google.json) */
   googleClientId: string | null;
   googleClientSecret: string | null;
+  /** phase 6 (./serverState.ts): Kurviq's public address the Worker forwards from (redirects, cookies, OAuth metadata) */
+  publicOrigin: string;
+  /** the Worker's COOKIE_KEY (base64 of 32 bytes): opens sign-ins sealed before phase 6 and agents' tokens (./sealCompat.ts); unset: sign-in is off */
+  cookieKey: string | null;
+  cookieKeyPrevious: string | null;
+  /** usage statistics (./stats.ts): counted only when "on" */
+  statsEnabled: boolean;
 };
 
 export const loadConfig = (): Config => ({
@@ -43,4 +50,8 @@ export const loadConfig = (): Config => ({
   driveTokenKeyPrevious: process.env.DRIVE_TOKEN_KEY_PREVIOUS || null,
   googleClientId: process.env.GOOGLE_CLIENT_ID || null,
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || null,
+  publicOrigin: new URL(process.env.PUBLIC_ORIGIN || "https://kurviq.com").origin,
+  cookieKey: process.env.COOKIE_KEY || null,
+  cookieKeyPrevious: process.env.COOKIE_KEY_PREVIOUS || null,
+  statsEnabled: process.env.STATS_ENABLED === "on",
 });

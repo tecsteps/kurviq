@@ -15,13 +15,15 @@ import { base64FromBytes, readBytes } from "./bytes";
 import { database } from "./database";
 import type { D1 } from "./database";
 import { keyedHash, senderKey } from "./feedback";
+import { callServer, serverStateOn } from "./serverState";
+import type { ServerStateEnv } from "./serverState";
 import type { StatsEnv } from "./stats";
 import { countStat, pageStats } from "./stats";
 
 /** Cloudflare's send_email binding (Email Routing) */
 type SendEmail = { send: (message: unknown) => Promise<void> };
 
-export type ContactEnv = StatsEnv & {
+export type ContactEnv = StatsEnv & ServerStateEnv & {
   FEEDBACK?: D1;
   COOKIE_KEY: string;
   ASSETS: Fetcher;
@@ -59,12 +61,15 @@ const clean = (value: unknown, max: number, multiline = false) =>
 const b64 = (text: string) => base64FromBytes(new TextEncoder().encode(text));
 
 /** the message as a MIME email to the operator (reply goes to the sender's address) */
+/** where the message is kept (named in the email) */
+const storedIn = (env: ContactEnv) => (serverStateOn(env) ? "contact_messages (Postgres)" : "D1 contact_messages");
+
 const mime = (env: ContactEnv, id: number, input: { name: string; email: string; message: string }, at: string) => {
   const from = env.CONTACT_FROM || "contact@kurviq.com";
   const to = env.CONTACT_TO || "fabian.wesner@tecsteps.com";
   const sender = input.name ? ` from ${input.name.slice(0, 50)}` : "";
   const subject = `Kurviq contact #${id}${sender}`;
-  const body = `${input.message}\n\n--\nName: ${input.name || "(none)"}\nEmail: ${input.email}\nReceived: ${at} (UTC)\nMessage #${id} in D1 contact_messages (deleted automatically after one year)\n`;
+  const body = `${input.message}\n\n--\nName: ${input.name || "(none)"}\nEmail: ${input.email}\nReceived: ${at} (UTC)\nMessage #${id} in ${storedIn(env)} (deleted automatically after one year)\n`;
   return {
     from,
     to,
@@ -185,6 +190,51 @@ const readContactForm = async (request: Request, env: ContactEnv, url: URL): Pro
   return form;
 };
 
+type ContactValues = { name: string; email: string; message: string };
+/** stored: its id, and how to note that it was emailed; or why not */
+type Stored = { id: number; emailed: () => Promise<unknown> } | "limited" | "unavailable";
+
+/** stored in D1 (SERVER_STATE off: the Worker as before phase 6) */
+const storeInD1 = async (env: ContactEnv, values: ContactValues, ip: string): Promise<Stored> => {
+  const db = await database(env.FEEDBACK);
+  if (!db) {
+    return "unavailable";
+  }
+  const sender = await senderHash(env, senderKey(ip));
+  const now = Date.now();
+  const dayAgo = new Date(now - 86_400_000).toISOString();
+  // one statement: the quotas are checked and the message stored atomically (parallel requests can't all pass)
+  const row = await db
+    .prepare(
+      `INSERT INTO contact_messages (created_at, name, email, message, sender)
+       SELECT ?1, ?2, ?3, ?4, ?5
+       WHERE (SELECT COUNT(*) FROM contact_messages WHERE sender = ?5 AND created_at > ?6) < ${PER_HOUR}
+         AND (SELECT COUNT(*) FROM contact_messages WHERE sender = ?5 AND created_at > ?7) < ${PER_DAY}
+         AND (SELECT COUNT(*) FROM contact_messages WHERE created_at > ?7) < ${ALL_PER_DAY}
+       RETURNING id`,
+    )
+    .bind(new Date(now).toISOString(), values.name || null, values.email, values.message, sender, new Date(now - 3_600_000).toISOString(), dayAgo)
+    .first<{ id: number }>();
+  if (!row) {
+    return "limited";
+  }
+  return { id: row.id, emailed: () => db.prepare("UPDATE contact_messages SET emailed = 1 WHERE id = ?").bind(row.id).run() };
+};
+
+/** stored on Kurviq's server (SERVER_STATE on): it keeps the quotas and the sender hash (online/server/src/contact.ts) */
+export const storeOnServer = async (env: ContactEnv, values: ContactValues, ip: string): Promise<Stored> => {
+  const res = await callServer(env, "/internal/contact", values, { ip }).catch(() => null);
+  if (res?.status === 429) {
+    return "limited";
+  }
+  const body = (await res?.json().catch(() => null)) as { id?: unknown } | null;
+  if (res?.status !== 200 || typeof body?.id !== "number") {
+    return "unavailable";
+  }
+  const id = body.id;
+  return { id, emailed: () => callServer(env, `/internal/contact/${id}/emailed`, {}, { ip }).catch(() => null) };
+};
+
 /** /contact and /contact.html, or null for other paths */
 export const handleContact = async (request: Request, env: ContactEnv, ctx: ExecutionContext): Promise<Response | null> => {
   const url = new URL(request.url);
@@ -214,26 +264,12 @@ export const handleContact = async (request: Request, env: ContactEnv, ctx: Exec
   if (problem) {
     return page(request, env, { kind: "error", text: problem, values: { ...values, name: values.name.slice(0, MAX_NAME), message: values.message.slice(0, MAX_MESSAGE) } }, 400);
   }
-  const db = await database(env.FEEDBACK);
-  if (!db) {
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const stored = serverStateOn(env) ? await storeOnServer(env, values, ip) : await storeInD1(env, values, ip);
+  if (stored === "unavailable") {
     return page(request, env, { kind: "error", text: "The contact form is not available right now, please write an email. / Bitte schreib eine E-Mail.", values }, 503);
   }
-  const sender = await senderHash(env, senderKey(request.headers.get("CF-Connecting-IP") ?? "unknown"));
-  const now = Date.now();
-  const dayAgo = new Date(now - 86_400_000).toISOString();
-  // one statement: the quotas are checked and the message stored atomically (parallel requests can't all pass)
-  const row = await db
-    .prepare(
-      `INSERT INTO contact_messages (created_at, name, email, message, sender)
-       SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE (SELECT COUNT(*) FROM contact_messages WHERE sender = ?5 AND created_at > ?6) < ${PER_HOUR}
-         AND (SELECT COUNT(*) FROM contact_messages WHERE sender = ?5 AND created_at > ?7) < ${PER_DAY}
-         AND (SELECT COUNT(*) FROM contact_messages WHERE created_at > ?7) < ${ALL_PER_DAY}
-       RETURNING id`,
-    )
-    .bind(new Date(now).toISOString(), values.name || null, values.email, values.message, sender, new Date(now - 3_600_000).toISOString(), dayAgo)
-    .first<{ id: number }>();
-  if (!row) {
+  if (stored === "limited") {
     return page(
       request,
       env,
@@ -241,11 +277,12 @@ export const handleContact = async (request: Request, env: ContactEnv, ctx: Exec
       429,
     );
   }
-  const at = new Date(now).toISOString();
-  const id = row.id;
-  if (await sendEmail(env, id, values, at)) {
-    await db.prepare("UPDATE contact_messages SET emailed = 1 WHERE id = ?").bind(id).run();
+  if (await sendEmail(env, stored.id, values, new Date().toISOString())) {
+    await stored.emailed();
   }
-  countStat(env, ctx, "contact");
+  if (!serverStateOn(env)) {
+    // on the server, the message is counted where it is stored
+    countStat(env, ctx, "contact");
+  }
   return Response.redirect(new URL("/contact?sent=1", url).toString(), 303);
 };
