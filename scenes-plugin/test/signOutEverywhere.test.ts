@@ -305,7 +305,7 @@ describe("agents' tokens and sign out everywhere (SERVER_STATE off)", () => {
     const grant = await bearerGrant(bearer(agent.access), env);
     expect(grant).toMatchObject({ p: expect.any(String), s: "sub-1", i: 1_000 });
     const upload = await uploadToken(env, grant as any);
-    expect(await uploadPairing(env, upload)).toBe((grant as any).p);
+    expect(await uploadPairing(env, upload)).toEqual({ pairing: (grant as any).p });
     const refreshed = await agent.refresh();
     expect(refreshed.status).toBe(200);
     const next = await refreshed.json();

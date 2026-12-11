@@ -29,7 +29,7 @@ export const yearsAgo = (now: number, years: number) => {
 };
 
 /** scenes in the trash for TRASH_DAYS: deleted for good (with their short links), how many */
-export const emptyOldTrash = async (sql: Sql, now = Date.now()) => {
+export const emptyOldTrash = (sql: Sql, now = Date.now()) => {
   const cutoff = new Date(now - TRASH_DAYS * 86_400_000);
   return sql.begin(async (tx) => {
     await tx`delete from pub_links where file_id in (select id::text from scenes where trashed_at < ${cutoff})`;

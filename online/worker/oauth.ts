@@ -219,7 +219,7 @@ export const uploadToken = async (env: AuthEnv, grant: AgentGrant) =>
   seal(env, { p: grant.p, e: now() + UPLOAD_SECONDS, ...boundOf(grant) } satisfies Upload, "mcp-upload");
 
 /** the pairing of an upload address; null: expired, not ours, or ended by sign out everywhere; "unknown": can't be told now */
-export const uploadPairing = async (env: AuthEnv, token: string): Promise<string | "unknown" | null> => {
+export const uploadPairing = async (env: AuthEnv, token: string): Promise<{ pairing: string } | "unknown" | null> => {
   const upload = await unseal<Upload>(env, token, "mcp-upload");
   if (!upload || upload.e <= now()) {
     return null;
@@ -228,7 +228,7 @@ export const uploadPairing = async (env: AuthEnv, token: string): Promise<string
   if (alive === "unknown") {
     return alive;
   }
-  return alive ? upload.p : null;
+  return alive ? { pairing: upload.p } : null;
 };
 
 const escapeHtml = (text: string) =>

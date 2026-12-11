@@ -388,7 +388,7 @@ const handleSignedUpload = async (request: Request, env: Env, token: string) => 
   if (pairing === "unknown") {
     return guardUnavailable();
   }
-  return handleUpload(request, env, pairing ? { pairing } : null);
+  return handleUpload(request, env, pairing);
 };
 
 const driveOpenRedirect = (url: URL) => {

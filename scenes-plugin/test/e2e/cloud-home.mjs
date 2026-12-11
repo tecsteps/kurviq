@@ -209,7 +209,7 @@ ok((await serverJson(P, stored.id).catch(() => null))?.elements !== undefined, "
 await P.reload({ waitUntil: "domcontentloaded" });
 ok(await until(P, () => !!document.querySelector("[data-trash-confirm-delete]")), "reloaded: the confirmation is there again");
 await P.click("[data-trash-confirm-delete]");
-ok(await until(P, () => document.querySelector("[data-trash-view]")?.getAttribute("data-trash-view") === "list" && !new URLSearchParams(window.location.search).has("scene")), "deleted: back to the trash", await search());
+ok(await until(P, () => document.querySelector("[data-trash-view]")?.dataset.trashView === "list" && !new URLSearchParams(window.location.search).has("scene")), "deleted: back to the trash", await search());
 ok(await until(P, (row) => !document.querySelector(row), trashRow(stored.id)), "deleted forever: not in the trash");
 const status = await P.evaluate(async (id) => (await fetch(`/api/scenes/${id}`)).status, stored.id);
 const inTrash = await P.evaluate(async (id) => (await (await fetch("/api/scenes?trash=1")).json()).scenes.some((s) => s.id === id), stored.id);
