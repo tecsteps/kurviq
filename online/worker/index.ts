@@ -40,7 +40,8 @@ import { FakeGoogle as FakeGoogleStore, handleFakeGoogle } from "./fakeGoogle";
 import { handleFonts } from "./fonts";
 import { base64FromBytes, readBytes } from "./bytes";
 import { FILE_ID_RE } from "./driveApi";
-import { AGENT_KEY_RE, bearerPairing, handleOAuth, pairingName, unauthorized, uploadPairing, uploadToken } from "./oauth";
+import { AGENT_KEY_RE, bearerGrant, handleOAuth, pairingName, unauthorized, uploadPairing, uploadToken } from "./oauth";
+import type { AgentGrant } from "./oauth";
 import { handleSceneRoutes } from "./sceneRoutes";
 import { handleSceneExport } from "./sceneRoom";
 import type { SceneExportEnv } from "./sceneRoom";
@@ -97,7 +98,7 @@ type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv &
  * hash of the browser's agent key, so the key itself is never stored) of a
  * signed-in agent
  */
-type Access = { pairing: string };
+type Access = { pairing: string; grant?: AgentGrant };
 
 const pairingStub = (env: Env, access: Access) => env.PAIRING.get(env.PAIRING.idFromName(access.pairing));
 
@@ -295,7 +296,7 @@ const handleMcp = async (request: Request, env: Env, access: Access, ctx: Execut
     }
   }
   // the upload address (a sealed token) only where it is shown: read_me's reference
-  const uploadUrl = allCalls.some((call) => call.name === "read_me") ? `${app}/mcp/upload/${await uploadToken(env, access.pairing)}` : undefined;
+  const uploadUrl = allCalls.some((call) => call.name === "read_me") ? `${app}/mcp/upload/${await uploadToken(env, access.grant ?? { p: access.pairing })}` : undefined;
   const server = createScenesMcp({
     name: "Kurviq",
     mode: "detached",
@@ -328,6 +329,10 @@ const handleMcp = async (request: Request, env: Env, access: Access, ctx: Execut
   }
 };
 
+/** the account guard (sign out everywhere) can't be asked now: not "signed out", try again */
+const guardUnavailable = () =>
+  withCors(new Response(JSON.stringify({ error: "Kurviq can't check the agent's sign-in right now: try again in a moment" }), { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "2" } }));
+
 const handleMcpRoute = async (request: Request, env: Env, ctx: ExecutionContext, url: URL, mcp: RegExpExecArray) => {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
@@ -339,11 +344,14 @@ const handleMcpRoute = async (request: Request, env: Env, ctx: ExecutionContext,
   }
   if (!mcp[1]) {
     // signed in (OAuth); without a token: where to sign in
-    const pairing = await bearerPairing(request, env);
-    if (!pairing || pairing === "invalid") {
-      return unauthorized(url.origin, pairing === "invalid");
+    const grant = await bearerGrant(request, env);
+    if (grant === "unknown") {
+      return guardUnavailable();
     }
-    return handleMcp(request, env, { pairing }, ctx);
+    if (!grant || grant === "invalid") {
+      return unauthorized(url.origin, grant === "invalid");
+    }
+    return handleMcp(request, env, { pairing: grant.p, grant }, ctx);
   }
   if (!AGENT_KEY_RE.test(mcp[1])) {
     return withCors(
@@ -377,6 +385,9 @@ const handleLiveRoute = async (request: Request, env: Env, url: URL, key: string
 
 const handleSignedUpload = async (request: Request, env: Env, token: string) => {
   const pairing = await uploadPairing(env, token);
+  if (pairing === "unknown") {
+    return guardUnavailable();
+  }
   return handleUpload(request, env, pairing ? { pairing } : null);
 };
 

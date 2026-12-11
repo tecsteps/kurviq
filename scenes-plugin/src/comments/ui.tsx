@@ -24,8 +24,9 @@ import { connection, listPermissions } from "../online/drive";
 import { onPenChange, penState } from "../online/pen";
 import { usePresenter } from "../present";
 import { copyText, useCopy } from "../useCopy";
-import { MENTION_RE, THREAD_FILTERS, filterCounts, filterThreads, isThreadFilter, isUnread, markSeen, mergeSeen, readSeen } from "./listRules";
+import { MENTION_RE, THREAD_FILTERS, filterCounts, filterThreads, isThreadFilter, isUnread, markSeen, mergeSeen, readSeen, withSince } from "./listRules";
 import { cloudReadsOf } from "./cloudReads";
+import { threadOfHash, threadUrlStep } from "./threadLink";
 import { cloudHome } from "../homes/cloud";
 import { cloudSharing } from "../online/cloudSharing";
 import { isCloudSpace } from "../spaces";
@@ -102,16 +103,28 @@ const markThreadSeen = (thread: CommentThread) => {
   }
 };
 
+/** a Kurviq cloud scene: since when its unread threads count for the account (null: this browser's own start) */
+const sceneSinceStore = createStore<{ name: string | null; since: number | null }>({ name: null, since: null });
+
 /** threads seen on the user's other devices (Kurviq cloud): merged in when a scene opens */
 const pullSeen = (name: string | null) =>
-  cloudReads.pull(name).then((threads) => {
+  cloudReads.pull(name).then(({ threads, since }) => {
     const before = seenStore.get();
     const next = mergeSeen(before, threads);
     if (next !== before) {
       writeLocal(SEEN_KEY, next);
       seenStore.set(next);
     }
+    sceneSinceStore.set({ name, since });
   });
+
+/** what counts as seen in the open scene: this browser's marks, in Kurviq cloud the account's (the same on every device) */
+const useSeen = () => {
+  const seen = seenStore.use();
+  const scene = sceneSinceStore.use();
+  const current = useSyncExternalStore(scenesController.subscribe, () => scenesController.getState().current);
+  return useMemo(() => withSince(seen, scene.name === current ? scene.since : null), [seen, scene, current]);
+};
 
 /** a thread's dot: someone else wrote in it since it was opened here (nothing before the person is known) */
 const unread = (thread: CommentThread, me: Me | null, seen: Seen) => !!me && isUnread(thread, me, seen);
@@ -121,9 +134,19 @@ const useComments = () => useSyncExternalStore(commentStore.subscribe, commentSt
 /** a scene link that opens a thread: the page's own address with #comment=<thread> */
 const threadLink = (id: string) => `${window.location.origin}${window.location.pathname}#comment=${encodeURIComponent(id)}`;
 
-const linkedThread = () => {
-  const match = /(?:^|[#&])comment=([\w-]+)/.exec(window.location.hash);
-  return match ? match[1] : null;
+const linkedThread = () => threadOfHash(window.location.hash);
+
+/** the open thread's address follows it (./threadLink.ts) */
+const showThreadUrl = (from: string | null, to: string | null, quiet: boolean) => {
+  const step = threadUrlStep(window.location.hash, from, to, quiet);
+  if (step) {
+    const url = `${window.location.pathname}${window.location.search}${step.hash}`;
+    if (step.mode === "push") {
+      window.history.pushState(window.history.state, "", url);
+    } else {
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }
 };
 
 // -----------------------------------------------------------------------------
@@ -864,7 +887,7 @@ export const CommentsLayer = () => {
   const state = useUi();
   const comments = useComments();
   const me = useMe();
-  const seen = seenStore.use();
+  const seen = useSeen();
   const { canComment, canModerate } = usePermissions();
   const presenter = usePresenter();
   const viewer = useViewer();
@@ -879,9 +902,36 @@ export const CommentsLayer = () => {
   const openThread = state.open ? allThreads.find((thread) => thread.id === state.open) : null;
 
   // another scene: nothing of the last one stays open
+  const closedWithScene = useRef(false);
   useEffect(() => {
+    closedWithScene.current = uiStore.get().open !== null;
     setUi({ open: null, draft: null, placing: false });
   }, [current]);
+
+  // the open thread has its address (#comment=<thread>, as its link): reload, Back and Forward work
+  const shownOpen = useRef(state.open);
+  useEffect(() => {
+    const from = shownOpen.current;
+    shownOpen.current = state.open;
+    if (from !== state.open) {
+      showThreadUrl(from, state.open, closedWithScene.current);
+      closedWithScene.current = false;
+    }
+  }, [state.open]);
+  useEffect(() => {
+    const fromUrl = () => {
+      const wanted = linkedThread();
+      if (uiStore.get().open !== wanted) {
+        setUi({ open: wanted, draft: null, placing: false });
+      }
+    };
+    window.addEventListener("popstate", fromUrl);
+    window.addEventListener("hashchange", fromUrl);
+    return () => {
+      window.removeEventListener("popstate", fromUrl);
+      window.removeEventListener("hashchange", fromUrl);
+    };
+  }, []);
 
   // the editor's side of commenters' comments (Drive's comments, and the relay while this tab holds the pen)
   useEffect(() => startCommentMailbox(), []);
@@ -889,11 +939,10 @@ export const CommentsLayer = () => {
   // a link to a thread (#comment=…): open it once the scene's comments are there
   useEffect(() => {
     const wanted = linkedThread();
-    const thread = wanted ? allThreads.find((entry) => entry.id === wanted) : null;
+    const thread = wanted && uiStore.get().open !== wanted ? allThreads.find((entry) => entry.id === wanted) : null;
     if (thread) {
       setUi({ open: thread.id });
       focusThread(thread);
-      history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   }, [allThreads]);
 
@@ -1043,7 +1092,7 @@ export const CommentsButton = () => {
   const state = useUi();
   const comments = useComments();
   const me = useMe();
-  const seen = seenStore.use();
+  const seen = useSeen();
   const { canComment } = usePermissions();
   const threads = useMemo(() => threadsOf(comments), [comments]);
   const { listed, counts } = useMemo(() => {

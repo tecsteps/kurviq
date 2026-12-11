@@ -1,7 +1,9 @@
 // Settings (Kurviq cloud spaces): "Back up my cloud scenes to Google Drive",
-// and the account's data: what it stores against its limits, "Download all
-// my scenes" and "Delete my account" (./account.ts).
-// Its address: ?dialog=settings (&view=export, &view=delete-account), so
+// the account's data: what it stores against its limits, "Download all
+// my scenes" and "Delete my account" (./account.ts), and "Sign out
+// everywhere" (every browser, the local install and every agent).
+// Its address: ?dialog=settings (&view=export, &view=delete-account,
+// &view=sign-out-everywhere), so
 // reload, Back and links work. The scene
 // list shows "Settings…" and, when the backup has a problem, a notice.
 // The state comes from the server when the view opens and when the tab comes
@@ -16,7 +18,7 @@ import { isCloudSpace, OWN_SPACE_KEY, spaceAccountOf } from "../spaces";
 
 import { accountApi, confirmsEmail, EXPORT_URL, searchWithDialog, settingsViewOf, usageText, usageWarning } from "./account";
 import { rememberCloud } from "./cloud";
-import { authPost, connectGoogle, connection } from "./drive";
+import { authPost, connectGoogle, connection, disconnectGoogle } from "./drive";
 import { BackupError, backupApi, listNotice, problemText, progressText, stopsBackup, stuckText } from "./driveBackup";
 
 import type { AccountInfo, SettingsView } from "./account";
@@ -91,7 +93,12 @@ export const SettingsDialogHost = () => {
   return <SettingsDialog view={view} />;
 };
 
-const TITLES: Record<SettingsView, string> = { main: "Settings", export: "Download all my scenes", "delete-account": "Delete my account" };
+const TITLES: Record<SettingsView, string> = {
+  main: "Settings",
+  export: "Download all my scenes",
+  "delete-account": "Delete my account",
+  "sign-out-everywhere": "Sign out everywhere",
+};
 
 const SettingsDialog = ({ view }: { view: SettingsView }) => {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -109,6 +116,7 @@ const SettingsDialog = ({ view }: { view: SettingsView }) => {
           <>
             <BackupSection />
             <DataSection />
+            <SignInSection />
             <div className="scenes-row">
               <button type="button" className="scenes-btn scenes-btn--primary" onClick={close}>
                 Done
@@ -118,6 +126,7 @@ const SettingsDialog = ({ view }: { view: SettingsView }) => {
         )}
         {view === "export" && <ExportView />}
         {view === "delete-account" && <DeleteAccountView />}
+        {view === "sign-out-everywhere" && <SignOutEverywhereView />}
       </dialog>
     </div>
   );
@@ -267,6 +276,98 @@ const DeleteAccountView = () => {
       <div className="scenes-row">
         <button type="button" className="scenes-btn kq-settings__danger" disabled={!confirmed || busy} onClick={remove} data-delete-account>
           {busy ? "Deleting…" : "Delete my account"}
+        </button>
+        <BackToSettings disabled={busy} />
+      </div>
+    </>
+  );
+};
+
+// -----------------------------------------------------------------------------
+// sign out everywhere
+// -----------------------------------------------------------------------------
+
+const SignInSection = () => (
+  <section className="kq-settings__section" aria-labelledby="kq-signin-title" data-signin-section>
+    <h3 id="kq-signin-title">Sign-in</h3>
+    <p className="kq-muted">Lost a device, or signed in somewhere you shouldn’t stay signed in? End every sign-in of your account at once.</p>
+    <div className="scenes-row">
+      <button type="button" className="scenes-btn kq-settings__danger" onClick={() => showSettings(true, "sign-out-everywhere")} data-sign-out-everywhere>
+        Sign out everywhere…
+      </button>
+    </div>
+  </section>
+);
+
+/** POST /auth/logout-all's answer: ok, or what to do when Google couldn't be told */
+type EverywhereAnswer = { ok?: boolean; message?: string; removeAccess?: string };
+
+const SignOutEverywhereView = () => {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<EverywhereAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const signOut = () => {
+    setBusy(true);
+    setError(null);
+    authPost("/auth/logout-all").then(
+      (answer: EverywhereAnswer) => setDone(answer),
+      (error_: Error) => {
+        setError(error_.message);
+        setBusy(false);
+      },
+    );
+  };
+  // this browser is signed out too: once the answer was read (Done, or the dialog closed), its tabs forget the sign-in and
+  // this one goes to the signed-out scenes (the cloud scenes stay in this browser and come back with the next sign-in)
+  useEffect(() => {
+    if (!done) {
+      return;
+    }
+    return () => {
+      disconnectGoogle().catch(() => {});
+    };
+  }, [done]);
+  if (done) {
+    return (
+      <>
+        <output className="kq-settings__info" data-signed-out-everywhere>
+          You are signed out everywhere: in every browser, the local install and every agent. Sign in again where you want to keep working.
+        </output>
+        {done.ok === false && done.message && (
+          <p className="kq-settings__error" role="alert">
+            {done.message}
+            {done.removeAccess && (
+              <a href={done.removeAccess} target="_blank" rel="noopener noreferrer">
+                Open your Google account’s permissions
+              </a>
+            )}
+          </p>
+        )}
+        <div className="scenes-row">
+          <button type="button" className="scenes-btn scenes-btn--primary" onClick={close}>
+            Done
+          </button>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <p>This ends every sign-in of your account at once:</p>
+      <ul className="kq-settings__list">
+        <li>in every browser and on every device, this one included;</li>
+        <li>in the local install;</li>
+        <li>for every agent you allowed to use Kurviq (they have to be allowed again).</li>
+      </ul>
+      <p className="kq-muted">Your scenes are not touched. Kurviq’s access to your Google account is revoked too; sign in again where you want to keep working.</p>
+      {error && (
+        <p className="kq-settings__error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="scenes-row">
+        <button type="button" className="scenes-btn kq-settings__danger" disabled={busy} onClick={signOut} data-confirm-sign-out-everywhere>
+          {busy ? "Signing out…" : "Sign out everywhere"}
         </button>
         <BackToSettings disabled={busy} />
       </div>

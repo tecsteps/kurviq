@@ -20,6 +20,7 @@ import {
   readSeen,
   snapshotCount,
 } from "../src/comments/listRules";
+import { hashWithThread, threadOfHash, threadUrlStep } from "../src/comments/threadLink";
 import { isNewCommentKey, typingIn } from "../src/comments/shortcut";
 import { commentStore } from "../src/comments/store";
 import { copyText } from "../src/useCopy";
@@ -259,5 +260,23 @@ describe("copy to clipboard (one helper)", () => {
     expect(await copyText("hello")).toBe(false);
     vi.stubGlobal("navigator", {});
     expect(await copyText("hello")).toBe(false);
+  });
+});
+
+describe("the open thread's address (QA: a thread opened by its pin had no URL)", () => {
+  it("names the thread in the hash, as its link does; other parts stay", () => {
+    expect(threadOfHash("#comment=t-1")).toBe("t-1");
+    expect(threadOfHash("#x=1&comment=t_2")).toBe("t_2");
+    expect(threadOfHash("")).toBeNull();
+    expect(hashWithThread("", "t1")).toBe("#comment=t1");
+    expect(hashWithThread("#comment=t1", null)).toBe("");
+    expect(hashWithThread("#x=1&comment=t1", "t2")).toBe("#x=1&comment=t2");
+  });
+  it("opening and closing are history entries (Back closes / reopens), another thread or the scene's switch replaces", () => {
+    expect(threadUrlStep("", null, "t1", false)).toEqual({ hash: "#comment=t1", mode: "push" });
+    expect(threadUrlStep("#comment=t1", "t1", null, false)).toEqual({ hash: "", mode: "push" });
+    expect(threadUrlStep("#comment=t1", "t1", "t2", false)).toEqual({ hash: "#comment=t2", mode: "replace" });
+    expect(threadUrlStep("#comment=t1", "t1", null, true)).toEqual({ hash: "", mode: "replace" });
+    expect(threadUrlStep("#comment=t1", null, "t1", false)).toBeNull(); // opened from its link or Back: the address names it already
   });
 });

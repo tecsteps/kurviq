@@ -71,3 +71,36 @@ describe("the editor is gone only when nothing holds it any more", () => {
     expect(detach).not.toHaveBeenCalled();
   });
 });
+
+// releaseOpenLock (the check of a just-opened local copy ends, or its timer runs out) on an editor that is gone
+const lockSource = controller.members.filter((member) => member.name?.getText(source) === "releaseOpenLock").map((member) => member.getText(source)).join("\n");
+const lockCompiled = ts.transpileModule(`const CaptureUpdateAction = { NEVER: "never" }; class Lock { ${lockSource} }; exports.Lock = Lock;`, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const lockLoaded = { exports: {} as Record<string, any> };
+new Function("exports", lockCompiled)(lockLoaded.exports);
+
+describe("the open lock ends", () => {
+  const lockFixture = (api: object | null) => {
+    const instance = new lockLoaded.exports.Lock();
+    const setState = vi.fn();
+    Object.assign(instance, { api, setState, openLock: { token: 1, viewMode: false } });
+    return { instance, setState };
+  };
+
+  it("unlocks the editor back to its mode", () => {
+    const updateScene = vi.fn();
+    const { instance, setState } = lockFixture({ updateScene });
+    instance.releaseOpenLock();
+    expect(updateScene).toHaveBeenCalledWith({ appState: { viewModeEnabled: false }, captureUpdate: "never" });
+    expect(instance.openLock).toBeNull();
+    expect(setState).toHaveBeenCalledWith({ checking: false });
+  });
+
+  it("with the editor gone (another account signed in, a reload): no error, the lock is dropped", () => {
+    const { instance, setState } = lockFixture(null);
+    expect(() => instance.releaseOpenLock()).not.toThrow();
+    expect(instance.openLock).toBeNull();
+    expect(setState).toHaveBeenCalledWith({ checking: false });
+  });
+});

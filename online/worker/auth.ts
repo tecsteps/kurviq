@@ -527,18 +527,87 @@ export const localSession = async (env: AuthEnv, sealed: unknown, origin: string
 export const sealLocalSession = (env: AuthEnv, session: Session) =>
   seal(env, { ...session, iat: session.iat ?? 0, exp: Date.now() + LOCAL_SESSION_DAYS * 24 * 3_600_000 }, LOCAL_SESSION);
 
-/** an account's "sign out everywhere" epoch (0: never); null: the guard could not be asked or answered nonsense */
-export const accountEpochOf = async (env: AuthEnv, sub: string, init?: RequestInit): Promise<number | null> => {
+/** pauses before the account guard is asked again after a transient error (Cloudflare marks those `retryable`) */
+export const GUARD_RETRY_MS = [50, 200];
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A Durable Object call that failed for a passing reason: Cloudflare sets
+ * `retryable` on errors such as a reset object (code updated, moved) or a
+ * lost connection, and `overloaded` when retrying would only add load.
+ */
+const transientGuardError = (error: unknown) => {
+  const flags = error as { retryable?: unknown; overloaded?: unknown } | null;
+  return flags?.retryable === true && flags.overloaded !== true;
+};
+
+/**
+ * an account's "sign out everywhere" epoch (0: never); null: the guard could not be asked or answered nonsense.
+ * A transient error of the object (see transientGuardError) is tried again a couple of times, each with a new
+ * stub; anything else, or the last try, is a real failure (logged, null: callers fail closed).
+ */
+export const accountEpochOf = async (env: AuthEnv, sub: string, init?: RequestInit, retryMs: number[] = GUARD_RETRY_MS): Promise<number | null> => {
   if (!env.ACCOUNT) {
     return null;
   }
-  try {
-    const res = await env.ACCOUNT.get(env.ACCOUNT.idFromName(sub)).fetch("https://account/epoch", init);
-    const epoch = res.ok ? ((await res.json()) as any)?.epoch : undefined;
-    return typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
-  } catch {
-    return null;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await env.ACCOUNT.get(env.ACCOUNT.idFromName(sub)).fetch("https://account/epoch", init); // NOSONAR S9382: tried again in order on purpose
+      const epoch = res.ok ? ((await res.json()) as any)?.epoch : undefined;
+      if (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0) {
+        return epoch;
+      }
+      console.error(`[auth] the account guard answered ${res.status} without an epoch`);
+      return null;
+    } catch (error) {
+      if (attempt >= retryMs.length || !transientGuardError(error)) {
+        console.error("[auth] the account guard could not be asked", error);
+        return null;
+      }
+      await pause(retryMs[attempt]); // NOSONAR S9382: tried again in order on purpose
+    }
   }
+};
+
+/**
+ * Epochs as this isolate saw them last, for a few seconds: an agent's every
+ * tool call checks its account (oauth.ts), which would otherwise ask the
+ * account's Durable Object each time. "Sign out everywhere" here notes the
+ * new epoch at once (noteAccountEpoch); other isolates see it within
+ * EPOCH_CACHE_MS.
+ */
+export const EPOCH_CACHE_MS = 5_000;
+const EPOCH_CACHE_MAX = 1_000;
+const epochCache = new Map<string, { epoch: number; until: number }>();
+
+/** the epoch "sign out everywhere" just set: this isolate knows it without asking */
+export const noteAccountEpoch = (sub: string, epoch: number) => {
+  epochCache.delete(sub);
+  if (epochCache.size >= EPOCH_CACHE_MAX) {
+    // the oldest entry goes (a Map keeps insertion order)
+    const oldest = epochCache.keys().next().value;
+    if (oldest !== undefined) {
+      epochCache.delete(oldest);
+    }
+  }
+  epochCache.set(sub, { epoch, until: Date.now() + EPOCH_CACHE_MS });
+};
+
+/** for tests: forget what this isolate saw */
+export const forgetAccountEpochs = () => epochCache.clear();
+
+/** accountEpochOf, from this isolate's last look when it is at most EPOCH_CACHE_MS old (failures are not kept) */
+export const cachedAccountEpoch = async (env: AuthEnv, sub: string): Promise<number | null> => {
+  const seen = epochCache.get(sub);
+  if (seen && seen.until > Date.now()) {
+    return seen.epoch;
+  }
+  const epoch = await accountEpochOf(env, sub);
+  if (epoch !== null) {
+    noteAccountEpoch(sub, epoch);
+  }
+  return epoch;
 };
 
 /** "sign out everywhere" ended this session (its account's epoch is newer than its sign-in); "unknown": couldn't check */

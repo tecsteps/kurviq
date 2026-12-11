@@ -1647,7 +1647,8 @@ class ScenesController implements LiveHost {
 
   private releaseOpenLock() {
     if (this.openLock) {
-      this.requireApi().updateScene({
+      // the editor may be gone by now (detached: the tab leaves for a reload, another account signed in): nothing to unlock on it then
+      this.api?.updateScene({
         appState: { viewModeEnabled: this.openLock.viewMode },
         captureUpdate: CaptureUpdateAction.NEVER,
       });
@@ -2150,6 +2151,11 @@ class ScenesController implements LiveHost {
     } catch (error: any) {
       if (error.notConnected) {
         this.setState({ sync: { ...this.state.sync, driveOnline: false, notConnected: true, lastError: null } });
+        return false;
+      }
+      if (error.readOnly) {
+        // the scene's access is gone (a cloud scene's member removed, its link switched off): read only here
+        this.setState({ sync: { ...this.state.sync, readOnly: error.message, lastError: error.message } });
         return false;
       }
       if (this.state.sync.driveOnline !== false) {

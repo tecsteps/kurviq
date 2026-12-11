@@ -70,6 +70,7 @@ describe("the addresses", () => {
     expect(settingsViewOf("?dialog=settings")).toBe("main");
     expect(settingsViewOf("?dialog=settings&view=export")).toBe("export");
     expect(settingsViewOf("?dialog=settings&view=delete-account")).toBe("delete-account");
+    expect(settingsViewOf("?dialog=settings&view=sign-out-everywhere")).toBe("sign-out-everywhere");
     expect(settingsViewOf("?dialog=settings&view=nonsense")).toBe("main");
     expect(settingsViewOf("?dialog=import")).toBeNull();
     expect(searchWithDialog("?x=1&dialog=import&view=report", "settings", "export")).toBe("?x=1&dialog=settings&view=export");

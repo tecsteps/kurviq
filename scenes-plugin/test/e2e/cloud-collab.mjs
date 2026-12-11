@@ -277,6 +277,28 @@ ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) =>
 await draw(B, [rect("later2", 400, 200)]);
 ok(await until(A, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "later2")), "A sees B's shape (live both ways)");
 
+// 11. a reload while offline (the service worker starts the app): live again once the network is back
+// (QA 2026-12-11: the tab never learned who is signed in and stayed off)
+ok(await until(B, () => !!navigator.serviceWorker?.controller, undefined, 200), "B: the service worker controls the page");
+const cdpB = await B.target().createCDPSession();
+const offlineB = async (on) => {
+  await B.setOfflineMode(on);
+  await cdpB.send("Network.emulateNetworkConditions", { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+};
+await offlineB(true);
+await B.evaluate(() => window.__cloudLive.session?.ws?.close());
+await B.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+ok(await until(B, () => !!window.__scenes?.getApi() && !window.__scenes.getState().busy, undefined, 200), "B: reloaded offline (from the service worker)");
+await draw(B, [rect("offline2", 600, 300)]);
+await sleep(1_000);
+await offlineB(false);
+const onlineAt = Date.now();
+ok(await until(B, () => window.__cloudLive?.getView().status === "live", undefined, 200), "B: live again after the offline reload", await B.evaluate(() => window.__cloudLive?.getView()));
+console.log(`B live ${((Date.now() - onlineAt) / 1000).toFixed(1)} s after the network came back`);
+ok(await until(A, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "offline2")), "A sees what B drew offline");
+await draw(A, [rect("after1", 800, 300)]);
+ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "after1")), "B gets A's changes live again");
+
 ok(errors.length === 0, "no page errors", errors);
 await browser.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASS");

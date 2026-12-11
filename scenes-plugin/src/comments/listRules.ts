@@ -176,6 +176,13 @@ export const mergeSeen = (seen: Seen, others: Record<string, number>): Seen => {
   return threads ? { since: seen.since, threads } : seen;
 };
 
+/**
+ * What counts as seen in a Kurviq cloud scene: what this browser and the
+ * account's other devices saw, a thread never opened unread since the account
+ * got the scene (the server's `since`; null: this browser's own start).
+ */
+export const withSince = (seen: Seen, since: number | null): Seen => (since === null || since === seen.since ? seen : { since, threads: seen.threads });
+
 /** what was stored (anything) as Seen; a fresh start (from now) when it isn't */
 export const readSeen = (raw: unknown, now: number): Seen => {
   const value = raw as Partial<Seen> | null;

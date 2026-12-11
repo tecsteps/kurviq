@@ -125,13 +125,17 @@ const setup = async ({
     changeListeners.forEach((fn) => fn());
   };
   let comments: unknown[] = [];
+  const commentListeners = new Set<() => void>();
+  const connectionState: { user: unknown; error: string | null } = { user: { email: "me@example.com" }, error: null };
+  const connectionChecks: number[] = [];
   let nonce = 100;
   const adopted: Array<{ version: string; settled: boolean }> = [];
   const synced: unknown[] = [];
   const controllerListeners = new Set<() => void>();
   const controller = {
     liveHooks: null as any,
-    getState: () => ({ current: "s", dirty: true }),
+    sync: { readOnly: null as string | null },
+    getState: () => ({ current: "s", dirty: true, sync: controller.sync }),
     homeOf: () => ({ capabilities: { presence: "live" } }),
     subscribe: (fn: () => void) => controllerListeners.add(fn),
     liveTakeOver: async (_name: string, take: () => void) => {
@@ -170,13 +174,32 @@ const setup = async ({
       },
       "../controller": { scenesController: controller },
       "../agentGlow": { showAgentChange: (_api: unknown, _before: unknown, after: El[], label: string) => glows.push({ ids: after.map((el) => el.id), label }) },
-      "../comments/store": { commentStore: { editorList: () => comments, load: (list: unknown[]) => (comments = list ?? []) } },
+      "../comments/store": {
+        commentStore: {
+          editorList: () => comments,
+          editorKey: () => JSON.stringify(comments),
+          load: (list: unknown[]) => {
+            comments = list ?? [];
+            commentListeners.forEach((fn) => fn());
+          },
+          subscribe: (fn: () => void) => {
+            commentListeners.add(fn);
+            return () => commentListeners.delete(fn);
+          },
+        },
+      },
       "../editDiff": { randomNonce: () => nonce++ },
       "../fonts": { fontsOf: () => fonts, registerSceneFonts: async () => {} },
       "../homes/cloud": { cloudHome },
       "../storage": { currentSpace: "" },
       "../externalStore": externalStore,
-      "./drive": { connection: { subscribe: () => () => {}, remoteActive: () => true } },
+      "./drive": {
+        connection: { subscribe: () => () => {}, remoteActive: () => true, getState: () => connectionState },
+        checkConnection: async () => {
+          connectionChecks.push(Date.now());
+          return connectionState;
+        },
+      },
       "idb-keyval": {
         get: async (key: string) => idb.get(key),
         set: async (key: string, value: unknown) => void idb.set(key, structuredClone(value)),
@@ -250,6 +273,14 @@ const setup = async ({
     collaborators: () => collaborators,
     glows,
     setComments: (list: unknown[]) => (comments = list),
+    /** the user changes the comments (the comments' store tells its listeners, as the real one does) */
+    commentChange: (list: unknown[]) => {
+      comments = list;
+      commentListeners.forEach((fn) => fn());
+    },
+    win,
+    connectionState,
+    connectionChecks,
     adopted,
     synced,
     controller,
@@ -865,7 +896,7 @@ describe("the live session", () => {
       await vi.advanceTimersByTimeAsync(40_000);
     }
     expect(t.synced).toHaveLength(1); // the controller's save took over
-    expect(FakeSocket.all.length).toBeLessThanOrEqual(7);
+    expect(FakeSocket.all.length).toBeLessThanOrEqual(9); // GIVE_UP_AFTER attempts after the first
   });
 
   it("an element too large for the room is not sent (no loop), and the chip says why", async () => {
@@ -1033,5 +1064,98 @@ describe("an agent in the live session", () => {
     t.socket().receive({ t: "applied", seq: 5, by: "me", batch: "b2", agent: { ...AGENT, id: "me:agent" }, elements: [{ ...rect("a"), version: 3, versionNonce: 10 }], doc: {} });
     expect(t.collaborators().size).toBe(0);
     expect(t.glows).toHaveLength(1);
+  });
+});
+
+describe("found in the local QA (2026-12-11)", () => {
+  const reader = { ...other, id: "me", role: "read" };
+  const commenter = { ...other, id: "me", role: "comment" };
+
+  it("a comment change goes to the room by itself, without any canvas change (a reply, resolve, reopen)", async () => {
+    const t = await setup();
+    t.join({ people: [other] });
+    await vi.advanceTimersByTimeAsync(600);
+    const before = t.socket().updates().length;
+    t.commentChange([{ id: "c1", text: "reply" }]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.socket().updates()).toHaveLength(before + 1);
+    expect(t.socket().updates().at(-1).doc).toEqual({ kurviqComments: [{ id: "c1", text: "reply" }] });
+    // resolved: goes too
+    t.commentChange([{ id: "c1", text: "reply", done: { name: "Me", at: 5 } }]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.socket().updates()).toHaveLength(before + 2);
+  });
+
+  it("a commenter's new thread goes at once (not only when someone joins); a reader's nothing", async () => {
+    const t = await setup();
+    t.join({ you: commenter });
+    t.commentChange([{ id: "c1", text: "note" }]);
+    await vi.advanceTimersByTimeAsync(600);
+    const [batch] = t.socket().updates();
+    expect(batch.elements).toEqual([]);
+    expect(batch.doc).toEqual({ kurviqComments: [{ id: "c1", text: "note" }] });
+    const r = await setup();
+    r.join({ you: reader });
+    r.commentChange([{ id: "c2", text: "no" }]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(r.socket().updates()).toEqual([]);
+  });
+
+  it("the room's comments coming in are not sent back", async () => {
+    const t = await setup();
+    t.join({ people: [other] });
+    await vi.advanceTimersByTimeAsync(600);
+    const before = t.socket().updates().length;
+    t.socket().receive({ t: "applied", seq: 4, by: "u2", batch: "theirs", elements: [], doc: { kurviqComments: [{ id: "c9", text: "theirs" }] } });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(t.socket().updates()).toHaveLength(before);
+  });
+
+  it("access gone (4403): the session ends and the scene stays on screen read only", async () => {
+    for (const you of [undefined, commenter]) {
+      const t = await setup();
+      t.join(you ? { you } : {});
+      t.socket().close(4403, "");
+      expect(t.appState.viewModeEnabled).toBe(true);
+      expect(t.live.getView().notice).toBe("You no longer have access to this scene");
+      expect(t.live.getView().status).toBe("off");
+      expect(t.synced).toContainEqual({ refresh: true }); // the controller's listing says so for good (read only)
+    }
+  });
+
+  it("a reader made an editor: the listing is read again, and the view mode goes once it is no longer read only", async () => {
+    const t = await setup();
+    t.controller.sync.readOnly = "you have read-only access to this scene";
+    t.appState.viewModeEnabled = true; // the read-only bar's
+    t.join({ you: reader });
+    t.synced.length = 0;
+    t.socket().receive({ t: "access", role: "write" });
+    expect(t.synced).toContainEqual({ refresh: true });
+    expect(t.appState.viewModeEnabled).toBe(true); // still read only for the controller: the bar holds it (and lets go, liveRole.guardedViewMode)
+  });
+
+  it("a reader made a commenter, then an editor: view mode, then the full editor", async () => {
+    const t = await setup();
+    t.controller.sync.readOnly = "you have read-only access to this scene";
+    t.appState.viewModeEnabled = true;
+    t.join({ you: reader });
+    t.socket().receive({ t: "access", role: "comment" });
+    t.controller.sync.readOnly = null; // the listing read again: a commenter isn't read only for the controller
+    expect(t.appState.viewModeEnabled).toBe(true);
+    t.socket().receive({ t: "access", role: "write" });
+    expect(t.appState.viewModeEnabled).toBe(false);
+  });
+
+  it("started offline: who is signed in is asked again when the network is back, and while it stays unknown", async () => {
+    const t = await setup();
+    t.connectionState.user = undefined;
+    t.connectionState.error = "Kurviq server not reachable";
+    t.win.fire("online");
+    expect(t.connectionChecks).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(t.connectionChecks).toHaveLength(2);
+    t.connectionState.user = { email: "me@example.com" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.connectionChecks).toHaveLength(2);
   });
 });

@@ -16,7 +16,8 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 import { AccountGuard } from "../../online/worker/account";
-import { revokeAtGoogleNow, sealLocalSession } from "../../online/worker/auth";
+import { accountEpochOf, forgetAccountEpochs, noteAccountEpoch, revokeAtGoogleNow, seal, sealLocalSession } from "../../online/worker/auth";
+import { bearerGrant, handleOAuth, uploadPairing, uploadToken } from "../../online/worker/oauth";
 import { GOOGLE_PERMISSIONS_URL, handleSceneRoutes, logoutAllAnswer } from "../../online/worker/sceneRoutes";
 
 const key = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
@@ -65,7 +66,10 @@ const fakeAccountCtx = (db = new DatabaseSync(":memory:")) => {
 
 const metaKeys = (db: DatabaseSync) => (db.prepare("SELECT k FROM meta ORDER BY k").all() as any[]).map((row) => String(row.k));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  forgetAccountEpochs();
+});
 
 describe("the revocation at Google", () => {
   it("is tried again within the request when Google doesn't answer", async () => {
@@ -201,5 +205,166 @@ describe("POST /auth/logout-all", () => {
     expect(calls).toHaveLength(1);
     expect(body).toEqual({ ok: true, revokedAtGoogle: true });
     expect(toAccount).toEqual([{ sub: "sub-1" }]);
+  });
+});
+
+/** the account guard's /epoch: answers in turn (an epoch, or an error to throw) */
+const guardOf = (...answers: (number | Error)[]) => {
+  const asked: string[] = [];
+  return {
+    asked,
+    ns: {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        fetch: async (url: string) => {
+          if (String(url).endsWith("/logout-all")) {
+            return Response.json({ epoch: Number(answers[0]) });
+          }
+          asked.push(name);
+          const next = answers.length > 1 ? answers.shift()! : answers[0];
+          if (next instanceof Error) {
+            throw next;
+          }
+          return Response.json({ epoch: next });
+        },
+      }),
+    },
+  };
+};
+
+const retryable = (message: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(message), { retryable: true, ...extra });
+
+describe("the account guard's epoch, asked", () => {
+  it("tries again after a transient error of the object, with a fresh stub", async () => {
+    const guard = guardOf(retryable("Network connection lost."), 42);
+    expect(await accountEpochOf({ ...authEnv(), ACCOUNT: guard.ns } as any, "sub-1", undefined, [0, 0])).toBe(42);
+    expect(guard.asked).toEqual(["sub-1", "sub-1"]);
+  });
+
+  it("gives up on a real failure at once, and after the last transient one (null: callers fail closed)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const real = guardOf(new Error("boom"), 1);
+    expect(await accountEpochOf({ ...authEnv(), ACCOUNT: real.ns } as any, "sub-1", undefined, [0, 0])).toBeNull();
+    expect(real.asked).toHaveLength(1);
+    const overloaded = guardOf(retryable("Durable Object is overloaded.", { overloaded: true }), 1);
+    expect(await accountEpochOf({ ...authEnv(), ACCOUNT: overloaded.ns } as any, "sub-1", undefined, [0, 0])).toBeNull();
+    expect(overloaded.asked).toHaveLength(1);
+    const flaky = guardOf(retryable("reset"));
+    expect(await accountEpochOf({ ...authEnv(), ACCOUNT: flaky.ns } as any, "sub-1", undefined, [0, 0])).toBeNull();
+    expect(flaky.asked).toHaveLength(3);
+  });
+});
+
+describe("agents' tokens and sign out everywhere (SERVER_STATE off)", () => {
+  const ORIGIN = "https://kurviq.com";
+  const REDIRECT = "http://localhost:1234/callback";
+  const verifier = "v".repeat(50);
+
+  const pairings = () => ({
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: async () => new Response(null, { status: 200 }) }),
+  });
+
+  /** an agent allowed by a browser signed in at `iat` (or signed out: iat null); its tokens */
+  const allow = async (env: any, iat: number | null) => {
+    const call = (path: string, init: RequestInit) => handleOAuth(new Request(`${ORIGIN}${path}`, init), env).then((res) => res!);
+    const registered = await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ redirect_uris: [REDIRECT] }) })).json();
+    const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+    const cookie =
+      iat === null
+        ? {}
+        : {
+            Cookie: `kq_google=${await seal(env, { a: "a", ae: Date.now() + 3_600_000, r: "r", user: { email: "a@example.test" }, drive: true, sub: "sub-1", iat }, "kq_google")}`,
+          };
+    const approved = await (
+      await call("/oauth/approve", {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/json", ...cookie },
+        body: JSON.stringify({ client_id: registered.client_id, redirect_uri: REDIRECT, key: "k".repeat(32), code_challenge: challenge }),
+      })
+    ).json();
+    const code = new URL(approved.redirect).searchParams.get("code")!;
+    const form = (params: Record<string, string>) => ({
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(params),
+    });
+    const tokens = await call("/oauth/token", form({ grant_type: "authorization_code", code, client_id: registered.client_id, redirect_uri: REDIRECT, code_verifier: verifier }));
+    const body = await tokens.json();
+    const refresh = (token = body.refresh_token) => call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: token, client_id: registered.client_id }));
+    return { status: tokens.status, access: body.access_token as string, refresh };
+  };
+
+  const bearer = (token: string) => new Request(`${ORIGIN}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+
+  it("ends the tokens of an agent allowed by a signed-in browser, refresh and upload address included", async () => {
+    const guard = guardOf(0);
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guard.ns };
+    const agent = await allow(env, 1_000);
+    expect(agent.status).toBe(200);
+    const grant = await bearerGrant(bearer(agent.access), env);
+    expect(grant).toMatchObject({ p: expect.any(String), s: "sub-1", i: 1_000 });
+    const upload = await uploadToken(env, grant as any);
+    expect(await uploadPairing(env, upload)).toBe((grant as any).p);
+    const refreshed = await agent.refresh();
+    expect(refreshed.status).toBe(200);
+    const next = await refreshed.json();
+
+    // sign out everywhere (this isolate notes the new epoch at once)
+    noteAccountEpoch("sub-1", 2_000);
+    expect(await bearerGrant(bearer(agent.access), env)).toBe("invalid");
+    expect(await bearerGrant(bearer(next.access_token), env)).toBe("invalid");
+    expect(await uploadPairing(env, upload)).toBeNull();
+    const refused = await agent.refresh(next.refresh_token);
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toBe("invalid_grant");
+  });
+
+  it("a browser signed in after the sign out everywhere allows agents again", async () => {
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guardOf(2_000).ns };
+    const agent = await allow(env, 3_000);
+    expect(await bearerGrant(bearer(agent.access), env)).toMatchObject({ s: "sub-1" });
+  });
+
+  it("a code allowed by a session that sign out everywhere ended gives no tokens", async () => {
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guardOf(2_000).ns };
+    const agent = await allow(env, 1_000);
+    expect(agent.status).toBe(400);
+  });
+
+  it("an agent allowed signed out is bound to no account and never asks the guard", async () => {
+    const guard = guardOf(new Error("guard down"));
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guard.ns };
+    const agent = await allow(env, null);
+    const grant = await bearerGrant(bearer(agent.access), env);
+    expect(grant).toEqual({ p: expect.any(String) });
+    expect((await agent.refresh()).status).toBe(200);
+    expect(guard.asked).toEqual([]);
+  });
+
+  it("the guard can't be asked: 'unknown' and 503, never 'signed out'", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guardOf(0).ns };
+    const agent = await allow(env, 1_000);
+    forgetAccountEpochs();
+    env.ACCOUNT = guardOf(new Error("guard down")).ns;
+    expect(await bearerGrant(bearer(agent.access), env)).toBe("unknown");
+    const refresh = await agent.refresh();
+    expect(refresh.status).toBe(503);
+  });
+
+  it("asks the guard once per few seconds per account (cached in the isolate)", async () => {
+    const guard = guardOf(0);
+    const env: any = { ...authEnv(), PAIRING: pairings(), ACCOUNT: guard.ns };
+    const agent = await allow(env, 1_000);
+    const before = guard.asked.length;
+    for (let i = 0; i < 5; i++) {
+      expect(await bearerGrant(bearer(agent.access), env)).toMatchObject({ s: "sub-1" });
+    }
+    expect(guard.asked.length - before).toBe(0);
+    const later = Date.now() + 6_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    await bearerGrant(bearer(agent.access), env);
+    expect(guard.asked.length - before).toBe(1);
   });
 });

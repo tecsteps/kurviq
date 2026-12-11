@@ -5,6 +5,8 @@
 import { spaceAccountOf } from "../spaces";
 import { currentSpace } from "../storage";
 
+import { readsAnswer } from "../comments/cloudReads";
+
 import type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
 
 export type { CloudRole, LinkAccess, MemberRole } from "./cloudShareRules";
@@ -57,8 +59,8 @@ export const cloudSharing = {
     request<CloudSharing>(`${base(sceneId)}/members?email=${encodeURIComponent(email)}`, { method: "DELETE" }, fetchImpl),
   set: (sceneId: string, change: { linkAccess?: LinkAccess; membersEnabled?: boolean }, fetchImpl?: Fetch) =>
     request<CloudSharing>(`${base(sceneId)}/sharing`, { method: "PATCH", body: JSON.stringify(change) }, fetchImpl),
-  /** the comment threads seen (thread id → time of its newest comment seen) */
-  reads: async (sceneId: string, fetchImpl?: Fetch) => (await request<{ threads: Record<string, number> }>(`${base(sceneId)}/reads`, {}, fetchImpl)).threads,
+  /** the comment threads seen (thread id → time of its newest comment seen), and since when unread ones count (null: not kept) */
+  reads: async (sceneId: string, fetchImpl?: Fetch) => readsAnswer(await request<{ threads?: unknown; since?: unknown }>(`${base(sceneId)}/reads`, {}, fetchImpl)),
   markRead: (sceneId: string, threads: Record<string, number>, fetchImpl?: Fetch) =>
     request<{ ok: true }>(`${base(sceneId)}/reads`, { method: "PUT", body: JSON.stringify({ threads }) }, fetchImpl),
   /** its short link kurviq.com/pub/<name> (null: none), the asking person's role, the link access */

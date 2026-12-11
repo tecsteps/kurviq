@@ -85,6 +85,8 @@ import {
 
 import { ImportDialogHost, importAvailable, showImport } from "./online/importUI";
 import { SettingsDialogHost, SettingsMenuEntry, settingsAvailable } from "./online/settingsUI";
+import { TrashDialogHost, TrashMenuEntry, trashAvailable } from "./online/trashUI";
+import { panelRouteOf, panelSearch, showPanel, subscribePanelRoute } from "./panelRoute";
 import { LaunchHost } from "./online/launchUI";
 
 import type { Activity, SceneListItem, ScenesState, SyncStatus } from "./controller";
@@ -406,9 +408,18 @@ export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => {
   const currentItem = list.find((item) => item.name === current);
   const status = currentItem?.status ?? "untitled";
   const offline = isOffline(state);
-  const [panel, setPanel] = useState<null | "switch" | "scene" | "drive">(null);
+  // the scene's panel has an address (?panel=scene, ./panelRoute.ts); the scene list and Drive drop down in place
+  const route = panelRouteOf(useSyncExternalStore(subscribePanelRoute, panelSearch));
+  const [dropdown, setDropdown] = useState<null | "switch" | "drive">(null);
+  const panel = route.scene ? "scene" : dropdown;
+  const setPanel = (next: null | "switch" | "scene" | "drive") => {
+    setDropdown(next === "scene" ? null : next);
+    if ((next === "scene") !== route.scene) {
+      showPanel(next === "scene" ? { scene: true, version: null } : null);
+    }
+  };
   const open = panel === "switch";
-  const toggleSwitcher = () => setPanel((value) => (value ? null : "switch"));
+  const toggleSwitcher = () => setPanel(panel ? null : "switch");
 
   return (
     <div className="scenes-switcher">
@@ -427,7 +438,7 @@ export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => {
         </button>
         {currentItem && current !== null && (
           <QuickTip tip="Manage this scene: save, rename, share, history" className="scenes-pill__pen" label={false}>
-            <button type="button" className="scenes-switcher__pen" aria-label={`Manage “${current}”`} onClick={() => setPanel((value) => (value === "scene" ? null : "scene"))}>
+            <button type="button" className="scenes-switcher__pen" aria-label={`Manage “${current}”`} onClick={() => setPanel(panel === "scene" ? null : "scene")}>
               {ManagePenIcon}
             </button>
           </QuickTip>
@@ -953,6 +964,7 @@ const SceneSwitcher = ({
         </button>
       )}
       {settingsAvailable() && <SettingsMenuEntry onClose={onClose} icon={DriveIcon} />}
+      {trashAvailable() && <TrashMenuEntry onClose={onClose} icon={TrashIcon} />}
       <button type="button" className="scenes-switcher__manage" onClick={onDrive}>
         <span className="scenes-switcher__manage-icon">{DriveIcon}</span> Google Drive…
       </button>
@@ -1346,13 +1358,15 @@ const when = (iso: string | null, now: number) => {
   return new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 
-/** the scene's versions in Drive; one can be looked at and restored */
+/** the scene's versions in Drive; one can be looked at (its address: ?panel=scene&history=<id>) and restored */
 const SceneHistory = ({ item }: { item: SceneListItem }) => {
   const name = item.name!;
   const now = useNow(30000);
   const [versions, setVersions] = useState<HomeHistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  // the version opened: from the address, so reload, Back and links show it again
+  const open = panelRouteOf(useSyncExternalStore(subscribePanelRoute, panelSearch)).version;
+  const setOpen = (id: string | null) => showPanel({ scene: true, version: id });
   const [preview, setPreview] = useState<{ id: string; json?: string; url?: string; error?: string } | null>(null);
   const [restored, setRestored] = useState<string | null>(null);
   const [all, setAll] = useState(false);
@@ -1379,12 +1393,9 @@ const SceneHistory = ({ item }: { item: SceneListItem }) => {
     [preview],
   );
 
-  const show = async (version: HomeHistoryEntry) => {
-    if (open === version.id) {
-      setOpen(null);
-      return;
-    }
-    setOpen(version.id);
+  const show = (version: HomeHistoryEntry) => setOpen(open === version.id ? null : version.id);
+
+  const loadPreview = async (version: HomeHistoryEntry) => {
     setPreview({ id: version.id });
     try {
       const json = await scenesController.loadVersion(name, version);
@@ -1403,6 +1414,21 @@ const SceneHistory = ({ item }: { item: SceneListItem }) => {
     }
   };
 
+  // the version the address names: its preview (again after a reload or Back), the whole list if it is further down
+  const opened = versions?.find((version) => version.id === open) ?? null;
+  useEffect(() => {
+    if (!opened) {
+      return;
+    }
+    if ((versions ?? []).indexOf(opened) >= 8) {
+      setAll(true);
+    }
+    if (preview?.id !== opened.id) {
+      loadPreview(opened).catch(() => {});
+    }
+    // only when another version is opened (a new list keeps the preview of the same one)
+  }, [opened]);
+
   const restore = (version: HomeHistoryEntry, json: string) => {
     const date = version.at ? new Date(version.at).toLocaleString() : "this version";
     if (!window.confirm(`Restore “${name}” as of ${date}?\n\nThe canvas shows that version again; undo with ⌘Z. It is saved as a new version, so nothing in the history is lost.`)) {
@@ -1410,7 +1436,7 @@ const SceneHistory = ({ item }: { item: SceneListItem }) => {
     }
     scenesController.restoreVersion(json);
     setRestored(`Restored the version of ${date}. Undo with ⌘Z.`);
-    setOpen(null);
+    showPanel({ scene: true, version: null }, "replace");
   };
 
   if (error) {
@@ -1763,6 +1789,7 @@ export const ScenesSidebar = () => {
       <DriveDialogs />
       {IS_ONLINE && <ImportDialogHost />}
       {IS_ONLINE && <SettingsDialogHost />}
+      {IS_ONLINE && <TrashDialogHost />}
       {IS_ONLINE && <LaunchHost />}
       {IS_ONLINE && <DriveNewHost />}
       <ReadOnlyGuard />

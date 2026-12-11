@@ -163,9 +163,10 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
       // open to this account through the link: its version comes with its first load
       const linked = await sceneById(only);
       if (!linked) {
-        // removed, or the link switched off: the scene stays as it was here, nothing is synced (and nothing deleted)
+        // removed, or the link switched off: the scene stays as it was here, read only, nothing is synced (and nothing deleted)
         status.lastError = NO_ACCESS_TEXT;
-        throw homeError(NO_ACCESS_TEXT, 403);
+        status.readOnly = NO_ACCESS_TEXT;
+        throw homeError(NO_ACCESS_TEXT, 403, { readOnly: true });
       }
       list.push(linked);
     }

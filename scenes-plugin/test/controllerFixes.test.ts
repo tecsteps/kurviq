@@ -327,3 +327,24 @@ describe("a scene holding another open tab's unsent work (cloud live, liveHooks.
     expect(controller.statusOf("A")).toBe("synced");
   });
 });
+
+describe("a scene whose access is gone (QA: a removed person kept an editable scene)", () => {
+  it("the home's listing refused with readOnly: the scene is read only here (no push, no comments), until access is back", async () => {
+    const { controller, drive, editor } = await controllerHarness({ setup: (parts) => syncedScene(parts, "A", [el("a1")]) });
+    await controller.open("A");
+    await controller.syncNow({ refresh: true });
+    expect(controller.canComment()).toBe(true);
+    drive.fail.list = Object.assign(new Error("You no longer have access to this scene"), { status: 403, readOnly: true });
+    await controller.syncNow({ refresh: true });
+    expect(controller.getState().sync.readOnly).toBe("You no longer have access to this scene");
+    expect(controller.canComment()).toBe(false);
+    editor.draw(el("mine"));
+    drive.fail.list = Object.assign(new Error("You no longer have access to this scene"), { status: 403, readOnly: true });
+    drive.calls.length = 0;
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(drive.calls).not.toContain("save");
+    await controller.syncNow({ refresh: true }); // access back: the listing answers again
+    expect(controller.getState().sync.readOnly).toBeNull();
+  });
+});

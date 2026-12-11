@@ -194,7 +194,20 @@ const readReads = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, sceneI
   const me = await requireUser(ctx, id);
   const { scene } = await sceneAllowed(ctx, sceneId, me, "reads.read");
   const rows = await ctx.sql<{ thread_id: string; seen_u: number }[]>`select thread_id, seen_u from comment_reads where user_id = ${me.id} and scene_id = ${scene.id}`;
-  json(res, 200, { threads: Object.fromEntries(rows.map((row) => [row.thread_id, row.seen_u])) });
+  json(res, 200, { threads: Object.fromEntries(rows.map((row) => [row.thread_id, row.seen_u])), since: await readsSince(ctx, scene, me.id) });
+};
+
+/**
+ * Since when the person's unread threads count in a scene (ms; null: not
+ * kept, e.g. only through its link): as the scene list's counts
+ * (unreadThreads), the same on every device.
+ */
+const readsSince = async (ctx: Ctx, scene: SceneRow, userId: string): Promise<number | null> => {
+  const [row] =
+    scene.owner_id === userId
+      ? await ctx.sql<{ since: Date }[]>`select created_at as since from users where id = ${userId}`
+      : await ctx.sql<{ since: Date }[]>`select created_at as since from scene_members where scene_id = ${scene.id} and user_id = ${userId}`;
+  return row ? row.since.getTime() : null;
 };
 
 /** the threads of a "seen" call, checked (thread id → time in ms) */

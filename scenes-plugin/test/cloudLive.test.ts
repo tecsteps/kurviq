@@ -554,8 +554,12 @@ describe("live presence", () => {
   it("z-order, missing images, backoff, url", () => {
     expect([rect("b", { index: "a1" }), rect("a", { index: "a1" }), rect("c", { index: "a0" })].sort(byIndex).map((e) => e.id)).toEqual(["c", "a", "b"]);
     expect(missingFiles([{ type: "image", fileId: "f1" }, { type: "image", fileId: "f2" }, { type: "image", fileId: "f3", isDeleted: true }], (id) => id === "f2")).toEqual(["f1"]);
-    expect(backoff(0, () => 0)).toBe(250);
     expect(backoff(20, () => 1)).toBe(30_000);
+    // QA: 2.5 s of server restart showed "reconnecting" for 10 s; the first retries come quickly now (0.5 s, 1 s, 2 s, ±25 %)
+    expect([1, 2, 3].map((attempt) => backoff(attempt, () => 0.5))).toEqual([500, 1_000, 2_000]);
+    expect([1, 2, 3].map((attempt) => [backoff(attempt, () => 0), backoff(attempt, () => 1)])).toEqual([[375, 625], [750, 1_250], [1_500, 2_500]]);
+    // then the doubling curve with jitter as before (no hammering of a server that stays down)
+    expect([4, 5, 6, 7, 8].map((attempt) => [backoff(attempt, () => 0), backoff(attempt, () => 1)])).toEqual([[2_000, 4_000], [2_000, 4_000], [4_000, 8_000], [8_000, 16_000], [15_000, 30_000]]);
     expect(liveUrl({ protocol: "https:", host: "kurviq.com" }, "abc")).toBe("wss://kurviq.com/api/scenes/abc/live");
     expect(liveUrl({ protocol: "http:", host: "localhost:8790" }, "abc")).toBe("ws://localhost:8790/api/scenes/abc/live");
   });

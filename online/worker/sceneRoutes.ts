@@ -14,6 +14,7 @@
 
 import {
   accountEpochOf,
+  noteAccountEpoch,
   clearSessionCookie,
   cookieSession,
   readCookieOf,
@@ -285,7 +286,11 @@ const logoutAllServer = async (ctx: Ctx) => {
 
 /** the account guard's epoch goes up: every session and relay ticket from before ends */
 const raiseEpoch = async (ctx: Ctx, sub: string, revoked: boolean) => {
-  await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
+  const raised = await accountStub(ctx.env, sub).fetch("https://account/logout-all", { method: "POST", body: JSON.stringify({ sub }) });
+  const epoch = ((await raised.json().catch(() => ({}))) as { epoch?: unknown }).epoch;
+  if (typeof epoch === "number") {
+    noteAccountEpoch(sub, epoch); // this isolate ends the account's agents at once (cachedAccountEpoch)
+  }
   return answer(ctx, 200, logoutAllAnswer(revoked));
 };
 

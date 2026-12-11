@@ -15,6 +15,7 @@ import { pubNameFromPath } from "./online/pubName";
 import { isPublicScene, publicScene } from "./publicScene";
 import { deck } from "./deck";
 import { getSlides } from "./slides";
+import { dropPanelVersion } from "./panelRoute";
 
 /** short links: name → file id (null: none). The page names its file (meta kurviq-pub, see online/worker/shared.ts) */
 const pubFiles = new Map<string, string | null>();
@@ -301,8 +302,9 @@ export const connectRouter = async () => {
     if (cloudShare.get() !== null && cloudShare.get() !== current) {
       cloudShare.fromUrl(null); // the share dialog was another scene's
     }
-    // another scene: the slide number was the last one's
+    // another scene: the slide number (and a version opened in its History) was the last one's
     setSlideParam(null);
+    dropPanelVersion();
     // a rename or a delete replaces the URL: Back must not lead to a name that is gone (it would create it anew)
     syncUrl(urlMode);
   });

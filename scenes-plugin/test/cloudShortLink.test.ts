@@ -207,6 +207,19 @@ describe("a cloud scene's short link in the Worker (SERVER_STATE off: D1)", () =
     expect(await call("PUT", { name: "link-talk" })).toMatchObject({ status: 403 });
   });
 
+  it("a refused claim has its body read all the same (unread, wrangler dev broke the connection's next request: a 503)", async () => {
+    server(null);
+    const session = { a: "t", ae: Date.now() + 60_000, r: "r", drive: false, sub: "sub-1", user: { email: "stranger@example.com", name: "S", verified: true } };
+    const url = new URL(`${ORIGIN}/api/scenes/${SCENE}/short-link`);
+    const request = new Request(url, {
+      method: "PUT",
+      headers: { Cookie: `kq_google=${await seal(env, session, "kq_google")}`, Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "stolen-name" }),
+    });
+    expect((await handleCloud(request, env, url))!.status).toBe(404);
+    expect(request.bodyUsed).toBe(true);
+  });
+
   it("changes come only from Kurviq's pages", async () => {
     server("owner");
     expect(await call("PUT", { name: "evil-talk" }, "https://evil.example")).toMatchObject({ status: 403 });

@@ -234,9 +234,8 @@ const shortLinkFacts = async (request: Request, env: CloudEnv, url: URL, user: E
   return facts && typeof facts.role === "string" ? { ...facts, entry: typeof facts.entry === "string" ? facts.entry : null } : answer(502, { error: "Kurviq's server can't be reached right now", offline: true });
 };
 
-/** PUT {name}: the scene's short link claimed in D1 */
-const claimCloudShortLink = async (request: Request, db: D1, sceneId: string) => {
-  const read = await readJson(request, MAX_SHORT_LINK_BODY);
+/** PUT {name}: the scene's short link claimed in D1 (the body read before anything is answered) */
+const claimCloudShortLink = async (read: Awaited<ReturnType<typeof readJson>>, db: D1, sceneId: string) => {
   if (read === "too-big") {
     return answer(413, { error: "Too long" });
   }
@@ -259,6 +258,9 @@ const cloudShortLink = async (request: Request, env: CloudEnv, url: URL, user: E
   if (!["GET", "PUT", "DELETE"].includes(request.method)) {
     return answer(405, { error: "Not allowed" });
   }
+  // a claim's body is read first: answered (a refusal) with its body unread, the local runtime (wrangler dev) broke the
+  // connection's next request ("Your worker restarted mid-request", a 503)
+  const claim = request.method === "PUT" ? await readJson(request, MAX_SHORT_LINK_BODY) : null;
   const facts = await shortLinkFacts(request, env, url, user);
   if (facts instanceof Response) {
     return facts;
@@ -278,7 +280,7 @@ const cloudShortLink = async (request: Request, env: CloudEnv, url: URL, user: E
     await freePubIn(db, sceneId);
     return answer(200, { name: null });
   }
-  return claimCloudShortLink(request, db, sceneId);
+  return claimCloudShortLink(claim ?? "invalid", db, sceneId);
 };
 
 /**

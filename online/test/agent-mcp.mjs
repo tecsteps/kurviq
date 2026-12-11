@@ -239,5 +239,87 @@ if (SERVER && process.env.DATABASE_URL) {
   await sql.end();
 }
 
+// ---- through the Worker with the fake Google (any SERVER_STATE): sign out everywhere from another browser ends
+// the agent a signed-in browser allowed, its refresh token and upload address too; an agent allowed signed out stays
+/** a cookie jar for one browser */
+const jarOf = () => {
+  const jar = {};
+  return {
+    cookie: () => Object.entries(jar).map(([name, value]) => `${name}=${value}`).join("; "),
+    take(res) {
+      for (const line of res.headers.getSetCookie()) {
+        const [pair] = line.split(";");
+        const at = pair.indexOf("=");
+        if (/Max-Age=0/i.test(line)) {
+          delete jar[pair.slice(0, at)];
+        } else {
+          jar[pair.slice(0, at)] = pair.slice(at + 1);
+        }
+      }
+    },
+  };
+};
+/** a browser signed in with the fake Google as `email` (null: this Worker has no fake Google) */
+const browserSignIn = async (email) => {
+  const jar = jarOf();
+  let res = await fetch(`${BASE}/auth/login?return=/`, { redirect: "manual" }); // NOSONAR S7044: the test's own server under test
+  jar.take(res);
+  let location = res.headers.get("Location");
+  if (!location || new URL(location, BASE).origin !== new URL(BASE).origin) {
+    return null;
+  }
+  for (let i = 0; i < 8 && location; i++) {
+    const next = new URL(location, BASE);
+    if (next.origin !== new URL(BASE).origin) {
+      break;
+    }
+    if (next.pathname.endsWith("/oauth/authorize")) {
+      next.pathname = next.pathname.replace("authorize", "approve");
+      next.searchParams.set("email", email);
+    }
+    res = await fetch(next, { redirect: "manual", headers: { Cookie: jar.cookie() } }); // NOSONAR S9382, S7044: the sign-in's redirects in order, against the server under test
+    jar.take(res);
+    location = res.headers.get("Location");
+    // (a second sign-in of the account asks Google again: back to the authorize page)
+    if (next.pathname === "/auth/callback" && !(location ?? "").includes("/oauth/authorize")) {
+      break;
+    }
+  }
+  return jar;
+};
+if (!SERVER) {
+  const email = `everywhere${Date.now() % 100000}@example.com`;
+  const web1 = await browserSignIn(email);
+  const web2 = web1 && (await browserSignIn(email));
+  if (web1 && web2) {
+    const key3 = b64url(randomBytes(24));
+    const bound = await signIn(key3, web1.cookie());
+    const tab3 = await openTab(key3);
+    const before = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
+    ok(/"connected": ?true/.test(toolText(before)), "Worker: an agent allowed by a signed-in browser works", toolText(before).slice(0, 200));
+    const readMe3 = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "read_me", arguments: {} });
+    const upload3 = /(https?:\/\/[^\s"'`)]+\/mcp\/upload\/[^\s"'`)]+)/.exec(toolText(readMe3))?.[1];
+    const everywhere = await call("POST", "/auth/logout-all", { headers: { Origin: ORIGIN, "Content-Type": "application/json", Cookie: web2.cookie() }, body: "{}" });
+    ok(everywhere.status === 200, "Worker: sign out everywhere from another browser", everywhere.json ?? everywhere.text.slice(0, 200));
+    // other isolates see the new epoch within a few seconds (cached per isolate); wrangler dev has one
+    const after = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
+    ok(after.status === 401 && after.json?.error === "invalid_token", "Worker: after sign out everywhere the agent's token is refused", { status: after.status, body: after.text.slice(0, 200) });
+    const refreshAfter = await bound.refresh(bound.tokens.json?.refresh_token);
+    ok(refreshAfter.status === 400 && refreshAfter.json?.error === "invalid_grant", "Worker: and so is its refresh token", refreshAfter.json);
+    if (upload3) {
+      const uploadAfter = await call("POST", new URL(upload3).pathname, { headers: { "Content-Type": "image/svg+xml" }, body: "<svg xmlns='http://www.w3.org/2000/svg'/>" });
+      ok(uploadAfter.status === 404, "Worker: and its upload address", uploadAfter.status);
+    }
+    const unbound = await mcp(token, "tools/list");
+    ok(unbound.status === 200, "Worker: an agent allowed signed out is not affected", unbound.status);
+    const web3 = await browserSignIn(email);
+    const again = await signIn(b64url(randomBytes(24)), web3.cookie());
+    ok(again.tokens.status === 200 && (await mcp(again.tokens.json?.access_token, "tools/list")).status === 200, "Worker: signed in again, a newly allowed agent works", again.tokens.json);
+    tab3.ws.close();
+  } else {
+    console.log("(no fake Google on this Worker: sign out everywhere through the Worker not checked)");
+  }
+}
+
 console.log(failures ? `\n${failures} FAILED` : "\nall good");
 process.exit(failures ? 1 : 0);

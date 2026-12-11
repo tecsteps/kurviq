@@ -86,6 +86,7 @@ import { deck, isDeck } from "../deck";
 import { appVersion, isAutoReloading, reloadApp } from "./version";
 import { openPublicScene } from "../router";
 import { linkHint } from "./linkHint";
+import { guardedViewMode, liveRole } from "./liveRole";
 
 import { cloudShare } from "./cloudShareRoute";
 import { cloudSceneLink } from "./cloudSharing";
@@ -1498,10 +1499,17 @@ export const ReadOnlyGuard = () => {
   const { sync, checking } = useSyncExternalStore(scenesController.subscribe, scenesController.getState);
   const current = useSyncExternalStore(scenesController.subscribe, () => scenesController.getState().current);
   const readOnly = sync.readOnly && !(current && scenesController.isLocalOnly(current)) ? sync.readOnly : null;
+  // the view mode this bar switched on goes off again once the scene may be changed here (a reader made an editor)
+  const held = useRef(false);
   useEffect(() => {
     const api = scenesController.getApi();
-    if (readOnly && api && !api.getAppState().viewModeEnabled) {
-      api.updateScene({ appState: { viewModeEnabled: true } });
+    if (!api) {
+      return;
+    }
+    const next = guardedViewMode(!!readOnly, held.current, liveRole.get());
+    held.current = next.held;
+    if (next.set !== null && api.getAppState().viewModeEnabled !== next.set) {
+      api.updateScene({ appState: { viewModeEnabled: next.set } });
     }
   }, [readOnly, checking, current]);
   return readOnly ? (

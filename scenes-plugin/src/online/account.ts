@@ -7,6 +7,7 @@
 // Addresses (RESTful: reload, Back and links work):
 //   ?dialog=settings&view=export          what the download holds, and the download
 //   ?dialog=settings&view=delete-account  the deletion, confirmed by typing the email
+//   ?dialog=settings&view=sign-out-everywhere  ends every sign-in of the account, after a confirmation
 //   ?dialog=cloud-move                    the move into Kurviq cloud (from the banner)
 
 /** the version of the privacy terms the banner asks to agree to (the privacy page's date) */
@@ -96,7 +97,9 @@ export const confirmsEmail = (typed: string, email: string | null | undefined) =
 // the addresses
 // -----------------------------------------------------------------------------
 
-export type SettingsView = "main" | "export" | "delete-account";
+export type SettingsView = "main" | "export" | "delete-account" | "sign-out-everywhere";
+
+const SETTINGS_VIEWS: ReadonlySet<string> = new Set<SettingsView>(["export", "delete-account", "sign-out-everywhere"]);
 
 /** the Settings view the address shows (null: Settings closed) */
 export const settingsViewOf = (search: string): SettingsView | null => {
@@ -105,7 +108,7 @@ export const settingsViewOf = (search: string): SettingsView | null => {
     return null;
   }
   const view = params.get("view");
-  return view === "export" || view === "delete-account" ? view : "main";
+  return view && SETTINGS_VIEWS.has(view) ? (view as SettingsView) : "main";
 };
 
 /** the address's query with `dialog` (and its `view`) set, or both removed (null) */

@@ -295,7 +295,18 @@ describe.skipIf(!BASE)("in Postgres", () => {
     await sql`insert into feedback (created_at, kind, title, text, source, sender) values (${old}, 'bug', 'old one', 'very old report', 'app', 'h1'), (${yesterday}, 'bug', 'recent', 'a recent report', 'app', 'h2')`;
     await sql`insert into contact_messages (created_at, email, message, sender) values (${new Date(now - 400 * 86_400_000)}, 'x@example.com', 'old', 'h3'), (${yesterday}, 'y@example.com', 'new', 'h4')`;
     await sql`insert into oauth_codes_used (code_id, expires_at) values ('gone-code-1234567', ${new Date(now - 1000)}), ('kept-code-1234567', ${new Date(now + 60_000)})`;
+    // the trash: 31 days in it goes for good (with its short link), 29 days and not trashed stay
+    const [owner] = await sql<{ id: string }[]>`insert into users (google_sub, email) values ('trash-owner', 't@example.com') returning id`;
+    const trashed = async (name: string, days: number | null) =>
+      (await sql<{ id: string }[]>`insert into scenes (owner_id, name, name_key, trashed_at) values (${owner.id}, ${name}, ${name.toLowerCase()}, ${days === null ? null : new Date(now - days * 86_400_000)}) returning id`)[0].id;
+    const expired = await trashed("Expired", 31);
+    await trashed("Recent", 29);
+    await trashed("Kept", null);
+    await sql`insert into pub_links (name, file_id) values ('expired-talk', ${expired})`;
     const done = await runRetention(sql, now);
+    expect(done.trash).toBe("deleted 1");
+    expect((await sql<{ name: string }[]>`select name from scenes where owner_id = ${owner.id} order by name`).map((row) => row.name)).toEqual(["Kept", "Recent"]);
+    expect(await sql`select 1 from pub_links where name = 'expired-talk'`).toHaveLength(0);
     expect(done.feedback).toMatch(/^deleted 1, sender removed from /);
     expect(done.contact_messages).toMatch(/^deleted 1, /);
     expect(await sql`select 1 from feedback where title = 'old one'`).toHaveLength(0);

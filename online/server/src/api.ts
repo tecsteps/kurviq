@@ -42,6 +42,7 @@ import {
   scenesOf,
   setLinkAccess,
   stateAt,
+  TRASH_DAYS,
   trashedScenesOf,
   trashScene,
   usageOf,
@@ -128,6 +129,8 @@ const listed = (row: SceneRow & { role: Role; owner_email: string; owner_name: s
   linkAccess: row.link_access,
   shared: row.owner_id !== me.id,
   owner: { email: row.owner_email, name: row.owner_name },
+  // in the trash: since when, and when it is deleted for good (./retention.ts)
+  ...(row.trashed_at ? { trashedAt: row.trashed_at.toISOString(), deleteAt: new Date(row.trashed_at.getTime() + TRASH_DAYS * 86_400_000).toISOString() } : {}),
 });
 
 /** what one account may keep (images, scenes); checked before anything is added (the app shows them in Settings) */

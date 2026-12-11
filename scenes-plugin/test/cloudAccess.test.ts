@@ -20,9 +20,9 @@ import { Room } from "../../online/server/src/room/room";
 import { cloudSceneSpace, isCloudSceneId, isCloudSpace, ownSpaceTarget, pickSpace, sharedCloudIdOf } from "../src/spaces";
 import { cloudSceneLink, isShareSuffix, memberNote, sharedCloudEntries, sharingRights, splitShare } from "../src/online/cloudShareRules";
 import { cloudPublicVersion, readCloudPublic } from "../src/online/cloudPublic";
-import { cloudReadsOf } from "../src/comments/cloudReads";
-import { mergeSeen } from "../src/comments/listRules";
-import { agentEditRefusal } from "../src/online/liveRole";
+import { cloudReadsOf, readsAnswer } from "../src/comments/cloudReads";
+import { isUnread, mergeSeen, withSince } from "../src/comments/listRules";
+import { agentEditRefusal, guardedViewMode } from "../src/online/liveRole";
 import { cloudHomeOf, NO_ACCESS_TEXT, READ_ONLY_TEXT } from "../src/homes/cloud";
 import matrixFile from "../../online/server/test/permissionMatrix.json";
 
@@ -249,14 +249,28 @@ describe("comment reads across devices", () => {
   });
   it("sends and reads them only for cloud scenes", async () => {
     const sent: Array<[string, Record<string, number>]> = [];
-    const deps = { cloud: true, idOf: async (name: string) => (name === "Plan" ? "id-1" : null), reads: async () => ({ t: 4 }), markRead: async (sceneId: string, threads: Record<string, number>) => sent.push([sceneId, threads]) };
+    const deps = { cloud: true, idOf: async (name: string) => (name === "Plan" ? "id-1" : null), reads: async () => ({ threads: { t: 4 }, since: 100 }), markRead: async (sceneId: string, threads: Record<string, number>) => sent.push([sceneId, threads]) };
     const reads = cloudReadsOf(deps);
-    expect(await reads.pull("Plan")).toEqual({ t: 4 });
-    expect(await reads.pull("Other")).toEqual({});
+    expect(await reads.pull("Plan")).toEqual({ threads: { t: 4 }, since: 100 });
+    expect(await reads.pull("Other")).toEqual({ threads: {}, since: null });
     await reads.push("Plan", "t", 7);
     expect(sent).toEqual([["id-1", { t: 7 }]]);
     const local = cloudReadsOf({ ...deps, cloud: false });
-    expect(await local.pull("Plan")).toEqual({});
+    expect(await local.pull("Plan")).toEqual({ threads: {}, since: null });
+  });
+  it("a thread never opened is unread since the account got the scene, on every device (QA: read on a new device)", () => {
+    const thread = { id: "t1", root: { id: "t1", thread: "t1", by: { name: "B", key: "kb" }, text: "hi", at: 2_000, u: 2_000 }, replies: [], resolved: false, last: 2_000 } as any;
+    const me = { key: "ka", name: "A", email: null };
+    const newDevice = { since: 5_000, threads: {} }; // this browser keeps track from after the thread was written
+    expect(isUnread(thread, me, newDevice)).toBe(false);
+    expect(isUnread(thread, me, withSince(newDevice, 1_000))).toBe(true); // the server's since: the account got the scene at 1000
+    expect(isUnread(thread, me, withSince({ since: 5_000, threads: { t1: 2_000 } }, 1_000))).toBe(false); // opened on another device
+    expect(withSince(newDevice, null)).toBe(newDevice); // not a cloud scene: this browser's own start
+  });
+  it("the reads API answers the threads and since when", () => {
+    expect(readsAnswer({ threads: { t: 4 }, since: 1_234 })).toEqual({ threads: { t: 4 }, since: 1_234 });
+    expect(readsAnswer({ threads: {} })).toEqual({ threads: {}, since: null }); // an older server
+    expect(readsAnswer({ since: "x" })).toEqual({ threads: {}, since: null });
   });
 });
 
@@ -305,7 +319,8 @@ describe("the cloud home of a shared scene's space", () => {
     expect(listing.scenes.map((scene) => scene.version)).toEqual(["4"]);
     expect(listing.status.readOnly).toBeNull();
     const gone = cloudHomeOf(server([]), () => null, () => id);
-    await expect(gone.list()).rejects.toMatchObject({ status: 403, message: NO_ACCESS_TEXT });
+    // read only from now on (QA: a removed person kept an editable scene)
+    await expect(gone.list()).rejects.toMatchObject({ status: 403, message: NO_ACCESS_TEXT, readOnly: true });
   });
   it("leaves shared scenes out of the own space's list", async () => {
     const home = cloudHomeOf(server([listed("write"), { ...listed("owner", false), id: "other", name: "Mine" }]));
@@ -603,5 +618,15 @@ describe("share paths without backtracking regexes", () => {
     const started = performance.now();
     expect(isShareSuffix(long, false)).toBe(false);
     expect(performance.now() - started).toBeLessThan(200);
+  });
+});
+
+describe("the read-only bar's view mode (QA: a reader made an editor stayed in view mode until a reload)", () => {
+  it("holds it while read only, lets go when no longer, unless the live role still can't draw", () => {
+    expect(guardedViewMode(true, false, "read")).toEqual({ set: true, held: true });
+    expect(guardedViewMode(false, true, "write")).toEqual({ set: false, held: false });
+    expect(guardedViewMode(false, true, null)).toEqual({ set: false, held: false }); // access back (no live session)
+    expect(guardedViewMode(false, true, "comment")).toEqual({ set: null, held: false }); // the live session holds it now
+    expect(guardedViewMode(false, false, "write")).toEqual({ set: null, held: false }); // never held: the user's own view mode stays
   });
 });

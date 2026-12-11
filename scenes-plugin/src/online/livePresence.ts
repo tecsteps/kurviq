@@ -229,9 +229,20 @@ export const missingFiles = (elements: readonly { type?: unknown; fileId?: unkno
   return [...ids];
 };
 
-/** reconnect delay: doubles up to 30 s, with jitter (so a restarted server isn't hit by everyone at once) */
+/** the first reconnects come quickly (a server restart takes seconds): about 0.5 s, 1 s, 2 s */
+const QUICK_RETRIES = 3;
+
+/**
+ * Reconnect delay: the first few quickly (about 0.5 s, 1 s, 2 s, ±25 %), then
+ * 2–4 s twice (a restart that takes a few seconds), then doubling up to 30 s,
+ * with jitter (so a restarted server isn't hit by everyone at once).
+ */
 export const backoff = (attempt: number, random: () => number = Math.random) => { // NOSONAR S2245: jitter for reconnects, not security relevant
-  const base = Math.min(30_000, 500 * 2 ** Math.min(attempt, 6));
+  if (attempt <= QUICK_RETRIES) {
+    const quick = 500 * 2 ** Math.max(0, attempt - 1);
+    return Math.round(quick * (0.75 + random() * 0.5));
+  }
+  const base = Math.min(30_000, 4_000 * 2 ** Math.min(Math.max(0, attempt - QUICK_RETRIES - 2), 3));
   return Math.round(base / 2 + random() * (base / 2));
 };
 

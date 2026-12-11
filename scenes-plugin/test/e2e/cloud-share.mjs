@@ -184,6 +184,59 @@ ok(refused?.t === "refused", "commenter: an element change is refused by the roo
 const unread = (await api(W, "GET", "/api/scenes/unread")).body?.scenes?.[sceneId];
 ok(unread === 1, "editor: one unread thread in Shared with me", unread);
 
+// 4b. comments in the UI: every change reaches the room by itself (QA 2026-12-11: a reply went only with
+// a mouse move, a resolve only with the next drawing, a commenter's thread only when someone joined)
+const storedComments = async () => (await api(O, "GET", `/api/scenes/${sceneId}`)).body?.kurviqComments ?? [];
+const stored = async (check, seconds = 3) => {
+  for (let i = 0; i < seconds * 4; i++) {
+    if (check(await storedComments())) return true; // NOSONAR S9382: polling in order on purpose
+    await sleep(250); // NOSONAR S9382: polling in order on purpose
+  }
+  return false;
+};
+const threadId = comments.find((c) => c.text === "Looks good")?.thread;
+const unreadPins = (page) => page.evaluate(() => [...document.querySelectorAll(".kq-cm-pin")].filter((pin) => /\(unread\)/.test(pin.getAttribute("aria-label") ?? "")).length);
+// a thread unread on the editor's first device is unread on a second device too (QA: read there)
+const W2 = await person("editor-2", WRITER);
+await W2.goto(link, { waitUntil: "domcontentloaded" });
+ok(await ready(W2, `k:${sceneId}`) && (await live(W2)), "editor's second device: live");
+ok(await until(W, () => document.querySelectorAll(".kq-cm-pin").length === 1), "editor: the commenter's pin");
+ok((await unreadPins(W)) === 1, "editor: the thread is unread");
+ok(await until(W2, () => [...document.querySelectorAll(".kq-cm-pin")].some((pin) => /\(unread\)/.test(pin.getAttribute("aria-label") ?? ""))), "editor's second device: unread too (the account's reads)", await W2.evaluate(() => [...document.querySelectorAll(".kq-cm-pin")].map((p) => p.getAttribute("aria-label"))));
+await W2.close();
+// the owner opens it by its pin: the thread has its URL (reload keeps it open, Esc closes, Back opens it again)
+await (await O.$(".kq-cm-pin")).click();
+ok(await until(O, (id) => location.hash === `#comment=${id}` && !!document.querySelector(".kq-cm-popover"), threadId), "owner: a thread opened by its pin has its URL", await O.evaluate(() => location.href));
+await O.reload({ waitUntil: "domcontentloaded" });
+ok(await ready(O, `c:${OWNER}`) && (await live(O)), "owner: reloaded");
+ok(await until(O, (id) => location.hash === `#comment=${id}` && !!document.querySelector(".kq-cm-popover .kq-cm-reply textarea"), threadId), "owner: the thread is open again after the reload");
+// a reply, then nothing (no mouse move, no drawing): stored within the batching delay
+await O.type(".kq-cm-popover .kq-cm-reply textarea", "Thanks");
+await O.click(".kq-cm-popover .kq-cm-reply .kq-cm-send");
+ok(await stored((list) => list.some((c) => c.text === "Thanks")), "owner: a reply reaches the room by itself");
+await O.click('.kq-cm-popover button[aria-label="Resolve"]');
+ok(await stored((list) => list.some((c) => c.id === threadId && c.done)), "owner: resolving reaches the room by itself");
+await O.click('.kq-cm-popover button[aria-label="Reopen"]');
+ok(await stored((list) => list.some((c) => c.id === threadId && !c.done)), "owner: reopening reaches the room by itself");
+await O.keyboard.press("Escape");
+ok(await until(O, () => location.hash === "" && !document.querySelector(".kq-cm-popover")), "owner: closed, the URL drops the thread", await O.evaluate(() => location.href));
+await O.goBack();
+ok(await until(O, (id) => location.hash === `#comment=${id}` && !!document.querySelector(".kq-cm-popover"), threadId), "owner: back opens the thread again");
+await O.goForward();
+ok(await until(O, () => location.hash === "" && !document.querySelector(".kq-cm-popover")), "owner: forward closes it");
+// the commenter's own new thread (Shift+C), with nobody joining afterwards
+await C.mouse.click(700, 500);
+await C.keyboard.down("Shift");
+await C.keyboard.press("C");
+await C.keyboard.up("Shift");
+await sleep(300);
+await C.mouse.click(1000, 300);
+ok(await until(C, () => !!document.querySelector(".kq-cm-popover textarea"), undefined, 30), "commenter: Shift+C opens a new comment");
+await C.type(".kq-cm-popover textarea", "Second note");
+await C.click(".kq-cm-popover .kq-cm-send");
+ok(await stored((list) => list.some((c) => c.text === "Second note")), "commenter: a new thread reaches the room by itself");
+await C.keyboard.press("Escape");
+
 // 5. the viewer: read only, live (cursors), and the agent of its tab can't edit
 const R = await person("reader", READER);
 await R.goto(link, { waitUntil: "domcontentloaded" });
@@ -199,6 +252,13 @@ const agent = await R.evaluate(async (name) => {
   }
 }, NAME);
 ok(JSON.stringify(agent).includes("read-only access"), "viewer: an agent's edit is refused", agent);
+// read → write switches the open tab to the full editor, and back (QA: it stayed in view mode until a reload)
+await R.evaluate(() => (window.__noReload = true));
+await api(O, "POST", `/api/scenes/${sceneId}/members`, { email: READER, role: "write" });
+ok(await until(R, () => window.__cloudLive.getView().readOnly === null && !window.__scenes.getApi().getAppState().viewModeEnabled && !document.querySelector(".kq-readonly")), "viewer made an editor: the full editor, live", await R.evaluate(() => ({ view: window.__cloudLive.getView(), viewMode: window.__scenes.getApi().getAppState().viewModeEnabled, bar: document.querySelector(".kq-readonly")?.textContent })));
+await api(O, "POST", `/api/scenes/${sceneId}/members`, { email: READER, role: "read" });
+ok(await until(R, () => window.__cloudLive.getView().readOnly !== null && window.__scenes.getApi().getAppState().viewModeEnabled), "…and a viewer again: view mode, live");
+ok(await R.evaluate(() => window.__noReload === true), "…without a reload");
 
 // 6. a signed-out guest: the public snapshot in the viewer, no socket
 const guestCtx = await browser.createIncognitoBrowserContext();
@@ -237,6 +297,18 @@ ok(await C.evaluate(() => window.__cloudLive.getView().status === "live"), "the 
 const off = await api(O, "PATCH", `/api/scenes/${sceneId}/sharing`, { membersEnabled: false });
 ok(off.status === 200, "owner: people added switched off", off);
 ok(await until(W, () => window.__cloudLive.getView().status !== "live"), "editor: the session ends");
+// nothing stays editable (QA: the scene stayed in the full editor and took new drawings)
+ok(await until(W, () => window.__scenes.getApi().getAppState().viewModeEnabled && /no longer have access/.test(document.querySelector(".kq-readonly")?.textContent ?? "")), "editor: the scene stays read only, and says why", await W.evaluate(() => ({ viewMode: window.__scenes.getApi().getAppState().viewModeEnabled, bar: document.querySelector(".kq-readonly")?.textContent ?? null })));
+const drawnBefore = (await ids(W)).length;
+await W.mouse.click(700, 500);
+await W.keyboard.press("r");
+await W.mouse.move(400, 500);
+await W.mouse.down();
+await W.mouse.move(480, 580, { steps: 5 });
+await W.mouse.up();
+await sleep(500);
+ok((await ids(W)).length === drawnBefore, "editor: drawing adds nothing");
+ok(await W.evaluate(() => !window.__scenes.canComment()), "editor: no comments either");
 ok(!((await api(W, "GET", "/api/scenes")).body?.scenes ?? []).some((s) => s.id === sceneId), "editor: no longer in Shared with me");
 // the Worker's cached copy (60 s, the same for every query string) is the last a guest gets
 let guestNow = 200;

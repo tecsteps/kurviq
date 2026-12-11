@@ -4,13 +4,17 @@
 // contact messages 1 year after receipt; the sender hash (only needed for the
 // rate limits: last hour / last day) is blanked in rows older than a day, so a
 // stored report or message carries no sender identifier beyond ~25 hours.
-// Also: sign-in sessions that ran out, and redeemed agent sign-in codes past
-// their expiry. Statistics are counters only and are kept.
+// Also: sign-in sessions that ran out, redeemed agent sign-in codes past
+// their expiry, and cloud scenes in the trash for TRASH_DAYS (deleted for
+// good with their history and comments; their images go with the files GC a
+// day later, a Drive backup's file to Drive's bin). Statistics are counters
+// only and are kept.
 
 import { registerJob, scheduleJob } from "./jobs";
 import { logSafe } from "./http";
 import { pruneUsedCodes } from "./agents/oauth";
 import { pruneSessions } from "./sessions";
+import { TRASH_DAYS } from "./store";
 
 import type { Sql } from "./db";
 
@@ -22,6 +26,15 @@ export const yearsAgo = (now: number, years: number) => {
   const date = new Date(now);
   date.setUTCFullYear(date.getUTCFullYear() - years);
   return date;
+};
+
+/** scenes in the trash for TRASH_DAYS: deleted for good (with their short links), how many */
+export const emptyOldTrash = async (sql: Sql, now = Date.now()) => {
+  const cutoff = new Date(now - TRASH_DAYS * 86_400_000);
+  return sql.begin(async (tx) => {
+    await tx`delete from pub_links where file_id in (select id::text from scenes where trashed_at < ${cutoff})`;
+    return (await tx`delete from scenes where trashed_at < ${cutoff}`).count;
+  });
 };
 
 /** delete what is past its retention; what was done, per table */
@@ -36,6 +49,7 @@ export const runRetention = async (sql: Sql, now = Date.now()) => {
   done.contact_messages = `deleted ${contactDeleted.count}, sender removed from ${contactBlanked.count}`;
   done.sessions = `deleted ${await pruneSessions(sql, now)}`;
   done.oauth_codes_used = `deleted ${await pruneUsedCodes(sql, now)}`;
+  done.trash = `deleted ${await emptyOldTrash(sql, now)}`;
   return done;
 };
 

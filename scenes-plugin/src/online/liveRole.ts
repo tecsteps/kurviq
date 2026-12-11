@@ -34,3 +34,23 @@ export const agentEditRefusal = (role: string | null, command: AgentEdit): strin
   return null;
 };
 
+
+/** a role that may not draw: the canvas is in view mode for it */
+export const viewOnlyRole = (role: string | null) => role === "read" || role === "comment";
+
+/**
+ * The read-only bar's hold on the editor's view mode (./ui.tsx
+ * ReadOnlyGuard): on while the scene is read only here; when it no longer is
+ * (a reader made an editor, access back), off again, unless the live role
+ * still can't draw (the live session holds it then). set: the view mode to
+ * set (null: leave it); held: whether the bar holds it now.
+ */
+export const guardedViewMode = (readOnly: boolean, held: boolean, role: string | null): { set: boolean | null; held: boolean } => {
+  if (readOnly) {
+    return { set: true, held: true };
+  }
+  if (!held || viewOnlyRole(role)) {
+    return { set: null, held: false };
+  }
+  return { set: false, held: false };
+};

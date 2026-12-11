@@ -20,8 +20,16 @@
 // browser's agent key), never the key: "Sign out all agents" in Kurviq gives the
 // browser a new key and with it a new pairing, so every token made before
 // reaches nobody.
+//
+// Approved by a signed-in browser, the code and its tokens also carry the
+// account (s: Google's sub) and the time that browser signed in (i, ms).
+// "Sign out everywhere" raises the account's epoch (./account.ts): every
+// token whose sign-in is older is refused, as the browsers' sessions are
+// (checked on every use and refresh, the epoch cached a few seconds per
+// isolate, auth.ts cachedAccountEpoch). Tokens approved signed out, or from
+// before accounts were noted, carry none and run out as before.
 
-import { b64url, seal, unseal } from "./auth";
+import { b64url, cachedAccountEpoch, cookieSession, seal, unseal } from "./auth";
 import { readText } from "./bytes";
 
 import type { AuthEnv } from "./auth";
@@ -41,10 +49,34 @@ export const AGENT_KEY_RE = /^[A-Za-z0-9_-]{32}$/;
 const MAX_BODY = 16 * 1024;
 
 type Client = { r: string[]; n: string };
+/** the account a code or token is bound to (approved by a signed-in browser): Google's sub and that sign-in's time (ms) */
+type Bound = { s?: string; i?: number };
 /** n: the code's own id, redeemed once */
-type Code = { p: string; c: string; r: string; cc: string; e: number; n: string };
-type Grant = { p: string; c: string; e: number };
-type Upload = { p: string; e: number };
+type Code = Bound & { p: string; c: string; r: string; cc: string; e: number; n: string };
+type Grant = Bound & { p: string; c: string; e: number };
+type Upload = Bound & { p: string; e: number };
+
+/** what an agent's request may do: its pairing, and the account it is bound to (if any) */
+export type AgentGrant = Bound & { p: string };
+
+/** only the binding (nothing else of a code or token travels into the next one) */
+const boundOf = (from: Bound): Bound => (typeof from.s === "string" && from.s ? { s: from.s, i: typeof from.i === "number" ? from.i : 0 } : {});
+
+/**
+ * Still good after "sign out everywhere"? true: not bound to an account, or
+ * its sign-in is not older than the account's epoch; "unknown": the account
+ * guard can't be asked now (callers say "try again", never "signed out").
+ */
+export const boundAlive = async (env: AuthEnv, bound: Bound): Promise<boolean | "unknown"> => {
+  if (!bound.s) {
+    return true;
+  }
+  const epoch = await cachedAccountEpoch(env, bound.s);
+  if (epoch === null) {
+    return "unknown";
+  }
+  return !epoch || (bound.i ?? 0) >= epoch;
+};
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -160,24 +192,43 @@ export const unauthorized = (origin: string, invalid = false) =>
     },
   );
 
-/** the pairing a request's bearer token belongs to: a string, "invalid", or null (no token) */
-export const bearerPairing = async (request: Request, env: AuthEnv): Promise<string | null> => {
+/**
+ * What a request's bearer token allows: its grant, "invalid" (expired, not
+ * ours, or ended by sign out everywhere), "unknown" (the account guard can't
+ * be asked now), or null (no token)
+ */
+export const bearerGrant = async (request: Request, env: AuthEnv): Promise<AgentGrant | "invalid" | "unknown" | null> => {
   const header = request.headers.get("Authorization") || "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   if (!match) {
     return null;
   }
   const grant = await unseal<Grant>(env, match[1], "oauth-access");
-  return grant && grant.e > now() ? grant.p : "invalid";
+  if (!grant || grant.e <= now()) {
+    return "invalid";
+  }
+  const alive = await boundAlive(env, grant);
+  if (alive === "unknown") {
+    return alive;
+  }
+  return alive ? { p: grant.p, ...boundOf(grant) } : "invalid";
 };
 
-/** the address agents upload images and big edits to (curl can't sign in): this pairing, for a week */
-export const uploadToken = async (env: AuthEnv, pairing: string) =>
-  seal(env, { p: pairing, e: now() + UPLOAD_SECONDS } satisfies Upload, "mcp-upload");
+/** the address agents upload images and big edits to (curl can't sign in): this pairing (and account), for a week */
+export const uploadToken = async (env: AuthEnv, grant: AgentGrant) =>
+  seal(env, { p: grant.p, e: now() + UPLOAD_SECONDS, ...boundOf(grant) } satisfies Upload, "mcp-upload");
 
-export const uploadPairing = async (env: AuthEnv, token: string) => {
+/** the pairing of an upload address; null: expired, not ours, or ended by sign out everywhere; "unknown": can't be told now */
+export const uploadPairing = async (env: AuthEnv, token: string): Promise<string | "unknown" | null> => {
   const upload = await unseal<Upload>(env, token, "mcp-upload");
-  return upload && upload.e > now() ? upload.p : null;
+  if (!upload || upload.e <= now()) {
+    return null;
+  }
+  const alive = await boundAlive(env, upload);
+  if (alive === "unknown") {
+    return alive;
+  }
+  return alive ? upload.p : null;
 };
 
 const escapeHtml = (text: string) =>
@@ -346,11 +397,11 @@ const readBody = async (request: Request): Promise<Record<string, string>> => {
   return Object.fromEntries(new URLSearchParams(text));
 };
 
-const issueTokens = async (env: AuthEnv, pairing: string, client: string) => ({
-  access_token: await seal(env, { p: pairing, c: client, e: now() + ACCESS_SECONDS } satisfies Grant, "oauth-access"),
+const issueTokens = async (env: AuthEnv, pairing: string, client: string, bound: Bound) => ({
+  access_token: await seal(env, { p: pairing, c: client, e: now() + ACCESS_SECONDS, ...boundOf(bound) } satisfies Grant, "oauth-access"),
   token_type: "Bearer",
   expires_in: ACCESS_SECONDS,
-  refresh_token: await seal(env, { p: pairing, c: client, e: now() + REFRESH_SECONDS } satisfies Grant, "oauth-refresh"),
+  refresh_token: await seal(env, { p: pairing, c: client, e: now() + REFRESH_SECONDS, ...boundOf(bound) } satisfies Grant, "oauth-refresh"),
   scope: "kurviq",
 });
 
@@ -394,6 +445,9 @@ const approveClient = async (request: Request, env: AuthEnv, url: URL) => {
   if (!AGENT_KEY_RE.test(body.key || "") || !body.code_challenge) {
     return oauthError(400, "invalid_request", "Missing agent access or PKCE challenge");
   }
+  // allowed by a signed-in browser: bound to its account and sign-in (sign out everywhere ends the agent too)
+  const session = await cookieSession(request, env).catch(() => null);
+  const bound: Bound = session?.sub ? { s: session.sub, i: session.iat ?? 0 } : {};
   const code = await seal(
     env,
     {
@@ -403,6 +457,7 @@ const approveClient = async (request: Request, env: AuthEnv, url: URL) => {
       cc: body.code_challenge,
       e: now() + CODE_SECONDS,
       n: b64url(crypto.getRandomValues(new Uint8Array(18))),
+      ...bound,
     } satisfies Code,
     "oauth-code",
   );
@@ -412,6 +467,15 @@ const approveClient = async (request: Request, env: AuthEnv, url: URL) => {
     target.searchParams.set("state", body.state);
   }
   return json(200, { redirect: target.toString() });
+};
+
+/** the refusal of a code or refresh token whose account signed out everywhere since (null: still good) */
+const endedRefusal = async (env: AuthEnv, bound: Bound, what: string) => {
+  const alive = await boundAlive(env, bound);
+  if (alive === "unknown") {
+    return oauthError(503, "temporarily_unavailable", "Kurviq can't check the sign-in right now: try again");
+  }
+  return alive ? null : oauthError(400, "invalid_grant", `${what} ended: the account signed out everywhere. Sign in again`);
 };
 
 /**
@@ -446,6 +510,10 @@ const exchangeCode = async (env: OAuthEnv, body: Record<string, string>) => {
   if (!(await pkceMatches(body.code_verifier || "", code.cc))) {
     return oauthError(400, "invalid_grant", "PKCE verification failed");
   }
+  const ended = await endedRefusal(env, code, "The sign-in");
+  if (ended) {
+    return ended;
+  }
   // checked last: a code a client got wrong (verifier, address) is not used up
   const first = await redeem(env, code);
   if (first === null) {
@@ -454,7 +522,7 @@ const exchangeCode = async (env: OAuthEnv, body: Record<string, string>) => {
   if (!first) {
     return oauthError(400, "invalid_grant", "The code was used already: sign in again");
   }
-  return json(200, await issueTokens(env, code.p, code.c));
+  return json(200, await issueTokens(env, code.p, code.c, code));
 };
 
 const exchangeRefresh = async (env: AuthEnv, body: Record<string, string>) => {
@@ -465,7 +533,12 @@ const exchangeRefresh = async (env: AuthEnv, body: Record<string, string>) => {
   if (body.client_id && grant.c !== (await clientTag(body.client_id))) {
     return oauthError(400, "invalid_grant", "The refresh token belongs to another client");
   }
-  return json(200, await issueTokens(env, grant.p, grant.c));
+  const ended = await endedRefusal(env, grant, "The refresh token");
+  if (ended) {
+    return ended;
+  }
+  // the new tokens keep the account and the original sign-in time: sign out everywhere ends them too
+  return json(200, await issueTokens(env, grant.p, grant.c, grant));
 };
 
 const exchangeToken = async (request: Request, env: OAuthEnv) => {

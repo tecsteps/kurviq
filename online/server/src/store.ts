@@ -111,6 +111,9 @@ export const scenesOf = (sql: Sql, userId: string): Promise<ListedRow[]> =>
      where m.user_id = ${userId} and s.trashed_at is null and s.owner_id <> ${userId} and s.members_enabled
      order by name`;
 
+/** how long a scene stays in the trash before it is deleted for good (./retention.ts) */
+export const TRASH_DAYS = 30;
+
 export const trashedScenesOf = (sql: Sql, userId: string): Promise<SceneRow[]> =>
   sql<SceneRow[]>`select * from scenes where owner_id = ${userId} and trashed_at is not null order by trashed_at desc`;
 

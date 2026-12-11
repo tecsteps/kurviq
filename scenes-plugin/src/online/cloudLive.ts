@@ -46,7 +46,7 @@ import { CaptureUpdateAction, restoreElements, viewportCoordsToSceneCoords } fro
 import { del, get, keys, set } from "idb-keyval";
 
 import { scenesController } from "../controller";
-import { liveRole } from "./liveRole";
+import { liveRole, viewOnlyRole } from "./liveRole";
 import { commentStore } from "../comments/store";
 import { randomNonce } from "../editDiff";
 import { fontsOf, registerSceneFonts } from "../fonts";
@@ -56,7 +56,7 @@ import { currentSpace } from "../storage";
 
 import { showAgentChange } from "../agentGlow";
 
-import { connection } from "./drive";
+import { checkConnection, connection } from "./drive";
 import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "./liveDoc";
 import { FINAL_CLOSE, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
 
@@ -91,6 +91,8 @@ const UPLOAD_RETRY_MS = 5_000;
  * for again every 3 s for two minutes, then every 30 s.
  */
 export const idRecheckMs = (recheck: number) => (recheck < 40 ? 3_000 : 30_000);
+/** who is signed in, unknown after a failed check (offline): asked again this often */
+const CONNECTION_RECHECK_MS = 15_000;
 /** a connection counts as working (its failed attempts forgotten) once it stayed this long */
 const HEALTHY_MS = 10_000;
 /** where a tab keeps a scene's unanswered batches over a reload (idb-keyval, by the scene's cloud id and the tab) */
@@ -307,8 +309,8 @@ const adoptedHere = new Set<string>();
 const TOO_LARGE = "Not saved: an element is larger than 1 MB (a smaller image or less text in one element saves it)";
 /** a preview nobody followed up with a change is taken back after this long */
 const PREVIEW_TTL_MS = 2_000;
-/** failed connection attempts before the controller's whole-scene sync takes over again */
-const GIVE_UP_AFTER = 6;
+/** failed connection attempts before the controller's whole-scene sync takes over again (about 27 s, livePresence.backoff) */
+const GIVE_UP_AFTER = 8;
 
 /** the scene settings that travel with the room's doc (room/core.ts APP_STATE_KEYS, without per-user ones) */
 const DOC_KEYS = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "kurviqPresentation", "kurviqPresentationAt"] as const;
@@ -319,6 +321,9 @@ export type LiveStatus = ChipView["status"];
 export type LiveView = ChipView;
 
 export type UserToFollow = { socketId: string; username: string };
+
+/** the room closed the socket: this person's access to the scene is gone */
+const NO_ACCESS_CLOSE = 4403;
 
 const OFF: LiveView = { status: "off", others: 0, waiting: 0, readOnly: null, notice: null, reload: false };
 
@@ -461,6 +466,10 @@ class CloudLive implements HomeLive {
   private pausedUntil = 0;
   /** the view mode was switched on here (read-only role) and is switched off again here */
   private lockedView = false;
+  /** when this tab last asked who is signed in (learnConnection) */
+  private connectionCheckAt = 0;
+  /** the open scene's comments as last seen (their key: a change is sent to the room) */
+  private commentsKey = "";
   /** scenes handed back to the controller in a row (no base to start from): the next try waits longer */
   private handBacks = 0;
   /** the next look for the open scene's cloud id (idRecheckMs) */
@@ -506,6 +515,7 @@ class CloudLive implements HomeLive {
       };
       scenesController.subscribe(() => this.follow());
       connection.subscribe(() => this.follow());
+      commentStore.subscribe(this.onCommentsChange);
       window.addEventListener("pointermove", this.onPointerMove, { passive: true });
       document.addEventListener("pointerleave", this.onPointerLeave);
       document.addEventListener("visibilitychange", this.onVisibility);
@@ -1100,6 +1110,9 @@ class CloudLive implements HomeLive {
       s.reload = code === 4426 || s.reload;
       this.ended = s.name;
       this.leave(s);
+      if (code === NO_ACCESS_CLOSE) {
+        this.lockLostScene(s);
+      }
       this.view.set({ ...OFF, notice: s.notice, reload: s.reload });
       // the controller's whole-scene sync takes over: what the room didn't confirm is still "dirty" there
       void scenesController.syncNow({ refresh: true }).catch(() => {});
@@ -1127,6 +1140,7 @@ class CloudLive implements HomeLive {
   }
 
   private readonly onOnline = () => {
+    this.learnConnection(true);
     const s = this.session;
     if (s && !s.ws && !s.closed && !s.paused) {
       clearTimeout(s.retryTimer);
@@ -1294,10 +1308,15 @@ class CloudLive implements HomeLive {
       s.notice = "You no longer have access to this scene";
       return; // the socket closes (4403)
     }
+    const changed = s.me?.role !== role;
     if (s.me) {
       s.me = { ...s.me, role };
     }
     this.setRole(s, role);
+    if (changed) {
+      // the controller's read-only state (the bar, comments) comes from its listing: read again now
+      void scenesController.syncNow({ refresh: true }).catch(() => {});
+    }
   }
 
   private setRole(s: Session, role: RoomPerson["role"]) {
@@ -1305,23 +1324,56 @@ class CloudLive implements HomeLive {
     if (!api) {
       return;
     }
-    if (role === "read" || role === "comment") {
+    if (viewOnlyRole(role)) {
       if (!api.getAppState().viewModeEnabled) {
         api.updateScene({ appState: { viewModeEnabled: true }, captureUpdate: CaptureUpdateAction.NEVER });
-        this.lockedView = true;
       }
+      // held here from now on, also when the read-only bar switched it on (else a reader made a
+      // commenter, then an editor, would stay in view mode)
+      this.lockedView = true;
     } else {
       this.unlockView();
     }
     this.publish();
   }
 
+  /** the view mode this session switched on goes off (not while the scene is read only here: the read-only bar holds it then) */
   private unlockView() {
-    if (this.lockedView && this.api?.getAppState().viewModeEnabled) {
+    if (this.lockedView && this.api?.getAppState().viewModeEnabled && !scenesController.getState().sync.readOnly) {
       this.api.updateScene({ appState: { viewModeEnabled: false }, captureUpdate: CaptureUpdateAction.NEVER });
     }
     this.lockedView = false;
   }
+
+  /**
+   * Access to the open scene is gone (removed, the link switched off): it
+   * stays on screen read only, nothing can be changed (the controller's
+   * listing then says so for good: the read-only bar).
+   */
+  private lockLostScene(s: Session) {
+    const api = this.api;
+    if (api?.getAppState().name === s.name && !api.getAppState().viewModeEnabled) {
+      api.updateScene({ appState: { viewModeEnabled: true }, captureUpdate: CaptureUpdateAction.NEVER });
+    }
+  }
+
+  /** the open scene's comments changed (a new thread, a reply, an edit, a delete, resolve, reopen): to the room like a canvas change */
+  private readonly onCommentsChange = () => {
+    const key = commentStore.editorKey();
+    if (key === this.commentsKey) {
+      return;
+    }
+    this.commentsKey = key;
+    const s = this.session;
+    if (!s || this.api?.getAppState().name !== s.name || s.me?.role === "read") {
+      return;
+    }
+    if (s.paused) {
+      this.resumeIfChanged(s);
+    } else if (s.joined) {
+      this.scheduleSend(s);
+    }
+  };
 
   // ---------------------------------------------------------------------------
   // the canvas
@@ -1911,9 +1963,24 @@ class CloudLive implements HomeLive {
     }
   };
 
+  /**
+   * A tab started offline never learned who is signed in (the session waits
+   * for that, target()): asked again when the network is back, and every
+   * CONNECTION_RECHECK_MS while it stays unknown after a failed check.
+   */
+  private learnConnection(now: boolean) {
+    const { user, error } = connection.getState();
+    if (user !== undefined || (!now && (!error || Date.now() - this.connectionCheckAt < CONNECTION_RECHECK_MS))) {
+      return;
+    }
+    this.connectionCheckAt = Date.now();
+    void checkConnection();
+  }
+
   /** every second: idle state, stale previews, a long hidden tab's socket */
   private tick() {
     this.tickCopy();
+    this.learnConnection(false);
     const s = this.session;
     if (!s) {
       return;
