@@ -218,11 +218,11 @@ export const byIndex = (a: { id: string; index?: string | null }, b: { id: strin
   return x < y ? -1 : 1;
 };
 
-/** the image ids of elements that need their bytes (not in `have`) */
+/** the image ids of elements that need their bytes (not in `have`): any live element's fileId, as the server reads it (scenesJson.ts liveFileIdOf) */
 export const missingFiles = (elements: readonly { type?: unknown; fileId?: unknown; isDeleted?: boolean }[], have: (id: string) => boolean) => {
   const ids = new Set<string>();
   for (const el of elements) {
-    if (el.type === "image" && typeof el.fileId === "string" && !el.isDeleted && !have(el.fileId)) {
+    if (typeof el.fileId === "string" && !el.isDeleted && !have(el.fileId)) {
       ids.add(el.fileId);
     }
   }

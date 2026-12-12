@@ -48,6 +48,9 @@ export interface Conn {
 /** a message serialized once: its JSON (as UTF-8 bytes when shared by many tabs) */
 export type Frame = string | Uint8Array;
 
+/** a joining tab's access: a role, none (null), or its session ended */
+type JoinRole = Role | null | "signedOut";
+
 /** a message as one shared frame (every tab gets the same bytes, no copy per tab) */
 export const frameOf = (message: unknown): Frame => Buffer.from(JSON.stringify(message));
 
@@ -403,11 +406,11 @@ export class Room {
    * Read again if it changed while it was read (`setRole`), so nothing
    * changes between the last read and the tab being in.
    */
-  private async joinRole(conn: Conn): Promise<Role | null | "signedOut"> {
+  private async joinRole(conn: Conn): Promise<JoinRole> {
     if (!this.store.access) {
       return conn.person.role;
     }
-    let role: Role | null | "signedOut";
+    let role: JoinRole;
     do {
       this.recheck.delete(conn.id);
       const now = await this.store.access(conn.person.userId, conn.signedInAt, conn.sid); // NOSONAR S9382: read again only when it changed meanwhile
@@ -494,7 +497,7 @@ export class Room {
   }
 
   /** may the joining tab come in with `role` (closed and told why when not) */
-  private admit(conn: Conn, role: Role | null | "signedOut"): role is Role {
+  private admit(conn: Conn, role: JoinRole): role is Role {
     if (!conn.isOpen()) {
       return false; // closed while the scene loaded
     }

@@ -60,6 +60,219 @@ describe("renaming and deleting the open scene replace the URL (B98)", () => {
   });
 });
 
+describe("a delete or rename queued offline in a home with ids (the cloud)", () => {
+  /** the fake home answers by name, and by id when one is given (as the cloud home does) */
+  const withIds = (drive: any) => {
+    const byId = (id: string) => [...drive.files].find(([, file]: any) => file.id === id)?.[0] as string | undefined;
+    const { remove, rename } = drive.home;
+    drive.home.idFor = (name: string) => drive.files.get(name)?.id ?? null;
+    drive.home.remove = (name: string, base?: string | null, id?: string) => remove(id ? byId(id) ?? "(gone)" : name, base);
+    drive.home.rename = (from: string, to: string, id?: string) => rename(id ? byId(id) ?? "(gone)" : from, to);
+  };
+
+  it("never deletes another scene that has the name by then (same version: versions are per scene)", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    drive.fail.remove = offline();
+    await controller.remove("Plan"); // offline: queued, with Plan's id
+    // another device: Plan trashed, a new Plan with the same content (the same version)
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("a")]));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(controller.pendingDeletes()).toEqual([]);
+    expect(drive.files.has("Plan")).toBe(true);
+  });
+
+  it("a queued rename renames that scene, never another that has its old name by then", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    const id = drive.files.get("Plan")!.id;
+    drive.fail.rename = offline();
+    await controller.rename("Plan", "Plan 2"); // offline: queued, with Plan's id
+    // another device renames Plan to "Old plan" and makes a new Plan
+    drive.files.set("Old plan", drive.files.get("Plan")!);
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(drive.files.get("Plan 2")?.id).toBe(id);
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements[0].id).toBe("other");
+    // the listing follows by id: the new Plan stays listed (not moved over to "Plan 2")
+    expect(controller.getState().remote.map((scene: any) => scene.name).sort((a, b) => a.localeCompare(b))).toEqual(["Plan", "Plan 2"]);
+  });
+
+  it("a queued delete of a scene replaced under its name since leaves the new one listed", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    drive.fail.remove = offline();
+    await controller.remove("Plan"); // offline: queued, with Plan's id
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    drive.fail.list = offline(); // the next sync reads no listing first: only the queued delete runs
+    await controller.syncNow({ refresh: true }).catch(() => {});
+    await controller.syncNow();
+    await flush();
+    expect(controller.pendingDeletes()).toEqual([]);
+    expect(controller.getState().remote.map((scene: any) => scene.name)).toContain("Plan");
+  });
+
+  it("deleting a scene whose rename is still queued deletes the scene it was renamed from (by id), never another one that has that name now", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    drive.fail.rename = offline();
+    await controller.rename("Plan", "Plan 2"); // offline: queued, with Plan's id
+    // another device renames Plan to "Old plan" and makes a new Plan
+    drive.files.set("Old plan", drive.files.get("Plan")!);
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    await controller.remove("Plan 2");
+    expect(drive.files.has("Old plan")).toBe(false);
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements[0].id).toBe("other");
+  });
+
+  it("a base that is a version of another scene than the one under its name now: never merged into that one, the changes here are kept as a scene of their own", async () => {
+    const { controller, drive, editor } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.open("Plan");
+    await controller.syncNow({ refresh: true });
+    drive.put("Plan", sceneJson("Plan", [el("a"), el("x")])); // changed elsewhere meanwhile
+    editor.draw(el("b"));
+    await controller.syncNow({ refresh: true }); // merged and pushed: the base is a version of Plan's id
+    await flush();
+    const version = drive.files.get("Plan")!.version;
+    // another device: Plan trashed, a new Plan whose version is the same (versions are per scene in the cloud)
+    drive.files.set("Plan", { id: "file-new", json: sceneJson("Plan", [el("theirs")]), version });
+    editor.draw(el("c"));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    await controller.syncNow({ refresh: true });
+    await flush();
+    // the new Plan has nothing of the old one
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements.map((item: any) => item.id)).toEqual(["theirs"]);
+    expect(editor.getSceneElements().map((item: any) => item.id)).toEqual(["theirs"]);
+    // the drawing made here is a scene of its own (and in the cloud as a new one)
+    const kept = JSON.parse(drive.files.get("Plan (from this device)")!.json);
+    expect(new Set(kept.elements.map((item: any) => item.id))).toEqual(new Set(["a", "b", "c", "x"]));
+    expect(controller.getState().activity.some((entry: any) => entry.text.includes('kept as "Plan (from this device)"'))).toBe(true);
+  });
+
+  it("an offline delete after a reload (no ids known yet) goes to the scene of the base (its stored id), never to a new one under the name", async () => {
+    const { controller, drive } = await controllerHarness({
+      setup: (parts) => {
+        syncedScene(parts, "Plan", [el("a")]);
+        parts.storage.saved!.scenes.Plan.baseId = parts.drive.files.get("Plan")!.id;
+      },
+    });
+    withIds(drive);
+    const idFor = drive.home.idFor;
+    drive.home.idFor = () => null; // the cloud's id map is empty after an offline reload
+    drive.fail.list = offline();
+    drive.fail.remove = offline();
+    await controller.remove("Plan"); // queued
+    // another device: Plan renamed to "Old plan", a new Plan at the same version
+    const version = drive.files.get("Plan")!.version;
+    drive.files.set("Old plan", drive.files.get("Plan")!);
+    drive.files.set("Plan", { id: "file-new", json: sceneJson("Plan", [el("a")]), version });
+    drive.home.idFor = idFor;
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(controller.pendingDeletes()).toEqual([]);
+    expect(drive.files.get("Plan")?.id).toBe("file-new");
+    expect(drive.files.has("Old plan")).toBe(false); // the scene the delete was made for
+  });
+
+  it("a queued delete whose scene is not known by id is not run by name (another scene may have the name): kept, and the user is told", async () => {
+    const { controller, drive } = await controllerHarness({
+      setup: (parts) => {
+        const version = parts.drive.put("Plan", sceneJson("Plan", [el("a")]));
+        parts.storage.saved = { current: null, baseline: null, autoSync: true, scenes: {}, pendingDeletes: { Plan: version } };
+      },
+    });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(controller.pendingDeletes()).toEqual([]);
+    expect(drive.files.has("Plan")).toBe(true);
+    expect(controller.getState().activity.some((entry: any) => entry.text.includes('"Plan" was not deleted'))).toBe(true);
+  });
+
+  it("a new scene that takes a queued delete's name keeps the deleted scene's id with its base: never saved over another scene that has the name by then", async () => {
+    const { controller, drive, editor } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    drive.fail.remove = offline();
+    await controller.remove("Plan"); // offline: queued, with Plan's id
+    // another device: Plan trashed, a new Plan at the same version
+    const version = drive.files.get("Plan")!.version;
+    drive.files.set("Plan", { id: "file-new", json: sceneJson("Plan", [el("theirs")]), version });
+    drive.fail.list = offline();
+    await controller.create("Plan", { localOnly: false }); // takes the deleted version as its base
+    editor.draw(el("mine"));
+    await controller.syncNow({ refresh: true }).catch(() => {});
+    await flush();
+    await controller.syncNow({ refresh: true });
+    await flush();
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(drive.files.get("Plan")?.id).toBe("file-new");
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements.map((item: any) => item.id)).toEqual(["theirs"]);
+    expect(JSON.parse(drive.files.get("Plan (from this device)")!.json).elements.map((item: any) => item.id)).toEqual(["mine"]);
+  });
+
+  it("an offline rename after a reload (no ids known yet) renames the scene of the base, never a new one under its name", async () => {
+    const { controller, drive } = await controllerHarness({
+      setup: (parts) => {
+        syncedScene(parts, "Plan", [el("a")]);
+        parts.storage.saved!.scenes.Plan.baseId = parts.drive.files.get("Plan")!.id;
+      },
+    });
+    withIds(drive);
+    const id = drive.files.get("Plan")!.id;
+    const idFor = drive.home.idFor;
+    drive.home.idFor = () => null;
+    drive.fail.list = offline();
+    drive.fail.rename = offline();
+    await controller.rename("Plan", "Plan 2"); // queued
+    drive.home.idFor = idFor;
+    // another device renames Plan to "Old plan" and makes a new Plan
+    drive.files.set("Old plan", drive.files.get("Plan")!);
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(drive.files.get("Plan 2")?.id).toBe(id);
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements[0].id).toBe("other");
+  });
+
+  it("a second rename of a scene whose first rename is still queued: the listing follows by id (the new scene under the old name stays listed)", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.syncNow({ refresh: true });
+    const id = drive.files.get("Plan")!.id;
+    drive.fail.rename = offline();
+    await controller.rename("Plan", "Plan 2"); // offline: queued, with Plan's id
+    drive.files.set("Old plan", drive.files.get("Plan")!);
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    await controller.rename("Plan 2", "Plan 3"); // online again, before the queued one ran
+    expect(drive.files.get("Plan 3")?.id).toBe(id);
+    expect(controller.getState().remote.map((scene: any) => scene.name).sort((a: string, b: string) => a.localeCompare(b))).toEqual(["Plan", "Plan 3"]);
+  });
+
+  it("the live session's scene id is the base's id (not whichever the listing has under the name by then)", async () => {
+    const { controller, drive, storage } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    withIds(drive);
+    await controller.open("Plan");
+    controller.liveAdopt("Plan", drive.files.get("Plan")!.version, true, "file-session");
+    expect(storage.saved!.scenes.Plan.baseId).toBe("file-session");
+  });
+});
+
 describe("renaming onto a name whose delete is still queued (B99)", () => {
   it("a scene in Drive: the queued delete runs first, then the rename", async () => {
     const { controller, drive, storage } = await controllerHarness({
@@ -283,7 +496,7 @@ describe("a scene holding another open tab's unsent work (cloud live, liveHooks.
     const held = new Set(["A"]);
     controller.liveHooks = {
       owns: () => false,
-      flush: async () => null,
+      flush: async () => ({ saved: "pending", version: null, reason: "offline" }),
       holds: (name: string) => held.has(name),
       stashing: (name: string) => (name === "A" ? { elements: [el("a1"), el("theirs")], doc: {} } : null),
     };
@@ -309,7 +522,7 @@ describe("a scene holding another open tab's unsent work (cloud live, liveHooks.
     const settled: string[] = [];
     controller.liveHooks = {
       owns: () => false,
-      flush: async () => null,
+      flush: async () => ({ saved: "pending", version: null, reason: "offline" }),
       holds: () => false,
       settle: async (name: string) => {
         settled.push(name);
@@ -346,5 +559,99 @@ describe("a scene whose access is gone (QA: a removed person kept an editable sc
     expect(drive.calls).not.toContain("save");
     await controller.syncNow({ refresh: true }); // access back: the listing answers again
     expect(controller.getState().sync.readOnly).toBeNull();
+  });
+});
+
+describe("copies stored before the scene is replaced (code review round 4, A3#3, A3#5, II-5)", () => {
+  /** the storage runs `during` once, while the copy whose name starts with `prefix` is written */
+  const editWhileCopying = (storage: any, prefix: string, during: () => void) => {
+    const set = storage.module.setSnapshot;
+    let done = false;
+    storage.module.setSnapshot = (name: string | null, snapshot: unknown) => {
+      if (!done && name?.startsWith(prefix)) {
+        done = true;
+        during();
+      }
+      return set(name, snapshot);
+    };
+  };
+
+  it("keep both: an edit made while the copy is stored goes into the copy (nothing lost), then the scene is the cloud's", async () => {
+    const { controller, drive, editor } = await controllerHarness({
+      setup: (parts) => {
+        syncedScene(parts, "Plan", [el("a")]);
+        editWhileCopying(parts.storage, "Plan (conflict", () => parts.editor.draw(el("meanwhile")));
+      },
+    });
+    await controller.open("Plan");
+    editor.draw(el("mine"));
+    drive.put("Plan", sceneJson("Plan", [el("a"), el("theirs")]));
+    const copy = await controller.keepBoth("Plan");
+    await flush();
+    const kept = JSON.parse(drive.files.get(copy)?.json ?? (await controller.sceneJson?.(copy)) ?? "null");
+    expect(new Set(kept.elements.map((item: any) => item.id))).toEqual(new Set(["a", "mine", "meanwhile"]));
+    expect(editor.getSceneElements().map((item: any) => item.id)).toEqual(["a", "theirs"]);
+  });
+
+  it("keep both: a copy that can't be stored leaves the scene as it is, no empty entry, and says so (the caller tries again)", async () => {
+    const { controller, drive, editor, storage } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    await controller.open("Plan");
+    editor.draw(el("mine"));
+    drive.put("Plan", sceneJson("Plan", [el("a"), el("theirs")]));
+    const set = storage.module.setSnapshot;
+    storage.module.setSnapshot = (name: string | null, snapshot: unknown) => (name?.startsWith("Plan (conflict") ? Promise.reject(new Error("quota")) : set(name, snapshot));
+    await expect(controller.keepBoth("Plan")).rejects.toThrow("quota");
+    expect(editor.getSceneElements().map((item: any) => item.id)).toEqual(["a", "mine"]);
+    expect(Object.keys(storage.saved.scenes).filter((name) => name.startsWith("Plan (conflict"))).toEqual([]);
+  });
+
+  it("another scene under the name: an edit made while the copy is stored goes into the copy before the scene is replaced", async () => {
+    const withIds = (drive: any) => {
+      drive.home.idFor = (name: string) => drive.files.get(name)?.id ?? null;
+    };
+    let editor: any;
+    const { controller, drive } = await controllerHarness({
+      setup: (parts) => {
+        editor = parts.editor;
+        syncedScene(parts, "Plan", [el("a")]);
+        editWhileCopying(parts.storage, "Plan (from this device)", () => parts.editor.draw(el("meanwhile")));
+      },
+    });
+    withIds(drive);
+    await controller.open("Plan");
+    await controller.syncNow({ refresh: true });
+    drive.put("Plan", sceneJson("Plan", [el("a"), el("x")]));
+    editor.draw(el("b"));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    const version = drive.files.get("Plan")!.version;
+    drive.files.set("Plan", { id: "file-new", json: sceneJson("Plan", [el("theirs")]), version });
+    editor.draw(el("c"));
+    await controller.syncNow({ refresh: true });
+    await flush();
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(editor.getSceneElements().map((item: any) => item.id)).toEqual(["theirs"]);
+    const kept = JSON.parse(drive.files.get("Plan (from this device)")!.json);
+    expect(new Set(kept.elements.map((item: any) => item.id))).toEqual(new Set(["a", "b", "c", "x", "meanwhile"]));
+  });
+
+  it("a queued rename of a scene whose id is known nowhere (not in the rename, not in the base): no scene is renamed by name, this one is saved as a scene of its own", async () => {
+    const { controller, drive } = await controllerHarness({ setup: (parts) => syncedScene(parts, "Plan", [el("a")]) });
+    drive.home.idFor = () => null;
+    drive.fail.list = offline();
+    drive.fail.rename = offline();
+    await controller.rename("Plan", "Plan 2"); // queued, no id
+    const original = drive.files.get("Plan")!.id;
+    // by the sync, another scene has the name Plan
+    drive.files.delete("Plan");
+    drive.put("Plan", sceneJson("Plan", [el("other")]));
+    drive.home.idFor = (name: string) => drive.files.get(name)?.id ?? null;
+    await controller.syncNow({ refresh: true });
+    await flush();
+    expect(JSON.parse(drive.files.get("Plan")!.json).elements[0].id).toBe("other");
+    expect(drive.files.get("Plan 2")?.id).not.toBe(original);
+    expect(JSON.parse(drive.files.get("Plan 2")!.json).elements[0].id).toBe("a");
+    expect(controller.getState().activity.some((entry: any) => entry.text.includes("which scene the rename was for is not known"))).toBe(true);
   });
 });

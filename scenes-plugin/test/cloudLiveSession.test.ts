@@ -65,7 +65,7 @@ const setup = async ({
   took = { base: "3", dirty: false } as { base: string | null; dirty: boolean },
   ids = ["scene-id"] as (string | null)[],
   load = (_name?: string, _version?: string): Promise<{ json: string; version: string }> => Promise.reject(new Error("not loaded")),
-  save = (_name: string, _json: string, _base?: string, _batch?: string): Promise<{ version: string; changed: boolean }> => Promise.reject(new Error("not saved")),
+  save = (_name: string, _json: string, _base?: string, _batch?: string): Promise<{ version: string; changed: boolean; drawingIgnored?: boolean }> => Promise.reject(new Error("not saved")),
   elements = [rect("a")] as El[],
   put = (_url: string): Promise<{ ok: boolean }> => Promise.resolve({ ok: true }),
   fonts = [] as unknown[],
@@ -76,6 +76,10 @@ const setup = async ({
   openTabs = undefined as Set<string> | undefined,
   /** the browser's localStorage (the same map: the same browser) */
   local = new Map<string, string>(),
+  /** this account's role in the scenes, as the cloud home's listing says */
+  role = "write" as string,
+  /** the controller keeps the canvas as a copy and takes the room's version (keepAsCopy) */
+  keepBoth = (_name: string): Promise<string | null> => Promise.resolve("s (conflict)"),
 } = {}) => {
   FakeSocket.all = [];
   let canvas = elements.map((el) => ({ ...el }));
@@ -130,6 +134,7 @@ const setup = async ({
   const connectionChecks: number[] = [];
   let nonce = 100;
   const adopted: Array<{ version: string; settled: boolean }> = [];
+  const adoptedIds: Array<string | undefined> = [];
   const synced: unknown[] = [];
   const controllerListeners = new Set<() => void>();
   const controller = {
@@ -142,17 +147,23 @@ const setup = async ({
       take();
       return took;
     },
-    liveAdopt: (_name: string, version: string, settled: boolean) => adopted.push({ version, settled }),
+    liveAdopt: (_name: string, version: string, settled: boolean, id?: string) => {
+      adopted.push({ version, settled });
+      adoptedIds.push(id);
+    },
     syncNow: (options: unknown) => {
       synced.push(options);
       return Promise.resolve();
     },
+    keepBoth: vi.fn(keepBoth),
   };
   const idQueue = [...ids];
   const cloudHome = {
     idOf: vi.fn(async () => (idQueue.length > 1 ? idQueue.shift()! : idQueue[0])),
     load: vi.fn(load),
     saveOnce: vi.fn((name: string, json: string, base: string, batch: string) => save(name, json, base, batch)),
+    sceneOf: () => ({ role }),
+    idFor: () => idQueue[0] ?? null,
   };
   const fetches: string[] = [];
   const fetchFake = vi.fn(async (url: string, init?: { method?: string }) => {
@@ -282,8 +293,12 @@ const setup = async ({
     connectionState,
     connectionChecks,
     adopted,
+    adoptedIds,
     synced,
     controller,
+    /** the controller tells its listeners (e.g. another scene is open now) */
+    controllerChanged: () => controllerListeners.forEach((fn) => fn()),
+    comments: () => comments,
     cloudHome,
     fetches,
     doc,
@@ -339,7 +354,29 @@ describe("the live session", () => {
     const [batch] = t.socket().updates();
     t.socket().receive({ t: "applied", seq: 4, by: "u1", batch: batch.id, elements: [{ ...batch.elements[0].el, version: 3 }], doc: {} });
     await vi.advanceTimersByTimeAsync(100);
-    expect(await flushed).toBe("4");
+    expect(await flushed).toEqual({ saved: "confirmed", version: "4" });
+  });
+
+  it("a flush says pending (never saved) when the room doesn't answer in time, and refused when it refuses the batch meanwhile", async () => {
+    const t = await setup();
+    t.join();
+    t.change([{ ...rect("a"), x: 9, version: 2, versionNonce: 7 }]);
+    const slow = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(await slow).toMatchObject({ saved: "pending", version: null, reason: expect.stringContaining("not confirmed") });
+    t.change([{ ...rect("a"), x: 12, version: 3, versionNonce: 8 }]);
+    const refused = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(100);
+    for (const batch of t.socket().updates()) {
+      t.socket().receive({ t: "refused", batch: batch.id, reason: "too large" });
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await refused).toMatchObject({ saved: "refused", version: null, reason: "Not saved: too large" });
+  });
+
+  it("a flush with no session for the scene is pending, with a reason", async () => {
+    const t = await setup();
+    expect(await t.controller.liveHooks.flush("other")).toMatchObject({ saved: "pending", version: null, reason: expect.stringContaining("live connection is down") });
   });
 
   it("an edit in a paused hidden tab connects it again", async () => {
@@ -432,20 +469,108 @@ describe("the live session", () => {
     expect(updates.map((batch: any) => batch.elements.map((change: any) => change.el.id))).toEqual([["img"], ["a"]]);
   });
 
-  it("an image whose upload failed is tried again; the scene is not saved until it is there", async () => {
+  it("an image whose upload failed waits here (never in the room without its bytes), is tried again, and goes once it is there", async () => {
     let ok = false;
-    const t = await setup({ put: () => Promise.resolve({ ok }) });
+    const t = await setup({ put: () => Promise.resolve({ ok, status: 503, json: async () => ({}) }) });
     t.join();
     t.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA" };
-    t.change([rect("a"), rect("img", { type: "image", fileId: "f1", status: "saved" })]);
+    t.change([{ ...rect("a"), x: 5, version: 2, versionNonce: 7 }, rect("img", { type: "image", fileId: "f1", status: "saved" })]);
     await vi.advanceTimersByTimeAsync(600);
+    // the move of a goes, the image waits for its bytes
     const [batch] = t.socket().updates();
-    t.socket().receive({ t: "applied", seq: 4, by: "u1", batch: batch.id, elements: [{ ...batch.elements[0].el, version: 2 }], doc: {} });
+    expect(batch.elements.map((change: any) => change.el.id)).toEqual(["a"]);
+    t.socket().receive({ t: "applied", seq: 4, by: "u1", batch: batch.id, elements: [{ ...batch.elements[0].el, version: 3 }], doc: {} });
     expect(t.adopted.at(-1)).toEqual({ version: "4", settled: false });
     ok = true;
     await vi.advanceTimersByTimeAsync(6_000);
     expect(t.fetches.filter((call) => call.startsWith("PUT"))).toHaveLength(2);
-    expect(t.adopted.at(-1)).toEqual({ version: "4", settled: true });
+    const [, later] = t.socket().updates();
+    expect(later.elements.map((change: any) => [change.el.id, change.base, change.el.fileId])).toEqual([["img", null, "f1"]]);
+    t.socket().receive({ t: "applied", seq: 5, by: "u1", batch: later.id, elements: [{ ...later.elements[0].el, version: 2 }], doc: {} });
+    expect(t.adopted.at(-1)).toEqual({ version: "5", settled: true });
+  });
+
+  it("an image the server refuses for good (over the quota): its element stays here unsaved, the chip says why, nothing is uploaded again", async () => {
+    const t = await setup({ put: () => Promise.resolve({ ok: false, status: 413, json: async () => ({ error: "A scene can hold at most 50 MB of images" }) }) });
+    t.join();
+    t.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA" };
+    const img = rect("img", { type: "image", fileId: "f1", status: "saved" });
+    const adoptedBefore = t.adopted.length;
+    t.change([rect("a"), img]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(t.socket().updates()).toEqual([]);
+    expect(t.live.getView().notice).toBe("Image not saved: A scene can hold at most 50 MB of images");
+    t.change([rect("a"), { ...img, x: 40, version: 2, versionNonce: 9 }]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.fetches.filter((call) => call.startsWith("PUT"))).toHaveLength(1);
+    expect(t.socket().updates()).toEqual([]);
+    expect(t.adopted.slice(adoptedBefore).some((entry) => entry.settled)).toBe(false); // never "saved" meanwhile
+    // the user removes the image: the deletion goes (it needs no bytes), the notice goes
+    t.change([rect("a"), { ...img, x: 40, isDeleted: true, version: 3, versionNonce: 10 }]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(t.socket().updates().flatMap((batch: any) => batch.elements.map((change: any) => [change.el.id, change.el.isDeleted]))).toEqual([["img", true]]);
+    expect(t.live.getView().notice).toBeNull();
+  });
+
+  it("a reload doesn't take the images on the canvas for the server's: one the version it starts from lacks is uploaded before its element goes", async () => {
+    const t = await setup({ took: { base: "3", dirty: false }, elements: [rect("a"), rect("img", { type: "image", fileId: "f-room", status: "saved" })] });
+    t.files["f-room"] = { id: "f-room", mimeType: "image/png", dataURL: "data:image/png;base64,AA" };
+    t.files["f-new"] = { id: "f-new", mimeType: "image/png", dataURL: "data:image/png;base64,BB" };
+    t.join();
+    t.change([rect("a"), { ...rect("img", { type: "image", fileId: "f-room", status: "saved" }), x: 9, version: 2, versionNonce: 5 }, rect("new", { type: "image", fileId: "f-new", status: "saved" })]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(t.fetches.filter((call) => call.startsWith("PUT"))).toEqual(["PUT /api/scenes/scene-id/files/f-new"]);
+  });
+
+  it("a group too large for one message goes in parts back to back (the room commits them as one); refused whole it stays here (never half, never taken back), also over a reload, until it changes", async () => {
+    const idb = new Map<string, unknown>();
+    const tabStorage = new Map<string, string>();
+    const t = await setup({ idb, tabStorage });
+    t.join();
+    const children = Array.from({ length: 5_500 }, (_, i) => rect(`c${i}`, { frameId: "frame" }));
+    const pasted = [{ ...rect("a"), x: 3, version: 2, versionNonce: 8 }, ...children, rect("frame", { type: "frame" })];
+    t.change(pasted);
+    await vi.advanceTimersByTimeAsync(600);
+    const updates = t.socket().sent.filter((message) => message.t === "update");
+    // a's move in a batch of its own; the group's parts one after the other, nothing in between
+    const [own, ...parts] = updates;
+    expect(own.part).toBeUndefined();
+    expect(own.batch.elements.map((change: any) => change.el.id)).toEqual(["a"]);
+    const group = parts[0].part.group;
+    expect(parts.map((message) => message.part)).toEqual([
+      { group, n: 1, of: 2 },
+      { group, n: 2, of: 2 },
+    ]);
+    expect(parts.flatMap((message) => message.batch.elements).length).toBe(5_501);
+    t.socket().receive({ t: "staged", batch: parts[0].batch.id });
+    t.socket().receive({ t: "refused", batch: group, reason: "This scene is at its limit", retry: false });
+    await vi.advanceTimersByTimeAsync(600);
+    // nothing taken back: the frame and every child stay on the canvas, unsent, and the chip says why
+    expect(t.canvas().filter((el) => !el.isDeleted)).toHaveLength(5_502);
+    expect(t.live.getView().notice).toBe("Not saved: This scene is at its limit (the elements bound together stay here, not saved)");
+    expect(t.socket().sent.filter((message) => message.t === "update")).toHaveLength(3); // not sent again
+    const flushing = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(11_000); // a's move has no answer: the flush waits for it, then says what stays
+    const flushed = await flushing;
+    expect(flushed).toMatchObject({ saved: "refused", reason: expect.stringContaining("at its limit") });
+    expect(flushed.rolledBack).toBeUndefined();
+    // kept with the scene's list: a reload keeps it here, with the reason
+    const kept = [...idb.values()][0] as any;
+    expect(kept.kept).toHaveLength(1);
+    expect(kept.kept[0].ids).toHaveLength(5_501);
+    const base = JSON.stringify({ elements: [rect("a")], appState: { viewBackgroundColor: "#ffffff" } });
+    const again = await setup({ idb, tabStorage, took: { base: "3", dirty: true }, load: () => Promise.resolve({ json: base, version: "3" }), elements: t.canvas() });
+    again.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const resent = again.socket().sent.filter((message) => message.t === "update");
+    expect(resent.flatMap((message) => message.batch.elements.map((change: any) => change.el.id))).toEqual(["a"]); // a's move (never confirmed) goes again; the group stays
+    expect(again.live.getView().notice).toContain("at its limit");
+    // the user changes a child: the whole group goes again, under a new group id
+    again.change(again.canvas().map((el) => (el.id === "c7" ? { ...el, x: 70, version: el.version + 1, versionNonce: 99 } : el)));
+    await vi.advanceTimersByTimeAsync(600);
+    const regrouped = again.socket().sent.filter((message) => message.t === "update" && message.part);
+    expect(regrouped.flatMap((message) => message.batch.elements).length).toBe(5_501);
+    expect(regrouped[0].part.group).not.toBe(group);
   });
 
   it("a server that couldn't store a batch: a new connection asks which batches the room has, the rest goes again with the latest values", async () => {
@@ -707,6 +832,31 @@ describe("the live session", () => {
     expect(z.socket().updates()).toEqual([]);
   });
 
+  it("a closed tab's copy of another scene under the same name (another id) gives no seq: the controller's base is used", async () => {
+    const openTabs = new Set<string>();
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", id: "old-scene", tab: "gone", seq: 2, at: Date.now() })]]);
+    const base = JSON.stringify({ elements: [rect("a")], appState: { viewBackgroundColor: "#ffffff" } });
+    const loads: string[] = [];
+    const load = (_name?: string, seq?: string) => {
+      loads.push(String(seq));
+      return Promise.resolve({ json: base, version: String(seq) });
+    };
+    const y = await setup({ openTabs, local, tabStorage: new Map([["kurviq-live-tab", "y"]]), took: { base: "3", dirty: true }, load, elements: [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }] });
+    y.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(loads).toEqual(["3"]);
+  });
+
+  it("the copy record names the session's scene id, and the controller learns it with each adopted seq", async () => {
+    const local = new Map<string, string>();
+    const t = await setup({ local, tabStorage: new Map([["kurviq-live-tab", "me"]]) });
+    t.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(t.live.copyWrite({ name: "s" })).toBe(true);
+    expect(JSON.parse(local.get("kurviq-live-copy")!)).toMatchObject({ scene: "s", id: "scene-id" });
+    expect(t.adoptedIds.at(-1)).toBe("scene-id");
+  });
+
   it("a reload of the tab that wrote the copy: its offline edit is its own (last writer wins)", async () => {
     const openTabs = new Set<string>();
     const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "me", seq: 3, at: Date.now() })]]);
@@ -727,7 +877,7 @@ describe("the live session", () => {
   it("a tab holding another open tab's copy keeps its own edits in the browser (offline): back after a reload, sent by the next tab once it is closed", async () => {
     const idb = new Map<string, unknown>();
     const openTabs = new Set<string>(["x"]);
-    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, at: Date.now() })]]);
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at: Date.now() })]]);
     const copy = [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }, rect("b")];
     const offline = [undefined as unknown as string];
     // tab y opens with x's copy while offline (no session), and works
@@ -738,12 +888,15 @@ describe("the live session", () => {
     expect(y.live.copyWrite({ name: "s" })).toBe(false); // the browser's copy stays x's
     await vi.advanceTimersByTimeAsync(0);
     expect(idb.get("kurviq-live-held::s:y")).toMatchObject({ writer: "x", elements: [{ el: { id: "b", y: 5 }, fields: ["y"] }] });
-    // y reloads (x's copy again): its edit is back on the canvas, still held
+    expect(idb.get("kurviq-live-held::s:y")).toMatchObject({ sceneId: "scene-id" });
+    // y reloads (x's copy again, offline): its drawing edit is kept apart (never put where its next copy
+    // would drop it), for the first session the room lets draw
     openTabs.delete("y");
     const y2 = await setup({ idb, openTabs, local, tabStorage: new Map([["kurviq-live-tab", "y"]]), ids: offline, elements: copy });
     y2.controller.liveHooks.loaded("s", "browser");
     await vi.advanceTimersByTimeAsync(0);
-    expect(y2.canvas().find((el) => el.id === "b")!.y).toBe(5);
+    expect(y2.canvas().find((el) => el.id === "b")!.y).toBe(0);
+    expect([...idb.keys()].filter((key) => key.startsWith("kurviq-live-held::s:y~kept-"))).toHaveLength(1);
     expect(y2.live.copyWrite({ name: "s" })).toBe(false);
     // y is closed; tab z (alone, its own copy) starts a session: y's edit goes to the room from z, once
     openTabs.delete("y");
@@ -759,7 +912,7 @@ describe("the live session", () => {
   it("a scene switched away from while holding another open tab's copy: the stash is that copy (under its writer), nothing is synced from it here", async () => {
     const idb = new Map<string, unknown>();
     const openTabs = new Set<string>(["x"]);
-    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, at: Date.now() })]]);
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at: Date.now() })]]);
     const copy = [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }, rect("b")];
     const y = await setup({ idb, openTabs, local, tabStorage: new Map([["kurviq-live-tab", "y"]]), ids: [undefined as unknown as string], elements: copy });
     y.controller.liveHooks.loaded("s", "browser");
@@ -791,7 +944,7 @@ describe("the live session", () => {
     const idb = new Map<string, unknown>();
     const openTabs = new Set<string>(["x"]);
     const at = Date.now();
-    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, at })]]);
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at })]]);
     const copy = [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }, rect("b")];
     const y = await setup({ idb, openTabs, local, tabStorage: new Map([["kurviq-live-tab", "y"]]), ids: [undefined as unknown as string], elements: copy });
     y.controller.liveHooks.loaded("s", "browser");
@@ -854,11 +1007,50 @@ describe("the live session", () => {
     expect(local.has("kurviq-live-stash::s")).toBe(false);
   });
 
-  it("kept edits whose save was sent before (the answer lost): the open scene's session doesn't put them on its canvas again, they go under the same change id", async () => {
+  it("a startup that outlives its scene (another scene opened while it loaded) puts nothing on the new scene's canvas", async () => {
+    const openTabs = new Set<string>(["x"]);
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at: Date.now() })]]);
+    const base = JSON.stringify({ elements: [rect("a"), rect("b")], appState: { viewBackgroundColor: "#ffffff" } });
+    let answer: (value: { json: string; version: string }) => void = () => {};
+    const y = await setup({
+      openTabs,
+      local,
+      tabStorage: new Map([["kurviq-live-tab", "y"]]),
+      took: { base: "3", dirty: true },
+      load: () => new Promise((resolve) => (answer = resolve)),
+      elements: [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }, rect("b")],
+    });
+    expect(y.cloudHome.load).toHaveBeenCalled(); // x's copy: the room's latest version is loaded
+    // meanwhile scene t (not live) is opened here
+    y.controller.homeOf = (name: string) => ({ capabilities: { presence: name === "s" ? "live" : "none" } });
+    y.controller.getState = () => ({ current: "t", dirty: false, sync: y.controller.sync });
+    y.change([rect("t1")], { name: "t" });
+    y.controllerChanged();
+    answer({ json: base, version: "3" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(y.canvas().map((el) => el.id)).toEqual(["t1"]);
+    expect(FakeSocket.all).toHaveLength(0); // and s's session never connects
+  });
+
+  it("a closed tab's kept comments reach the open scene's session (with the room's, nobody's lost), the kept record only then deleted", async () => {
     const idb = new Map<string, unknown>();
-    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now(), elements: [{ el: { ...rect("a"), x: 5, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {}, batch: "held-1" });
+    const theirs = { id: "c-room", thread: "c-room", by: { name: "Other", key: "fedcba9876543210" }, at: 1, u: 1, text: "theirs", pin: { x: 0, y: 0 } };
+    const mine = { id: "c-held", thread: "c-held", by: { name: "Me", key: "0123456789abcdef" }, at: 2, u: 2, text: "kept", pin: { x: 5, y: 5 } };
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "scene-id", elements: [], doc: { kurviqComments: [mine] } });
+    const z = await setup({ idb, tabStorage: new Map([["kurviq-live-tab", "z"]]) });
+    z.join({ doc: { kurviqComments: [theirs] } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(z.comments().map((c: any) => c.id)).toEqual(["c-room", "c-held"]);
+    const sent = z.socket().updates().map((batch: any) => batch.doc?.kurviqComments?.map((c: any) => c.id));
+    expect(sent).toContainEqual(["c-room", "c-held"]);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(false);
+  });
+
+  it("kept edits whose save was sent before (the answer lost): the open scene's session doesn't put them on its canvas again, they go under the same change id; the room knowing the id is no proof, the record stays while the scene lacks them", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now(), sceneId: "scene-id", elements: [{ el: { ...rect("a"), x: 5, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {}, batch: "held-1" });
     const batches: string[] = [];
-    // the room has it (stored before), someone moved a since: the room answers the same change id with its seq, nothing changes
+    // the room knows the change id, the scene has a at 9: the room answers with its seq, nothing changes (a duplicate)
     const latest = JSON.stringify({ elements: [{ ...rect("a"), x: 9, version: 4 }], appState: {} });
     const z = await setup({
       idb,
@@ -868,7 +1060,7 @@ describe("the live session", () => {
       load: () => Promise.resolve({ json: latest, version: "4" }),
       save: (_name, _json, _base, batch) => {
         batches.push(batch!);
-        return Promise.resolve({ version: "4", changed: false });
+        return Promise.resolve({ version: "4", changed: false, duplicate: true } as never);
       },
     });
     z.join();
@@ -876,7 +1068,78 @@ describe("the live session", () => {
     expect(batches).toEqual(["held-1"]);
     expect(z.canvas().find((el) => el.id === "a")!.x).toBe(9);
     expect(z.socket().updates().flatMap((batch: any) => batch.elements)).toEqual([]);
+    // whether its drawing change was ever taken can't be told (the room may have taken only comments then): kept
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+  });
+
+  it("kept edits whose save landed (the answer lost) and the scene has them: nothing is sent again, the record goes", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now(), sceneId: "scene-id", elements: [{ el: { ...rect("a"), x: 5, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {}, batch: "held-1" });
+    const latest = JSON.stringify({ elements: [{ ...rect("a"), x: 5, version: 4 }], appState: {} });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      elements: [{ ...rect("a"), x: 5, version: 4 }],
+      load: () => Promise.resolve({ json: latest, version: "4" }),
+    });
+    z.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(z.cloudHome.saveOnce).not.toHaveBeenCalled();
     expect(idb.has("kurviq-live-held::s:y")).toBe(false);
+  });
+
+  it("a closed tab's kept drawing changes of a scene this account can only comment on now: not saved (the room would drop them), kept for a tab that can draw", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "scene-id", elements: [{ el: { ...rect("a"), x: 50, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} });
+    const saves: string[] = [];
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      role: "comment",
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: JSON.stringify({ elements: [rect("a")], appState: {} }), version: "7" }),
+      save: (_name, json) => {
+        saves.push(json);
+        return Promise.resolve({ version: "7", changed: false });
+      },
+    });
+    z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
+    expect(await z.controller.liveHooks.settle("s")).toBeNull();
+    expect(saves).toEqual([]);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+  });
+
+  it("kept drawing changes the room took none of (the role changed meanwhile: the save answers 'nothing changed'): the record stays", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "scene-id", elements: [{ el: { ...rect("a"), x: 50, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: JSON.stringify({ elements: [rect("a")], appState: {} }), version: "7" }),
+      save: () => Promise.resolve({ version: "7", changed: false }),
+    });
+    z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
+    await z.controller.liveHooks.settle("s");
+    expect(z.cloudHome.saveOnce).toHaveBeenCalledTimes(1);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+  });
+
+  it("this tab's own kept drawing changes, reloaded while it can only comment: not put on its canvas (its next copy would drop them), kept apart for a tab that can draw", async () => {
+    const idb = new Map<string, unknown>();
+    const held = { writer: "x", at: Date.now(), elements: [{ el: { ...rect("a"), x: 50, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} };
+    idb.set("kurviq-live-held::s:y", held);
+    const y = await setup({ idb, role: "comment", openTabs: new Set<string>(["x"]), tabStorage: new Map([["kurviq-live-tab", "y"]]), local: new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at: Date.now() })]]) });
+    y.controller.liveHooks.loaded("s", "browser");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(y.canvas().find((el) => el.id === "a")!.x).toBe(0);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(false);
+    const kept = [...idb.keys()].filter((key) => key.startsWith("kurviq-live-held::s:y~kept-"));
+    expect(kept).toHaveLength(1);
+    expect(idb.get(kept[0])).toEqual(held);
   });
 
   it("a closed tab whose copy another tab took over, opened again (session restore): a new id, what it left stays with the tab that took it", async () => {
@@ -899,7 +1162,7 @@ describe("the live session", () => {
   it("a closed tab's kept list goes with its copy: not taken by another tab while the tab that took the copy over is open", async () => {
     const idb = new Map<string, unknown>();
     const openTabs = new Set<string>();
-    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, at: Date.now() })]]);
+    const local = new Map([["kurviq-live-copy", JSON.stringify({ space: "", scene: "s", tab: "x", seq: 3, id: "scene-id", at: Date.now() })]]);
     const fromX = { id: "x-batch", elements: [{ el: { ...rect("a"), x: 10, version: 2, versionNonce: 8 }, base: 1, fields: ["x"], edited: ["x"] }] };
     idb.set("kurviq-live-pending:scene-id:x", { seq: 3, at: Date.now(), batches: [fromX] });
     // y opens with closed x's copy (takes it over), offline for now
@@ -1194,5 +1457,206 @@ describe("found in the local QA (2026-12-11)", () => {
     t.connectionState.user = { email: "me@example.com" };
     await vi.advanceTimersByTimeAsync(30_000);
     expect(t.connectionChecks).toHaveLength(2);
+  });
+});
+
+describe("found in the second review round (C1)", () => {
+  it("a flush (manual save, an agent's edit) doesn't report success while an image the server refused is on the canvas: it says why", async () => {
+    const t = await setup({ put: () => Promise.resolve({ ok: false, status: 413, json: async () => ({ error: "A scene can hold at most 50 MB of images" }) }) });
+    t.join();
+    t.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA" };
+    t.change([rect("a"), rect("img", { type: "image", fileId: "f1", status: "saved" })]);
+    await vi.advanceTimersByTimeAsync(600);
+    const flushed = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await flushed).toEqual({ saved: "refused", version: null, reason: "Image not saved: A scene can hold at most 50 MB of images" });
+  });
+
+  it("an image whose upload failed holds back the arrow bound to it too: neither reaches the room before the image's bytes", async () => {
+    let uploads = 0;
+    const t = await setup({ put: () => Promise.resolve(++uploads === 1 ? { ok: false, status: 503 } : { ok: true }) });
+    t.join();
+    t.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA" };
+    const img = rect("img", { type: "image", fileId: "f1", status: "saved", boundElements: [{ id: "arrow", type: "arrow" }] });
+    const arrow = rect("arrow", { type: "arrow", startBinding: { elementId: "img" } });
+    t.change([rect("a"), img, arrow]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(t.socket().updates().flatMap((batch: any) => batch.elements)).toEqual([]);
+    // tried again: both go, together
+    await vi.advanceTimersByTimeAsync(30_000);
+    const sent = t.socket().updates().map((batch: any) => batch.elements.map((change: any) => change.el.id).sort((a, b) => a.localeCompare(b)));
+    expect(sent).toEqual([["arrow", "img"]]);
+  });
+
+  it("a reader doesn't take closed tabs' kept edits it can't send: they stay kept for a tab that can", async () => {
+    const idb = new Map<string, unknown>();
+    const held = { writer: "x", at: Date.now() - 300_000, elements: [{ el: { ...rect("a"), x: 5, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} };
+    idb.set("kurviq-live-held::s:y", held);
+    const z = await setup({ idb, tabStorage: new Map([["kurviq-live-tab", "z"]]) });
+    z.join({ you: { ...other, id: "me", role: "read" } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(idb.get("kurviq-live-held::s:y")).toEqual(held);
+    expect(z.canvas().find((el) => el.id === "a")!.x).not.toBe(5);
+  });
+
+  it("a reader's kept unanswered batches (from before it lost the right to edit) stay kept for a tab that can send them", async () => {
+    const idb = new Map<string, unknown>();
+    const mine = { id: "mine", elements: [{ el: { ...rect("a"), x: 10, version: 2, versionNonce: 8 }, base: 1, fields: ["x"], edited: ["x"] }] };
+    idb.set("kurviq-live-pending:scene-id:me", { seq: 3, at: Date.now(), batches: [mine] });
+    const base = JSON.stringify({ elements: [rect("a")], appState: { viewBackgroundColor: "#ffffff" } });
+    const t = await setup({
+      idb,
+      tabStorage: new Map([["kurviq-live-tab", "me"]]),
+      took: { base: "3", dirty: true },
+      load: () => Promise.resolve({ json: base, version: "3" }),
+      elements: [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }],
+    });
+    t.socket().open();
+    t.join({ seq: 4, landed: [], you: { ...other, id: "me", role: "read" } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(t.socket().updates()).toEqual([]);
+    expect(idb.get("kurviq-live-pending:scene-id:me~kept")).toMatchObject({ seq: 3, batches: [{ id: "mine" }] });
+  });
+});
+
+describe("found in the third confirmation (round 4)", () => {
+  const DAY = 24 * 3_600_000;
+
+  it("an agent's edit the room refuses before the flush asks: the flush says refused and taken back, never confirmed (A3#7)", async () => {
+    const t = await setup();
+    t.join();
+    t.controller.liveHooks.agentEdit(() => t.change([rect("a"), rect("made")]));
+    await vi.advanceTimersByTimeAsync(0);
+    const [sent] = t.socket().updates();
+    expect(sent.elements.map((change: any) => change.el.id)).toEqual(["made"]);
+    // the room refuses it at once (the scene is full), before the agent's flush
+    t.socket().receive({ t: "refused", batch: sent.id, reason: "This scene is at its limit", retry: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.canvas().find((el) => el.id === "made")?.isDeleted).toBe(true);
+    const flushing = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await flushing).toEqual({ saved: "refused", version: null, reason: "Not saved: This scene is at its limit", rolledBack: true });
+    // reported once: the next flush (nothing waits) is confirmed
+    const next = t.controller.liveHooks.flush("s");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await next).toEqual({ saved: "confirmed", version: "3" });
+  });
+
+  it("batches older than the room can tell: the kept list stays (nothing synced meanwhile) until the copy is stored; a failure is said and tried again (A3#5)", async () => {
+    const idb = new Map<string, unknown>();
+    const tabStorage = new Map([["kurviq-live-tab", "me"]]);
+    const now = Date.now();
+    idb.set("kurviq-live-pending:scene-id:me", { seq: 3, at: now - 61 * DAY, batches: [{ id: "l-old", at: now - 61 * DAY, elements: [{ el: { ...rect("a"), x: 10, version: 2, versionNonce: 8 }, base: 1, fields: ["x"] }] }] });
+    let fail = true;
+    const base = JSON.stringify({ elements: [rect("a")], appState: {} });
+    const t = await setup({
+      idb,
+      tabStorage,
+      took: { base: "3", dirty: true },
+      load: () => Promise.resolve({ json: base, version: "3" }),
+      elements: [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }],
+      keepBoth: () => (fail ? Promise.reject(new Error("the browser's storage is full")) : Promise.resolve("s (conflict)")),
+    });
+    t.join({ landed: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.controller.keepBoth).toHaveBeenCalledTimes(1);
+    expect(idb.has("kurviq-live-pending:scene-id:me")).toBe(true); // the uncertainty stays
+    expect(t.controller.liveHooks.holds("s")).toBe(true); // the controller merges nothing of it meanwhile
+    expect(t.live.getView().notice).toContain("the browser's storage is full");
+    expect(t.socket().updates()).toEqual([]);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.controller.keepBoth).toHaveBeenCalledTimes(2);
+    expect(idb.has("kurviq-live-pending:scene-id:me")).toBe(false);
+    expect(t.controller.liveHooks.holds("s")).toBe(false);
+  });
+
+  it("more unanswered batches than a hello asks about: the first 2,000 are named, the rest is never replayed (kept as a copy) (I-6)", async () => {
+    const idb = new Map<string, unknown>();
+    const tabStorage = new Map([["kurviq-live-tab", "me"]]);
+    const batches = Array.from({ length: 2_001 }, (_, i) => ({ id: `l-${i}`, at: Date.now(), elements: [{ el: { ...rect("a"), x: i, version: 2, versionNonce: 8 }, base: 1, fields: ["x"] }] }));
+    idb.set("kurviq-live-pending:scene-id:me", { seq: 3, at: Date.now(), batches });
+    const base = JSON.stringify({ elements: [rect("a")], appState: {} });
+    const t = await setup({ idb, tabStorage, took: { base: "3", dirty: true }, load: () => Promise.resolve({ json: base, version: "3" }), elements: [{ ...rect("a"), x: 2_000, version: 2, versionNonce: 8 }] });
+    t.socket().open();
+    expect(t.socket().sent[0].pending).toHaveLength(2_000);
+    t.join({ landed: batches.slice(0, 2_000).map((batch) => batch.id) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.controller.keepBoth).toHaveBeenCalledWith("s");
+    expect(t.socket().updates()).toEqual([]);
+  });
+
+  it("the version unanswered batches were based on is gone from the history: kept as a copy, never a merge without a base (I-6)", async () => {
+    const idb = new Map<string, unknown>();
+    const tabStorage = new Map([["kurviq-live-tab", "me"]]);
+    idb.set("kurviq-live-pending:scene-id:me", { seq: 3, at: Date.now(), batches: [{ id: "l-1", at: Date.now(), elements: [{ el: { ...rect("a"), x: 10, version: 2, versionNonce: 8 }, base: 1, fields: ["x"] }] }] });
+    const gone = Object.assign(new Error("Version 3 not found"), { status: 404 });
+    const t = await setup({ idb, tabStorage, took: { base: "3", dirty: true }, load: () => Promise.reject(gone), elements: [{ ...rect("a"), x: 10, version: 2, versionNonce: 8 }] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.controller.keepBoth).toHaveBeenCalledWith("s");
+    expect(t.synced).toEqual([]); // no hand-back to the controller's merge
+    expect(FakeSocket.all).toEqual([]);
+  });
+
+  it("held settings count as drawing: a commenter's save that discards them keeps the record (drawingIgnored), also on a retry under the same id (A3#4)", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "scene-id", elements: [], doc: { viewBackgroundColor: "#000000" } });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: JSON.stringify({ elements: [rect("a")], appState: { viewBackgroundColor: "#ffffff" } }), version: "7" }),
+      save: () => Promise.resolve({ version: "7", changed: false, drawingIgnored: true }),
+    });
+    z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
+    await z.controller.liveHooks.settle("s");
+    await z.controller.liveHooks.settle("s");
+    expect(z.cloudHome.saveOnce).toHaveBeenCalledTimes(2);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+  });
+
+  it("a comment saved with a held drawing change the room discarded: changed, but the drawing is not in: the record stays (A3#4)", async () => {
+    const idb = new Map<string, unknown>();
+    const comment = { id: "c1", thread: "c1", by: { name: "Me", key: "0123456789abcdef" }, at: 2, u: 2, text: "kept", pin: { x: 5, y: 5 } };
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "scene-id", elements: [{ el: { ...rect("a"), x: 50, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: { kurviqComments: [comment] } });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: JSON.stringify({ elements: [rect("a")], appState: {} }), version: "7" }),
+      save: () => Promise.resolve({ version: "8", changed: true, drawingIgnored: true }),
+    });
+    z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
+    await z.controller.liveHooks.settle("s");
+    expect(z.cloudHome.saveOnce).toHaveBeenCalledTimes(1);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+  });
+
+  it("held edits of another scene that had this name (another id), or of an unknown one: never put on this scene, kept (II-4)", async () => {
+    const idb = new Map<string, unknown>();
+    idb.set("kurviq-live-held::s:y", { writer: "x", at: Date.now() - 300_000, sceneId: "other-scene", elements: [{ el: { ...rect("a"), x: 50, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} });
+    idb.set("kurviq-live-held::s:w", { writer: "x", at: Date.now() - 300_000, elements: [{ el: { ...rect("a"), x: 60, version: 2, versionNonce: 8 }, fields: ["x"] }], doc: {} });
+    const z = await setup({
+      idb,
+      openTabs: new Set<string>(),
+      tabStorage: new Map([["kurviq-live-tab", "z"]]),
+      load: () => Promise.resolve({ json: JSON.stringify({ elements: [rect("a")], appState: {} }), version: "7" }),
+      save: () => Promise.resolve({ version: "8", changed: true }),
+    });
+    // not open: no save of it
+    z.change(null, { name: "u" });
+    z.controller.liveHooks.loaded("u", null);
+    await z.controller.liveHooks.settle("s");
+    expect(z.cloudHome.saveOnce).not.toHaveBeenCalled();
+    // open, live: not put on the canvas
+    z.change(null, { name: "s" });
+    z.join();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(z.canvas().find((el) => el.id === "a")!.x).toBe(0);
+    expect(z.socket().updates().flatMap((batch: any) => batch.elements)).toEqual([]);
+    expect(idb.has("kurviq-live-held::s:y")).toBe(true);
+    expect(idb.has("kurviq-live-held::s:w")).toBe(true);
   });
 });

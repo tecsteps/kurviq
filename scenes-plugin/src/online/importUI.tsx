@@ -10,7 +10,7 @@ import { currentSpace } from "../storage";
 import { isCloudSpace, sharedCloudIdOf, spaceAccountOf } from "../spaces";
 
 import { connectGoogle, connection, driveSceneFiles, getToken, listPermissions, readDriveFile } from "./drive";
-import { fileStateOf, importApi, importViewOf, preselected, runImports, searchWithImportView } from "./driveImport";
+import { droppedText, fileStateOf, importApi, importViewOf, preselected, runImports, searchWithImportView } from "./driveImport";
 
 import type { DriveSceneFile, Permission } from "./drive";
 import type { FileState, ImportedFile, ImportRow, ImportView, Outcome, RunResult } from "./driveImport";
@@ -342,9 +342,15 @@ const RunSummary = ({ results }: { results: RunResult[] }) => {
     counts.set(result.outcome, (counts.get(result.outcome) ?? 0) + 1);
   }
   const parts = (Object.keys(OUTCOME_LABEL) as Outcome[]).filter((outcome) => counts.has(outcome)).map((outcome) => `${OUTCOME_LABEL[outcome]}: ${counts.get(outcome)}`);
+  const withDropped = results.filter((result) => droppedText(result.dropped));
   return (
     <output className="kq-import__summary">
       Last import: {parts.join(" · ")}
+      {withDropped.map((result) => (
+        <span key={result.fileId} className="kq-import__detail" data-dropped={result.dropped}>
+          {result.name}: {droppedText(result.dropped)}
+        </span>
+      ))}
     </output>
   );
 };
@@ -380,6 +386,11 @@ const ReportRow = ({ row }: { row: ImportRow }) => {
       <span className="kq-import__meta">{when(row.at)}</span>
       <span className={`kq-import__state kq-import__state--${outcome}`}>{OUTCOME_LABEL[outcome]}</span>
       {detail && <span className="kq-import__detail">{detail}</span>}
+      {droppedText(row.dropped) && (
+        <span className="kq-import__detail" data-dropped={row.dropped}>
+          {droppedText(row.dropped)}
+        </span>
+      )}
       {access && <span className="kq-import__access">Access in Google Drive: {access}</span>}
     </li>
   );

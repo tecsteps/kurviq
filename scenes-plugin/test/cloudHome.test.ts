@@ -125,6 +125,56 @@ describe("cloud home", () => {
     expect(batches[1]).toBe("held-1");
   });
 
+  it("a delete or rename queued with the scene's id goes to that scene, never to another that has its name now", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "old", "none");
+    await home.list();
+    const oldId = home.idFor!("Plan")!;
+    expect(oldId).toMatch(/^0{8}-/);
+    // another device trashes Plan and makes a new Plan (also at version 1)
+    server.scenes.delete(oldId);
+    const other = cloudHomeOf(server.fetchImpl);
+    await other.save("Plan", "new", "none");
+    await home.list();
+    const error = await failure(home.remove("Plan", "1", oldId));
+    expect(error.status).toBe(404); // the queued delete's scene is gone: done
+    expect((await home.load("Plan")).json).toBe("new");
+    expect(server.calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([`/api/scenes/${oldId}?base=1`]);
+    // a rename queued with the old id: refused (gone), the new Plan keeps its name
+    expect((await failure(home.rename("Plan", "Renamed", oldId))).status).toBe(404);
+    expect([...server.scenes.values()].map((scene) => scene.name)).toEqual(["Plan"]);
+    // with the right id: done
+    const newId = home.idFor!("Plan")!;
+    await home.rename("Plan", "Renamed", newId);
+    expect(home.idFor!("Renamed")).toBe(newId);
+    expect(home.idFor!("Plan")).toBeNull();
+  });
+
+  it("a rename or delete by id updates the listing by id: the scene's other name goes, another scene's entry under the old name stays", async () => {
+    const server = fakeServer();
+    const home = cloudHomeOf(server.fetchImpl);
+    await home.save("Plan", "old", "none");
+    await home.list();
+    const oldId = home.idFor!("Plan")!;
+    // elsewhere: Plan is renamed to Old Plan, and a new Plan is made
+    server.scenes.get(oldId)!.name = "Old Plan";
+    await cloudHomeOf(server.fetchImpl).save("Plan", "new", "none");
+    await home.list();
+    const newId = home.idFor!("Plan")!;
+    // a rename queued here against the original scene (its id): that one is renamed
+    await home.rename("Plan", "New Plan", oldId);
+    expect(home.idFor!("New Plan")).toBe(oldId);
+    expect(home.idFor!("Old Plan")).toBeNull();
+    expect(home.idFor!("Plan")).toBe(newId);
+    expect(home.sceneOf("New Plan")?.id).toBe(oldId);
+    expect(home.sceneOf("Plan")?.id).toBe(newId);
+    // a delete queued against it by its first name: gone by id, the new Plan stays listed
+    await home.remove("Plan", undefined, oldId);
+    expect(home.idFor!("New Plan")).toBeNull();
+    expect(home.idFor!("Plan")).toBe(newId);
+  });
+
   it("refuses a new scene whose name is taken, with that scene's version", async () => {
     const server = fakeServer();
     const first = cloudHomeOf(server.fetchImpl);

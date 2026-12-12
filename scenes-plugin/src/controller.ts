@@ -318,6 +318,20 @@ const knownDriveStatus = (base: string | null, remote: string | null | undefined
   return dirty ? "diverged" : "behind";
 };
 
+/**
+ * A live session's flush: `confirmed` with the room's seq once the room has
+ * everything and nothing waits here; else `pending` (on its way: not
+ * connected, not answered yet, an image uploading) or `refused` (the room or
+ * the server refused part of it for good), with what stays unsaved and why
+ * (rolledBack: the room's refusal took it back off the canvas; else it stays
+ * there, unsaved).
+ */
+export type LiveFlush = { saved: "confirmed"; version: string; reason?: undefined } | { saved: "pending" | "refused"; version: null; reason: string; rolledBack?: boolean };
+
+/** what a live flush couldn't save, for the agent's answer (nothing when confirmed) */
+const notSavedOf = (flushed: LiveFlush) =>
+  flushed.saved === "confirmed" ? {} : { notSaved: flushed.reason, saveState: flushed.saved, ...(flushed.rolledBack ? { rolledBack: true } : {}) };
+
 class ScenesController implements LiveHost {
   private api: ExcalidrawImperativeAPI | null = null;
   private unsubscribeChange: (() => void) | null = null;
@@ -377,7 +391,7 @@ class ScenesController implements LiveHost {
 
   private driveStatusOf(name: string, meta: SceneMeta | undefined): SyncStatus {
     const dirty = this.isDirty(name);
-    const base = meta?.baseMd5 ?? null;
+    const base = meta ? this.baseOf(name) : null;
     if (base && this.liveOwns(name)) {
       // the room keeps it in step: a listing read before its last change doesn't make it "behind"
       return dirty ? "ahead" : "synced";
@@ -1198,8 +1212,8 @@ class ScenesController implements LiveHost {
   liveHooks: {
     /** it owns the open scene `name` now */
     owns(name: string): boolean;
-    /** send what is waiting and wait for the room's confirmation: the seq (null: not connected) */
-    flush(name: string): Promise<string | null>;
+    /** send what is waiting and wait for the room's confirmation: the seq (null: not connected, or something stays unsaved: `reason`) */
+    flush(name: string): Promise<LiveFlush>;
     /** the canvas' elements as this tab's own content (someone's preview replaced by the room's version) */
     own?<T extends { id: string }>(elements: readonly T[]): readonly T[];
     /** the open scene was loaded: from the browser's saved canvas, the scene's stored copy, or (null) the cloud */
@@ -1250,19 +1264,20 @@ class ScenesController implements LiveHost {
         return null;
       }
       take();
-      return { base: this.meta.scenes[name]?.baseMd5 ?? null, dirty: this.state.dirty };
+      return { base: this.baseOf(name), dirty: this.state.dirty };
     });
 
   /** the room confirmed the open scene at `version`; settled: the canvas is exactly that version (nothing waits) */
-  liveAdopt(name: string, version: string, settled: boolean) {
+  liveAdopt(name: string, version: string, settled: boolean, id?: string) {
     const api = this.api;
     if (name !== this.meta.current || !api || this.isLocalOnly(name)) {
       return;
     }
     const meta = this.sceneMeta(name);
-    const moved = meta.baseMd5 !== version;
+    const moved = meta.baseMd5 !== version || (id !== undefined && meta.baseId !== id);
     meta.baseMd5 = version;
     meta.remoteMd5 = version;
+    this.noteBaseId(name, meta, id); // the session's scene (by its id), not whichever the listing has under the name by now
     delete meta.conflict;
     this.updateRemoteMd5(name, version);
     if (settled) {
@@ -1314,6 +1329,7 @@ class ScenesController implements LiveHost {
     const meta = this.sceneMeta(name);
     meta.baseMd5 = md5;
     meta.remoteMd5 = md5;
+    this.noteBaseId(name, meta);
     this.updateRemoteMd5(name, md5);
     if (hash !== null) {
       this.meta.baseline = hash;
@@ -1584,6 +1600,41 @@ class ScenesController implements LiveHost {
   }
 
   /**
+   * A scene's base (baseMd5), unless it is a version of another scene than
+   * the one the home lists under this name now (deleted and made anew,
+   * renamed elsewhere): then null. Such a scene is never merged into the
+   * other one: the merge keeps it apart (splitIdentity).
+   */
+  private baseOf(name: string): string | null {
+    const meta = this.meta.scenes[name];
+    if (!meta?.baseMd5) {
+      return null;
+    }
+    return this.identityChanged(name) ? null : meta.baseMd5;
+  }
+
+  /** the home lists another scene under this name than the one the base is a version of (its id differs) */
+  private identityChanged(name: string) {
+    const meta = this.meta.scenes[name];
+    const id = meta?.baseId ? this.drive.idFor?.(name) : null;
+    return !!id && id !== meta?.baseId;
+  }
+
+  /**
+   * The base just set is a version of the scene the home lists under this
+   * name now (its id, if the home names one), or of `known` (the scene the
+   * version came from, e.g. the live session's).
+   */
+  private noteBaseId(name: string, meta: SceneMeta, known?: string) {
+    const id = known ?? this.drive.idFor?.(name);
+    if (id) {
+      meta.baseId = id;
+    } else {
+      delete meta.baseId;
+    }
+  }
+
+  /**
    * The home's `version` is the scene's base now (and the latest known
    * there); `settled`: its conflict is over. Stored right away.
    */
@@ -1591,6 +1642,7 @@ class ScenesController implements LiveHost {
     const meta = this.sceneMeta(name);
     meta.baseMd5 = version;
     meta.remoteMd5 = version;
+    this.noteBaseId(name, meta);
     if (settled) {
       delete meta.conflict;
     }
@@ -1814,6 +1866,7 @@ class ScenesController implements LiveHost {
         const sceneMeta = this.sceneMeta(name);
         sceneMeta.baseMd5 = loadedMd5;
         sceneMeta.remoteMd5 = loadedMd5;
+        this.noteBaseId(name, sceneMeta);
         sceneMeta.dirty = false;
       }
       this.persistMeta();
@@ -2054,8 +2107,10 @@ class ScenesController implements LiveHost {
   private claimName(name: string, dirty: boolean): SceneMeta {
     const deletedMd5 = this.meta.pendingDeletes[name];
     if (deletedMd5) {
-      delete this.meta.pendingDeletes[name];
-      return { baseMd5: deletedMd5, remoteMd5: deletedMd5, dirty: true };
+      const meta: SceneMeta = { baseMd5: deletedMd5, remoteMd5: deletedMd5, dirty: true };
+      this.keepDeletedId(name, meta);
+      this.forgetPendingDelete(name);
+      return meta;
     }
     return { baseMd5: null, dirty };
   }
@@ -2464,6 +2519,7 @@ class ScenesController implements LiveHost {
     const meta = this.sceneMeta(name);
     meta.baseMd5 = result.version;
     meta.remoteMd5 = result.version;
+    this.noteBaseId(name, meta);
     meta.dirty = false;
     delete meta.conflict;
     this.persistMeta();
@@ -2534,7 +2590,7 @@ class ScenesController implements LiveHost {
     // stored copies may still carry an old name (e.g. from before a rename)
     const json = withSceneName(stored, name);
     const remote = this.remoteMd5Of(name);
-    const base = remote === null ? "none" : this.meta.scenes[name]?.baseMd5 ?? "none";
+    const base = remote === null ? "none" : this.baseOf(name) ?? "none";
     let result;
     try {
       result = await this.drive.save(name, json, base);
@@ -2546,10 +2602,10 @@ class ScenesController implements LiveHost {
 
   /** the open scene is live: its changes go through the room; the confirmed seq */
   private async pushLive(name: string, manual: boolean) {
-    const version = await this.liveHooks!.flush(name);
+    const { version, reason } = await this.liveHooks!.flush(name);
     if (version === null) {
       if (manual) {
-        throw new Error("Saved in this browser. The live connection is down: your changes go to the cloud when it is back");
+        throw new Error(`Saved in this browser. ${reason ?? "The live connection is down: your changes go to the cloud when it is back"}`);
       }
       return null;
     }
@@ -2668,6 +2724,7 @@ class ScenesController implements LiveHost {
     });
     const meta = this.sceneMeta(name);
     meta.baseMd5 = theirs.version;
+    this.noteBaseId(name, meta);
     delete meta.conflict;
     if (name === this.meta.current) {
       // base is now Drive's version: dirty = merged differs from it
@@ -2714,6 +2771,34 @@ class ScenesController implements LiveHost {
     return true;
   }
 
+  /**
+   * The home lists another scene under this name than the one this copy is
+   * a version of (deleted and made anew elsewhere, renamed elsewhere): never
+   * merged into that one. The changes made here are kept as a scene of their
+   * own ("<name> (from this device)"), the name shows the home's scene.
+   */
+  private async splitIdentity(name: string, mineJson: string, theirs: { json: string; version: string }) {
+    if ((await this.localJson(name)) !== mineJson) {
+      return null; // changed meanwhile: the next sync
+    }
+    let copyTo: string | null = null;
+    if (this.isDirty(name)) {
+      copyTo = copyName(name, " (from this device)", (taken) => this.exists(taken));
+      const { autoSync } = this.meta.scenes[name] ?? {};
+      this.meta.scenes[copyTo] = { baseMd5: null, dirty: true, ...(autoSync === undefined ? {} : { autoSync }) };
+      // stored with its entry first; an edit made meanwhile goes into the copy too, and the scene is checked again right before it is replaced
+      await this.storeCopy(name, copyTo, mineJson);
+    }
+    await this.writeLocal(name, theirs.json, { dirty: false });
+    this.setBase(name, theirs.version, { settled: true });
+    this.persistMeta();
+    if (copyTo) {
+      this.log("conflict", `"${name}" in ${REMOTE.short} is another scene now: your changes were kept as "${copyTo}"`);
+    }
+    this.refresh();
+    return null;
+  }
+
   private mergeWithPolicy(base: any, mine: any, theirsData: any, choices: Record<string, ClashChoice>) {
     let merged = mergeElements(base?.elements, mine.elements || [], theirsData.elements || [], choices);
     let settled: string[] = [];
@@ -2755,7 +2840,10 @@ class ScenesController implements LiveHost {
     if (mineJson === null) {
       return this.pullScene(name);
     }
-    const base = await this.mergeBase(name, this.meta.scenes[name]?.baseMd5);
+    if (this.identityChanged(name)) {
+      return this.splitIdentity(name, mineJson, theirs);
+    }
+    const base = await this.mergeBase(name, this.baseOf(name));
     const mine = JSON.parse(mineJson);
     const theirsData = JSON.parse(theirs.json);
     // the merge is based on mineJson: if the scene changed while Drive was
@@ -2810,8 +2898,18 @@ class ScenesController implements LiveHost {
     if (!version) {
       return "done";
     }
+    const id = this.pendingDeleteId(name);
+    if (id === undefined && this.drive.idFor) {
+      // which scene it was is not known: never the one that has the name now (it may be another), kept there
+      this.log("conflict", `"${name}" was not deleted in ${REMOTE.short}: which scene the delete was for is not known here. Delete it there again if you still want to`);
+      this.forgetPendingDelete(name);
+      this.persistMeta();
+      return "done";
+    }
+    // queued against a scene that another one replaced under this name since: the listing is read again after
+    const elsewhere = id !== undefined && this.drive.idFor?.(name) !== id;
     try {
-      await this.drive.remove(name, version);
+      await this.drive.remove(name, version, id);
       this.log("push", `Deleted "${name}" in ${REMOTE.short}`);
     } catch (error) {
       const apiError = error as HomeError;
@@ -2825,10 +2923,37 @@ class ScenesController implements LiveHost {
         return "failed";
       }
     }
-    delete this.meta.pendingDeletes[name];
+    this.forgetPendingDelete(name);
     this.persistMeta();
-    this.updateRemoteMd5(name, null);
+    if (elsewhere) {
+      await this.refreshListing(); // (the name's listing entry is the other scene's)
+    } else {
+      this.updateRemoteMd5(name, null);
+    }
     return "done";
+  }
+
+  /** the home's id of a scene whose delete is queued (undefined: not known, e.g. Drive or queued before ids were kept) */
+  private pendingDeleteId(name: string) {
+    const ids = this.meta.pendingDeleteIds;
+    return ids && Object.hasOwn(ids, name) ? ids[name] : undefined;
+  }
+
+  /** a delete queued offline: with the scene's id (`known`, else the home's), if there is one (the delete then goes to that scene only) */
+  private notePendingDeleteId(name: string, known?: string) {
+    const id = known ?? this.drive.idFor?.(name);
+    if (id) {
+      this.meta.pendingDeleteIds = Object.assign(Object.create(null) as Record<string, string>, this.meta.pendingDeleteIds, { [name]: id });
+    } else if (this.meta.pendingDeleteIds) {
+      delete this.meta.pendingDeleteIds[name];
+    }
+  }
+
+  private forgetPendingDelete(name: string) {
+    delete this.meta.pendingDeletes[name];
+    if (this.meta.pendingDeleteIds && Object.hasOwn(this.meta.pendingDeleteIds, name)) {
+      delete this.meta.pendingDeleteIds[name];
+    }
   }
 
   /** returns false when Drive is not reachable */
@@ -2837,10 +2962,27 @@ class ScenesController implements LiveHost {
     if (!from) {
       return true;
     }
+    // the scene by its id: the rename's, else the base's (never whichever has the name `from` by now)
+    const knownId = this.meta.scenes[name]?.renamedFromId ?? this.meta.scenes[name]?.baseId;
+    if (knownId === undefined && this.drive.idFor) {
+      // which scene it was is not known: none is renamed there, this one goes as a scene of its own
+      this.log("conflict", `"${from}" was not renamed in ${REMOTE.short}: which scene the rename was for is not known here. "${name}" is saved as a scene of its own`);
+      Object.assign(this.sceneMeta(name), { baseMd5: null, remoteMd5: null, dirty: true });
+      delete this.sceneMeta(name).renamedFrom;
+      delete this.sceneMeta(name).renamedFromId;
+      this.persistMeta();
+      return true;
+    }
+    // the scene is listed under another name by now, or another one has `from`: the listing is read again after
+    const elsewhere = knownId !== undefined && this.drive.idFor?.(from) !== knownId;
     try {
-      const result = await this.drive.rename(from, name);
+      const result = await this.drive.rename(from, name, knownId);
       this.sceneMeta(name).remoteMd5 = result.version;
-      this.renameRemote(from, name, result.version);
+      if (elsewhere) {
+        await this.refreshListing();
+      } else {
+        this.renameRemote(from, name, result.version);
+      }
       this.log("push", `Renamed "${from}" to "${name}" in ${REMOTE.short}`);
     } catch (error) {
       const apiError = error as HomeError;
@@ -2860,6 +3002,7 @@ class ScenesController implements LiveHost {
       Object.assign(this.sceneMeta(name), { baseMd5: null, remoteMd5: null, dirty: true });
     }
     delete this.sceneMeta(name).renamedFrom;
+    delete this.sceneMeta(name).renamedFromId;
     this.persistMeta();
     this.refresh();
     return true;
@@ -2969,11 +3112,17 @@ class ScenesController implements LiveHost {
     return name === this.meta.current || !!(await getSnapshot(name));
   }
 
-  private async renameInDrive(driveName: string, from: string, to: string, next: SceneMeta) {
+  private async renameInDrive(driveName: string, from: string, to: string, next: SceneMeta, knownId?: string) {
+    // the scene is listed under another name by now, or another one has `driveName`: the listing is read again after
+    const elsewhere = knownId !== undefined && this.drive.idFor?.(driveName) !== knownId;
     try {
-      const result = await this.drive.rename(driveName, to);
+      const result = await this.drive.rename(driveName, to, knownId);
       next.remoteMd5 = result.version;
-      this.renameRemote(driveName, to, result.version);
+      if (elsewhere) {
+        await this.refreshListing();
+      } else {
+        this.renameRemote(driveName, to, result.version);
+      }
     } catch (error) {
       const apiError = error as HomeError;
       if (apiError.status === 404) {
@@ -2984,6 +3133,10 @@ class ScenesController implements LiveHost {
         throw new Error(`"${from}" was never downloaded to this browser and ${REMOTE.short} is not reachable. Try again online`);
       } else {
         next.renamedFrom = driveName; // Drive follows when reachable
+        const id = knownId ?? this.drive.idFor?.(driveName);
+        if (id) {
+          next.renamedFromId = id; // and renames that scene, never another one that has its name by then
+        }
       }
     }
   }
@@ -3031,7 +3184,17 @@ class ScenesController implements LiveHost {
       return;
     }
     Object.assign(next, { baseMd5: deleted, remoteMd5: deleted, dirty: true });
-    delete this.meta.pendingDeletes[to];
+    delete next.baseId;
+    this.keepDeletedId(to, next);
+    this.forgetPendingDelete(to);
+  }
+
+  /** a scene that takes over a deleted one's version as its base: that scene's id with it (its base is a version of that one, no other) */
+  private keepDeletedId(name: string, meta: SceneMeta) {
+    const id = this.pendingDeleteId(name);
+    if (id) {
+      meta.baseId = id;
+    }
   }
 
   rename = (from: string, to: string) =>
@@ -3057,10 +3220,13 @@ class ScenesController implements LiveHost {
         next.baseMd5 = null; // no longer related to the Drive copy
         next.dirty = true;
       }
+      // the scene by its id: a queued rename's, else the base's (the listing may have another one under its name by now)
+      const knownId = next.renamedFromId ?? (driveName ? next.baseId : undefined);
       delete next.renamedFrom;
+      delete next.renamedFromId;
       await this.settlePendingDelete(to, next, !!driveName);
       if (driveName) {
-        await this.renameInDrive(driveName, from, to, next);
+        await this.renameInDrive(driveName, from, to, next, knownId);
       }
       await this.moveLocalScene(from, to, next);
       const driveSuffix = driveName ? " (also in Drive)" : "";
@@ -3093,9 +3259,9 @@ class ScenesController implements LiveHost {
         return { status: this.statusOf(name), autoSync: true, editing: this.penHolder };
       }
       if (this.liveOwns(name)) {
-        // live: what waits goes to the room now
-        await this.liveHooks!.flush(name);
-        return { status: this.statusOf(name), autoSync: true };
+        // live: what waits goes to the room now (what can't, the agent hears why)
+        const flushed = await this.liveHooks!.flush(name);
+        return { status: this.statusOf(name), autoSync: true, ...notSavedOf(flushed) };
       }
       const autoSync = this.autoSyncFor(name);
       const status = this.statusOf(name);
@@ -3127,26 +3293,46 @@ class ScenesController implements LiveHost {
       this.log("info", `"${from}" was renamed to "${to}" in ${REMOTE.short}`);
     });
 
+  /**
+   * What a delete of `name` removes in the home: its name there and the
+   * version known (null: nothing, a local-only scene's copy stays). The
+   * scene by its id (knownId: a local rename's, else the base's), never
+   * another one that has that name by then; `moved`: the listing's entry
+   * under that name is not that scene (its version is the one known here
+   * then).
+   */
+  private remoteOfDeleted(name: string) {
+    const meta = this.meta.scenes[name];
+    const driveName = driveNameOf(this.meta, name);
+    const knownId = (meta?.renamedFrom ? meta.renamedFromId : undefined) ?? meta?.baseId;
+    const moved = !!knownId && this.drive.idFor?.(driveName) !== knownId;
+    const known = moved ? meta?.baseMd5 : this.remoteMd5Of(name);
+    const driveMd5 = meta?.localOnly ? null : known ?? meta?.conflict?.remoteMd5 ?? null;
+    return { driveName, driveMd5, knownId, moved };
+  }
+
   /** delete a scene here and in Drive (only the version you know of there) */
   remove = (name: string) =>
     this.withBusy("saving", async () => {
       await this.refreshListing();
       this.requireScene(name);
-      const meta = this.meta.scenes[name];
-      const driveName = driveNameOf(this.meta, name);
-      // local-only scenes are deleted here only (a copy in Drive stays)
-      const driveMd5 = meta?.localOnly ? null : this.remoteMd5Of(name) ?? meta?.conflict?.remoteMd5 ?? null;
+      const { driveName, driveMd5, knownId, moved } = this.remoteOfDeleted(name);
       let queued = false;
       if (driveMd5) {
         try {
-          await this.drive.remove(driveName, driveMd5);
-          this.updateRemoteMd5(driveName, null);
+          await this.drive.remove(driveName, driveMd5, knownId);
+          if (moved) {
+            await this.refreshListing(); // the listing's entry under that name is another scene's
+          } else {
+            this.updateRemoteMd5(driveName, null);
+          }
         } catch (error) {
           const apiError = error as HomeError;
           if (apiError.status === 409) {
             throw new Error(`"${name}" was just changed in ${REMOTE.short}, not deleted. Have a look at the new version first.`);
           } else if (apiError.offline) {
             this.meta.pendingDeletes[driveName] = driveMd5;
+            this.notePendingDeleteId(driveName, knownId);
             this.persistMeta();
             queued = true;
           } else if (apiError.status !== 404) {
@@ -3428,25 +3614,66 @@ class ScenesController implements LiveHost {
       return { resolved: true, status: this.statusOf(name) };
     });
 
-  /** keep the local version as a copy, take Drive's for this scene */
+  /**
+   * Keep the local version as a copy, take Drive's for this scene. The copy
+   * is stored (with its entry) before the scene takes Drive's version; an
+   * edit made while it was stored goes into the copy too (checked again),
+   * so nothing done meanwhile is lost. Throws (the scene stays as it is)
+   * when the copy can't be stored or Drive's version can't be read.
+   */
   keepBoth = async (name: string) => {
     const copy = await this.withBusy("saving", async () => {
       const json = await this.localJson(name);
       if (json === null) {
         return null;
       }
+      const latest = await this.drive.load(name);
       // a valid name nobody has (two "keep both" in one minute: "(2)")
       const copyTo = copyName(name, ` (conflict ${timestamp()})`, (taken) => this.exists(taken));
-      await setSnapshot(copyTo, { json: withSceneName(json, copyTo), baseline: null, dirty: true });
       this.meta.scenes[copyTo] = this.claimName(copyTo, true);
+      await this.storeCopy(name, copyTo, json);
+      delete this.sceneMeta(name).conflict;
+      await this.writeLocal(name, latest.json, { dirty: false });
+      this.setBase(name, latest.version);
       this.persistMeta();
-      this.log("info", `Your version of "${name}" was kept as "${copyTo}"`);
+      this.log("info", `Your version of "${name}" was kept as "${copyTo}"; "${name}" is ${REMOTE.short}'s version now`);
+      this.refresh();
       return copyTo;
     });
-    await this.takeTheirs(name);
     void this.syncNow();
     return copy;
   };
+
+  /**
+   * A scene's local version stored as the copy `copyTo` (its entry made
+   * before): stored again while the scene changed during the write, so the
+   * copy holds the latest; the scene is that version when this returns (the
+   * caller replaces it without awaiting anything else first).
+   */
+  private async storeCopy(name: string, copyTo: string, json: string) {
+    let content: string | null = json;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await setSnapshot(copyTo, { json: withSceneName(content, copyTo), baseline: null, dirty: true }); // NOSONAR S9382: stored again only when the scene changed meanwhile
+      } catch (error) {
+        if (attempt === 0) {
+          delete this.meta.scenes[copyTo]; // nothing stored: no empty entry
+        }
+        this.persistMeta();
+        throw error;
+      }
+      this.persistMeta();
+      const now: string | null = await this.localJson(name); // NOSONAR S9382: in order on purpose
+      if (now === content) {
+        return;
+      }
+      if (now === null) {
+        break;
+      }
+      content = now;
+    }
+    throw new Error(`"${name}" kept changing while a copy of it was stored: it stays as it is, tried again`);
+  }
 }
 
 export const scenesController = new ScenesController();

@@ -818,6 +818,12 @@
     margin: 0.75em 0;
     font-weight: 600;
   }
+
+  // a file's left-out entries, under the last import's counts
+  .kq-import__summary .kq-import__detail {
+    display: block;
+    font-weight: 400;
+  }
 }
 
 // the share dialog of a Kurviq cloud scene (./cloudShareUI.tsx)

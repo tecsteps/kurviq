@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { applyBatch } from "../../online/server/src/room/core";
 import { applyBound, boundDelta } from "../../scenes-mcp/boundElements.mjs";
-import { LiveDoc, applyHeld, fieldsBetween, flatDoc, foreignCopyFix, heldEdits, overlay, sceneWithHeld, roomDoc, sameDocField, savedToRestore, startLive } from "../src/online/liveDoc";
+import { LiveDoc, applyHeld, fieldsBetween, flatDoc, heldDraws, foreignCopyFix, heldEdits, overlay, sceneWithHeld, roomDoc, sameDocField, savedToRestore, startLive } from "../src/online/liveDoc";
 import { backoff, byIndex, liveChipText, collaboratorsOf, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "../src/online/livePresence";
 
 import { controllerHarness, el, flush, syncedScene } from "./controllerHarness";
@@ -25,6 +25,9 @@ const newDoc = () => {
 };
 const lookup = (canvas: LiveEl[]) => (id: string) => canvas.find((el) => el.id === id);
 const edit = (el: LiveEl, patch: Partial<LiveEl>): LiveEl => ({ ...el, ...patch, version: el.version + 1, versionNonce: nonces++ });
+
+/** a valid thread start (sceneComments.mjs cleanComment) */
+const comment = (id: string, at = 1) => ({ id, thread: id, by: { name: "Me", key: "0123456789abcdef" }, at, u: at, text: `note ${id}`, pin: { x: 0, y: 0 } });
 
 describe("LiveDoc", () => {
   it("sends only what changed here, with the version it was based on and the properties it changed", () => {
@@ -290,6 +293,48 @@ describe("LiveDoc", () => {
     expect(doc.tooLarge.size).toBe(0);
   });
 
+  it("a large paste keeps bound elements in one batch (container and text, arrow and shapes, frame and children): the room keeps their bindings", () => {
+    const doc = newDoc();
+    doc.start(1, []);
+    const box = rect("box", { boundElements: [{ id: "label", type: "text" }, { id: "arrow", type: "arrow" }] });
+    const frame = rect("frame", { type: "frame" });
+    const filler = Array.from({ length: 2_500 }, (_, i) => rect(`f${String(i).padStart(4, "0")}`));
+    const label = rect("label", { type: "text", containerId: "box" });
+    const target = rect("target", { boundElements: [{ id: "arrow", type: "arrow" }] });
+    const arrow = rect("arrow", { type: "arrow", startBinding: { elementId: "box" }, endBinding: { elementId: "target" } });
+    const child = rect("child", { frameId: "frame" });
+    const batches = doc.collect([box, frame, ...filler, label, target, arrow, child]);
+    const batchOf = (id: string) => batches.findIndex((batch) => batch.elements.some((change) => change.el.id === id));
+    expect(new Set(["box", "label", "target", "arrow"].map(batchOf)).size).toBe(1);
+    expect(batchOf("child")).toBe(batchOf("frame"));
+    expect(batches.every((batch) => batch.elements.length <= 2_000)).toBe(true);
+    expect(batches.flatMap((batch) => batch.elements).length).toBe(2_506);
+    // through the room batch by batch: the box still has its text and arrow, the arrow its ends, the text its box
+    const state: SceneState = { seq: 1, elements: new Map(), doc: {} };
+    for (const batch of batches) {
+      applyBatch(state, { id: batch.id, elements: doc.outgoing(batch) } as any, { now: 1, stamp: () => nonces++ });
+    }
+    expect(state.elements.get("box")!.boundElements).toEqual(box.boundElements);
+    expect(state.elements.get("label")!.containerId).toBe("box");
+    expect(state.elements.get("arrow")!.startBinding).toEqual({ elementId: "box" });
+    expect(state.elements.get("child")!.frameId).toBe("frame");
+  });
+
+  it("an element held back before its batch left (its image isn't on the server) is this tab's again: collected anew, whole", () => {
+    const doc = newDoc();
+    doc.start(1, []);
+    const img = rect("img", { type: "image", fileId: "f1" });
+    const [batch] = doc.collect([rect("a"), img]);
+    expect(doc.holdBack(batch, new Set(["img"]))).toBe(true);
+    expect(batch.elements.map((change) => change.el.id)).toEqual(["a"]);
+    expect(doc.settled([rect("a"), img])).toBe(false);
+    const [again] = doc.collect([rect("a"), img]);
+    expect(again.elements.map((change) => [change.el.id, change.base])).toEqual([["img", null]]);
+    // a batch with nothing left is no longer waited for
+    expect(doc.holdBack(again, new Set(["img"]))).toBe(false);
+    expect(doc.pendingIds()).toEqual([batch.id]);
+  });
+
   it("a held new element the scene already has (its save landed): nothing of it is put again (a deletion since stays)", () => {
     const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
     const held = { writer: "x", at: 1, elements: [{ el: r("n", { x: 5, version: 3 }), fields: null }], doc: {} };
@@ -309,10 +354,10 @@ describe("LiveDoc", () => {
     // meanwhile someone else bound a2 (the room's version)
     const room = { ...r("R", [{ id: "old", type: "arrow" }, { id: "gone", type: "arrow" }, { id: "a2", type: "arrow" }]), version: 3 };
     const put = applyHeld(() => room, { writer: "x", at: 1, ...edits });
-    expect((put.elements[0].boundElements as Array<{ id: string }>).map((b) => b.id).sort()).toEqual(["a1", "a2", "old"]);
+    expect((put.elements[0].boundElements as Array<{ id: string }>).map((b) => b.id).sort((a, b) => a.localeCompare(b))).toEqual(["a1", "a2", "old"]);
     // saved without the scene open: the same
     const saved = JSON.parse(sceneWithHeld(JSON.stringify({ elements: [room], appState: {} }), { writer: "x", at: 1, ...edits }).json);
-    expect(saved.elements[0].boundElements.map((b: { id: string }) => b.id).sort()).toEqual(["a1", "a2", "old"]);
+    expect(saved.elements[0].boundElements.map((b: { id: string }) => b.id).sort((a, b) => a.localeCompare(b))).toEqual(["a1", "a2", "old"]);
   });
 
   it("heldEdits / applyHeld: what a holding tab changed is kept apart and put back on top of another canvas", () => {
@@ -331,17 +376,28 @@ describe("LiveDoc", () => {
     expect(applyHeld(() => undefined, null)).toEqual({ elements: [], doc: {} });
   });
 
+  it("kept comments and fonts are added to the scene's (each by id), never put in place of them", () => {
+    const json = JSON.stringify({ type: "excalidraw", elements: [], appState: {}, kurviqComments: [comment("c-room", 1)], kurviqFonts: [{ id: 7, family: "Room" }] });
+    const held = { writer: "x", at: 1, elements: [], doc: { kurviqComments: [comment("c-held", 2)], kurviqFonts: [{ id: 9, family: "Held" }] } };
+    const data = JSON.parse(sceneWithHeld(json, held).json);
+    expect(data.kurviqComments.map((c: { id: string }) => c.id)).toEqual(["c-room", "c-held"]);
+    expect(data.kurviqFonts).toEqual([{ id: 7, family: "Room" }, { id: 9, family: "Held" }]);
+    // onto a canvas (the open scene's session): the same, against the comments it shows
+    const put = applyHeld(() => undefined, held, { kurviqComments: [comment("c-room", 1)] });
+    expect((put.doc.kurviqComments as Array<{ id: string }>).map((c) => c.id)).toEqual(["c-room", "c-held"]);
+  });
+
   it("sceneWithHeld: kept edits on top of a scene's JSON (settings in appState, lists at the top), nothing left: unchanged", () => {
     const r = (id: string, extra: Record<string, unknown> = {}): LiveEl => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, ...extra });
     const json = JSON.stringify({ type: "excalidraw", elements: [r("a", { x: 7, version: 3 })], appState: { gridSize: 20 }, kurviqComments: [] });
-    const held = { writer: "x", at: 1, elements: [{ el: r("a", { y: 5, version: 2 }), fields: ["y"] }, { el: r("n"), fields: null }], doc: { viewBackgroundColor: "#000", kurviqComments: [{ id: "c" }] } };
+    const held = { writer: "x", at: 1, elements: [{ el: r("a", { y: 5, version: 2 }), fields: ["y"] }, { el: r("n"), fields: null }], doc: { viewBackgroundColor: "#000", kurviqComments: [comment("c-held")] } };
     const put = sceneWithHeld(json, held);
     const data = JSON.parse(put.json);
     expect(put.changed).toBe(true);
     expect(data.elements.map((el: LiveEl) => [el.id, el.x, el.y])).toEqual([["a", 7, 5], ["n", 0, 0]]);
     expect(data.elements[0].version).toBe(4);
     expect(data.appState).toEqual({ gridSize: 20, viewBackgroundColor: "#000" });
-    expect(data.kurviqComments).toEqual([{ id: "c" }]);
+    expect(data.kurviqComments).toEqual([comment("c-held")]);
     expect(data.type).toBe("excalidraw");
     expect(put.left).toBeNull();
     // a change to an element the scene doesn't have (another tab's, not sent yet): left over, under its writer
@@ -380,11 +436,12 @@ describe("LiveDoc", () => {
       { tab: "me", base: "5", alive: (owner) => owner === "open", now: 10 },
     );
     expect(batches.map((batch) => batch.id)).toEqual(["gone", "mine"]);
-    // a closed tab's list on another version waits for a tab starting from that one (a week at most)
+    // a closed tab's list on another version waits for a tab starting from that one (as long as the room keeps its batch ids)
     expect(drop).toEqual(["me", "gone", "broken"]);
-    expect(savedToRestore([["gone-old", list("stale", 4, 0)]], { tab: "me", base: "5", alive: () => false, now: 8 * 24 * 3_600_000 }).drop).toEqual(["gone-old"]);
+    expect(savedToRestore([["gone-old", list("stale", 4, 0)]], { tab: "me", base: "5", alive: () => false, now: 8 * 24 * 3_600_000 }).drop).toEqual([]);
+    expect(savedToRestore([["gone-old", list("stale", 4, 0)]], { tab: "me", base: "5", alive: () => false, now: 60 * 24 * 3_600_000 }).drop).toEqual(["gone-old"]);
     // this tab's own list on another version (the session let go meanwhile): dropped, not asked about
-    expect(savedToRestore([["me", list("mine", 4, 2)]], { tab: "me", base: "5", alive: () => false, now: 10 })).toEqual({ batches: [], drop: ["me"] });
+    expect(savedToRestore([["me", list("mine", 4, 2)]], { tab: "me", base: "5", alive: () => false, now: 10 })).toEqual({ batches: [], kept: [], drop: ["me"] });
   });
 
   it("settles when the room has the same comments and fonts in its own form (no empty list, every font ever used)", () => {
@@ -554,6 +611,8 @@ describe("live presence", () => {
   it("z-order, missing images, backoff, url", () => {
     expect([rect("b", { index: "a1" }), rect("a", { index: "a1" }), rect("c", { index: "a0" })].sort(byIndex).map((e) => e.id)).toEqual(["c", "a", "b"]);
     expect(missingFiles([{ type: "image", fileId: "f1" }, { type: "image", fileId: "f2" }, { type: "image", fileId: "f3", isDeleted: true }], (id) => id === "f2")).toEqual(["f1"]);
+    // the server's rule (scenesJson.ts liveFileIdOf): any live element's fileId, whatever its type
+    expect(missingFiles([{ type: "embeddable", fileId: "f4" }], () => false)).toEqual(["f4"]);
     expect(backoff(20, () => 1)).toBe(30_000);
     // QA: 2.5 s of server restart showed "reconnecting" for 10 s; the first retries come quickly now (0.5 s, 1 s, 2 s, ±25 %)
     expect([1, 2, 3].map((attempt) => backoff(attempt, () => 0.5))).toEqual([500, 1_000, 2_000]);
@@ -588,7 +647,7 @@ describe("the controller and a live scene", () => {
       owns: (name: string) => owned && name === "A",
       flush: async (name: string) => {
         flushed.push(name);
-        return "42";
+        return { saved: "confirmed", version: "42" };
       },
     };
     const took = await controller.liveTakeOver("A", () => (owned = true));
@@ -614,5 +673,16 @@ describe("the controller and a live scene", () => {
     await controller.syncNow({ refresh: true });
     await flush();
     expect(drive.calls).toContain("save");
+  });
+});
+
+describe("heldDraws (round 4, A3#4)", () => {
+  it("elements, scene settings and fonts are drawing; comments alone are not", () => {
+    const at = 1;
+    expect(heldDraws({ at, elements: [], doc: { kurviqComments: [{ id: "c" }] } })).toBe(false);
+    expect(heldDraws({ at, elements: [], doc: { viewBackgroundColor: "#000000" } })).toBe(true);
+    expect(heldDraws({ at, elements: [], doc: { kurviqFonts: [{ family: "x" }] } })).toBe(true);
+    expect(heldDraws({ at, elements: [{ el: { id: "a" }, fields: ["x"] }], doc: {} })).toBe(true);
+    expect(heldDraws(null)).toBe(false);
   });
 });

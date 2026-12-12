@@ -17,6 +17,8 @@ import { cloudShortLink, cloudShortLinkAnswer } from "../src/online/cloudShortLi
 import { seal } from "../../online/worker/auth";
 import { handleCloud } from "../../online/worker/cloud";
 import { handlePubApi } from "../../online/worker/pubLinks";
+import { handleSharedPage } from "../../online/worker/shared";
+import { PRIVATE_PUB } from "../src/online/pubName";
 import { connect, migrate } from "../../online/server/src/db";
 import { claimPubName, pubNameOf, publicCloudScene } from "../../online/server/src/pubLinks";
 import { deleteScene } from "../../online/server/src/store";
@@ -157,6 +159,9 @@ describe("a cloud scene's short link in the Worker (SERVER_STATE off: D1)", () =
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: any, init: any) => {
       const url = new URL(String(input));
       expect(init?.method).toBe("GET"); // only asked, never told to store (that is D1's here)
+      if (url.pathname === `/api/scenes/drive/${SCENE}`) {
+        return new Response(JSON.stringify({ error: "No public cloud scene for this file" }), { status: 404 }); // not link-readable
+      }
       expect(url.pathname).toBe(`/api/scenes/${SCENE}/short-link`);
       return role ? new Response(JSON.stringify({ name: null, role, entry, linkAccess: "read" }), { status: 200 }) : new Response(JSON.stringify({ error: "Scene not found" }), { status: 404 });
     });
@@ -174,11 +179,60 @@ describe("a cloud scene's short link in the Worker (SERVER_STATE off: D1)", () =
     server("write");
     expect(await call("PUT", { name: "cloud-talk" })).toEqual({ status: 200, body: { name: "cloud-talk" } });
     expect(await call("GET")).toEqual({ status: 200, body: { name: "cloud-talk", role: "write", entry: "write", linkAccess: "read" } });
+    // the lookup names no scene only its people may open (they open it through the page, which asks for them)
     const looked = await handlePubApi(new Request(`${ORIGIN}/api/pub/cloud-talk`), env);
-    expect(await looked!.json()).toEqual({ fileId: SCENE });
+    expect(looked!.status).toBe(404);
+    expect(await looked!.text()).not.toContain(SCENE);
     expect(await call("PUT", { name: "Not A Name" })).toMatchObject({ status: 400 });
     expect(await call("DELETE")).toEqual({ status: 200, body: { name: null } });
     expect((await handlePubApi(new Request(`${ORIGIN}/api/pub/cloud-talk`), env))!.status).toBe(404);
+  });
+
+  it("a private scene's short link: signed out the lookup and the page say only that it is private (never its id); its people, signed in, get the id", async () => {
+    server("write");
+    await call("PUT", { name: "team-talk" });
+    vi.restoreAllMocks();
+    let member = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: any, init: any) => {
+      const url = new URL(String(input));
+      const signedIn = !!new Headers(init?.headers).get("x-kurviq-user");
+      if (url.pathname === `/api/scenes/drive/${SCENE}/scene` && signedIn && member) {
+        return new Response(JSON.stringify({ id: SCENE, name: "Team" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "No public cloud scene for this file" }), { status: 404 });
+    });
+    const out = (await handlePubApi(new Request(`${ORIGIN}/api/pub/team-talk`), env))!;
+    expect(out.status).toBe(404);
+    const outText = await out.text();
+    expect(JSON.parse(outText)).toMatchObject({ private: true });
+    expect(outText).not.toContain(SCENE);
+    const session = { a: "t", ae: Date.now() + 60_000, r: "r", drive: false, sub: "sub-1", user: { email: "fabian@example.com", name: "Fabian", verified: true } };
+    const cookie = `kq_google=${await seal(env, session, "kq_google")}`;
+    const mine = (await handlePubApi(new Request(`${ORIGIN}/api/pub/team-talk`, { headers: { Cookie: cookie } }), env))!;
+    expect({ status: mine.status, body: await mine.json() }).toEqual({ status: 200, body: { fileId: SCENE } });
+    member = false;
+    const stranger = (await handlePubApi(new Request(`${ORIGIN}/api/pub/team-talk`, { headers: { Cookie: cookie } }), env))!;
+    expect(stranger.status).toBe(404);
+    expect(await stranger.text()).not.toContain(SCENE);
+    // the page (signed out): its meta names the link as private, so the app offers to sign in
+    const written: string[] = [];
+    vi.stubGlobal(
+      "HTMLRewriter",
+      class {
+        on(_selector: string, handler: { element?: (el: unknown) => void }) {
+          handler.element?.({ setInnerContent: () => {}, setAttribute: () => {}, append: (html: string) => written.push(html) });
+          return this;
+        }
+        transform(page: Response) {
+          return page;
+        }
+      },
+    );
+    const assets = { fetch: async () => new Response("<html><head></head></html>", { headers: { "Content-Type": "text/html" } }) } as any;
+    await handleSharedPage(new Request(`${ORIGIN}/pub/team-talk`), env, assets, () => {});
+    vi.unstubAllGlobals();
+    expect(written.join("")).toContain(`<meta name="kurviq-pub" content="team-talk ${PRIVATE_PUB}">`);
+    expect(written.join("")).not.toContain(SCENE);
   });
 
   it("a name another file holds is taken", async () => {

@@ -11,7 +11,7 @@ import { pubNameHolder, sceneElsewhere, sharedCloudId, sharedFileId } from "./on
 import { cloudShare, enterCloudScene, shareSuffix, splitShare } from "./online/cloudShareRoute";
 import { isCloudSceneId } from "./spaces";
 import { offerSharedLookup } from "./online/linkHint";
-import { pubNameFromPath } from "./online/pubName";
+import { PRIVATE_PUB, pubNameFromPath } from "./online/pubName";
 import { isPublicScene, publicScene } from "./publicScene";
 import { deck } from "./deck";
 import { getSlides } from "./slides";
@@ -34,12 +34,18 @@ const resolvePub = async () => {
   }
 };
 
+/** /pub/<name> of a cloud scene this person may not open (the page or the lookup says it is private): its name, else null */
+const privatePubFromPath = () => {
+  const pub = pubNameFromPath(window.location.pathname);
+  return pub && pubFiles.get(pub) === PRIVATE_PUB ? pub : null;
+};
+
 /** /s/<fileId>/<name> or /pub/<name>: a shared scene (the name only makes the link readable) */
 const sharedFromPath = (): { fileId: string; name: string } | null => {
   const pub = pubNameFromPath(window.location.pathname);
   if (pub) {
     const fileId = pubFiles.get(pub);
-    return fileId ? { fileId, name: pub.replaceAll("-", " ") } : null;
+    return fileId && fileId !== PRIVATE_PUB ? { fileId, name: pub.replaceAll("-", " ") } : null;
   }
   const match = /^\/s\/([\w-]{10,200})(?:\/([^/]*))?\/?$/.exec(splitShare(window.location.pathname).path);
   if (!match) {
@@ -73,6 +79,11 @@ const isThisSpace = (fileId: string) => !presentFromSearch().present && (sharedF
  * its public snapshot.
  */
 const showShared = () => {
+  const hidden = privatePubFromPath();
+  if (hidden) {
+    publicScene.show(hidden.replaceAll("-", " "), { privateLink: true }); // signed out: offered to sign in
+    return true;
+  }
   const shared = sharedFromPath();
   if (shared && !isThisSpace(shared.fileId)) {
     if (isCloudSceneId(shared.fileId) && !presentFromSearch().present) {

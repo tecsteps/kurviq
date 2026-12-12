@@ -103,10 +103,11 @@ export const cleanupSteps = (payload: Partial<CleanupPayload>) => [
 /** the steps queued as jobs (moved to `runAfter` when queued before) */
 export const queueCleanupSteps = async (sql: Sql, payload: Partial<CleanupPayload>, runAfter: Date | null) => {
   for (const step of cleanupSteps(payload)) {
-    await sql`
+    const queue = sql`
       insert into jobs (kind, key, payload, run_after)
       values (${ACCOUNT_CLEANUP_JOB}, ${step.key}, ${sql.json(step.payload)}, coalesce(${runAfter}, now() + ${CLEANUP_DELAY_S} * interval '1 second'))
-      on conflict (key) do update set payload = excluded.payload, run_after = excluded.run_after, attempts = 0, last_error = null, claim = null, claimed_until = null`; // NOSONAR S9382: few steps, in the caller's transaction
+      on conflict (key) do update set payload = excluded.payload, run_after = excluded.run_after, attempts = 0, last_error = null, claim = null, claimed_until = null`;
+    await queue; // NOSONAR S9382: few steps, in the caller's transaction
   }
 };
 

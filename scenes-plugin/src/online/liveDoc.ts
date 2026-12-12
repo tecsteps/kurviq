@@ -32,6 +32,8 @@
 
 import { applyBound, boundDelta } from "../../../scenes-mcp/boundElements.mjs";
 import { changedFields } from "../../../scenes-mcp/elementContent.mjs";
+import { elementTooLarge, utf8Bytes } from "../../../scenes-mcp/elementSize.mjs";
+import { mergeComments } from "../../../scenes-mcp/sceneComments.mjs";
 
 export type LiveEl = {
   id: string;
@@ -63,7 +65,90 @@ export type LiveDocFields = Record<string, unknown>;
  * and shows the agent to the others). Not kept through `requeue`: what waits
  * is collected anew with the user's changes, and is sent as theirs (D58).
  */
-export type LiveBatch = { id: string; elements: LiveChange[]; doc?: LiveDocFields; agent?: true };
+export type LiveBatch = {
+  id: string;
+  elements: LiveChange[];
+  doc?: LiveDocFields;
+  agent?: true;
+  /**
+   * one bound group too large for one message (and nothing else): sent in
+   * parts (messageParts) that the room stages and commits as one batch under
+   * this id, or refuses whole (group commit, room/room.ts)
+   */
+  group?: true;
+  /** when it was collected (ms): the room knows whether it has it for LANDED_KNOWN_MS */
+  at?: number;
+};
+
+/**
+ * A bound group the room refused for good (the scene's limit, a role): kept
+ * here whole, never half sent and never taken back, with why, until one of
+ * its elements changes on the canvas (then it is collected again, whole).
+ * Kept with the scene's unanswered batches (it survives a reload).
+ */
+export type KeptGroup = { ids: string[]; versions: number[]; reason: string };
+
+/** the ids an element refers to: its container, frame, arrow ends and bound elements */
+const referencesOf = (el: LiveEl): unknown[] => [
+  el.containerId,
+  el.frameId,
+  (el.startBinding as { elementId?: unknown } | null | undefined)?.elementId,
+  (el.endBinding as { elementId?: unknown } | null | undefined)?.elementId,
+  ...(Array.isArray(el.boundElements) ? el.boundElements.map((bound: { id?: unknown } | null) => bound?.id) : []),
+];
+
+/** the ids an element refers to, as strings */
+const refIds = (el: LiveEl) => referencesOf(el).filter((ref): ref is string => typeof ref === "string" && ref !== el.id);
+
+/** union-find over element ids (iterative: a frame with 20,000 children makes a long chain, no recursion depth limit) */
+const unionFind = (ids: Iterable<string>) => {
+  const parent = new Map([...ids].map((id) => [id, id]));
+  const root = (id: string): string => {
+    let top = id;
+    while (parent.get(top) !== top) {
+      top = parent.get(top)!;
+    }
+    for (let at = id; at !== top; ) {
+      const up = parent.get(at)!;
+      parent.set(at, top);
+      at = up;
+    }
+    return top;
+  };
+  return { has: (id: string) => parent.has(id), root, join: (a: string, b: string) => parent.set(root(a), root(b)) };
+};
+
+/** changes by their root, in the order their first element came */
+const byRoot = <T extends { el: LiveEl }>(changes: readonly T[], root: (id: string) => string) => {
+  const groups = new Map<string, T[]>();
+  for (const change of changes) {
+    const key = root(change.el.id);
+    const group = groups.get(key);
+    if (group) {
+      group.push(change);
+    } else {
+      groups.set(key, [change]);
+    }
+  }
+  return groups;
+};
+
+/**
+ * Changes in groups of elements that refer to each other (a container and
+ * its text, an arrow and the shapes it binds, a frame and its children), in
+ * the order their first element came.
+ */
+export const boundGroups = <T extends { el: LiveEl }>(changes: readonly T[]): T[][] => {
+  const sets = unionFind(changes.map(({ el }) => el.id));
+  for (const { el } of changes) {
+    for (const ref of refIds(el)) {
+      if (sets.has(ref)) {
+        sets.join(ref, el.id);
+      }
+    }
+  }
+  return [...byRoot(changes, sets.root).values()];
+};
 
 /** the room's document fields (room/core.ts Doc) as flat fields and back */
 export const DOC_LISTS = ["kurviqComments", "kurviqFonts"] as const;
@@ -92,10 +177,119 @@ export const roomDoc = (fields: LiveDocFields) => {
 
 /** the most elements one batch carries (the room takes 5,000) */
 export const BATCH_ELEMENTS = 2_000;
-/** the most bytes one batch carries (the server takes messages up to 4 MB) */
+/** the most bytes one batch carries (UTF-8, as on the wire; the server takes messages up to 4 MiB) */
 export const BATCH_BYTES = 1_000_000;
-/** an element larger than this is refused by the room (room/core.ts LIMITS.elementBytes): never sent */
-export const ELEMENT_BYTES = 1_000_000;
+
+/**
+ * One message carries at most these (the room takes 5,000 elements a batch,
+ * messages up to 4 MiB: the rest is room for the message's own fields). A
+ * bound group up to them goes in one batch; a larger one is a batch of its
+ * own sent in parts within them (messageParts), committed as one.
+ */
+export const GROUP_ELEMENTS = 5_000;
+export const GROUP_BYTES = 3_500_000;
+
+/** a preview (what is being drawn or dragged) carries at most this many elements and bytes: a light message, never one the server's limit closes the socket for */
+export const PREVIEW_ELEMENTS = 200;
+export const PREVIEW_BYTES = 1_000_000;
+
+/** the elements a preview carries: the first that fit within PREVIEW_ELEMENTS and PREVIEW_BYTES (a larger one is left out: a preview is only for the moment) */
+export const previewElements = (elements: readonly LiveEl[]) => {
+  const out: LiveEl[] = [];
+  let bytes = 0;
+  for (const el of elements) {
+    if (out.length >= PREVIEW_ELEMENTS) {
+      break;
+    }
+    const size = utf8Bytes(JSON.stringify(el)) + 1;
+    if (bytes + size <= PREVIEW_BYTES) {
+      out.push(el);
+      bytes += size;
+    }
+  }
+  return out;
+};
+
+/** one change as the room reads it (`edited` stays here) */
+export const wireChange = ({ el, base, fields, bound }: LiveChange) => ({ el, base, fields, ...(bound ? { bound } : {}) });
+
+/** a change's bytes in the update message (with its comma) */
+const wireBytes = (change: LiveChange) => utf8Bytes(JSON.stringify(wireChange(change))) + 1;
+
+/** a doc's bytes in the update message */
+export const docBytes = (doc: LiveDocFields) => utf8Bytes(JSON.stringify(roomDoc(doc)));
+
+const fitsOneBatch = (count: number, bytes: number) => count <= GROUP_ELEMENTS && bytes <= GROUP_BYTES;
+
+const bytesOf = (changes: readonly LiveChange[]) => changes.reduce((sum, change) => sum + wireBytes(change), 0);
+
+type Packed = { batches: LiveBatch[]; bytes: number[] };
+
+/**
+ * Groups as batches: a group goes whole into one (a new one when it doesn't
+ * fit the current within BATCH_ELEMENTS / BATCH_BYTES). A group larger than
+ * one message takes is a batch of its own (`group`), never shared with
+ * another group: the room commits or refuses all of it at once.
+ */
+const packBatches = (groups: readonly LiveChange[][], batchId: () => string): Packed => {
+  const packed: Packed = { batches: [], bytes: [] };
+  let current: LiveBatch | null = null;
+  for (const group of groups) {
+    const size = bytesOf(group);
+    if (!fitsOneBatch(group.length, size)) {
+      packed.batches.push({ id: batchId(), elements: group, group: true });
+      packed.bytes.push(size);
+      current = null;
+      continue;
+    }
+    const count = current?.elements.length ?? 0;
+    if (!current || (count && (count + group.length > BATCH_ELEMENTS || packed.bytes.at(-1)! + size > BATCH_BYTES))) {
+      current = { id: batchId(), elements: [] };
+      packed.batches.push(current);
+      packed.bytes.push(0);
+    }
+    current.elements.push(...group);
+    packed.bytes[packed.bytes.length - 1] += size;
+  }
+  return packed;
+};
+
+/** a group batch's changes as the messages that carry it, in order, each within GROUP_ELEMENTS and GROUP_BYTES */
+export const messageParts = (changes: readonly LiveChange[]): LiveChange[][] => {
+  const parts: LiveChange[][] = [];
+  let part: LiveChange[] = [];
+  let bytes = 0;
+  for (const change of changes) {
+    const size = wireBytes(change);
+    if (part.length && (part.length >= GROUP_ELEMENTS || bytes + size > GROUP_BYTES)) {
+      parts.push(part);
+      part = [];
+      bytes = 0;
+    }
+    part.push(change);
+    bytes += size;
+  }
+  if (part.length) {
+    parts.push(part);
+  }
+  return parts;
+};
+
+/**
+ * The update messages a batch goes in (sent in this order, nothing in
+ * between): one; a group's batch in parts (`part`: the group's id, its
+ * number, how many) the room stages and commits as one batch under the
+ * group's id (only the last part is answered, the others with "staged").
+ * `changes`: the batch's changes as they leave now (LiveDoc.outgoing).
+ */
+export const updateMessages = (batch: LiveBatch, changes: readonly LiveChange[]) => {
+  const agent = batch.agent ? { agent: true as const } : {};
+  if (!batch.group) {
+    return [{ t: "update", batch: { id: batch.id, elements: changes.map(wireChange), ...(batch.doc ? { doc: roomDoc(batch.doc) } : {}) }, ...agent }];
+  }
+  const parts = messageParts(changes);
+  return parts.map((part, at) => ({ t: "update", batch: { id: `${batch.id}:${at + 1}`, elements: part.map(wireChange) }, part: { group: batch.id, n: at + 1, of: parts.length }, ...agent }));
+};
 
 const sameStamp = (a: LiveEl, b: LiveEl) => a.version === b.version && a.versionNonce === b.versionNonce;
 
@@ -178,6 +372,8 @@ export type LiveDocOptions = {
   batchId: () => string;
   /** a fresh versionNonce (random in the app, counted in tests) */
   nonce: () => number;
+  /** the time (ms; Date.now by default) */
+  now?: () => number;
 };
 
 type Lookup = (id: string) => LiveEl | undefined;
@@ -198,6 +394,12 @@ export class LiveDoc {
   private readonly stale = new Set<string>();
   /** elements too large for the room: not sent (the scene stays unsaved, the session says why) */
   readonly tooLarge = new Set<string>();
+  /** bound groups the room refused for good: kept here, not sent until one of their elements changes (KeptGroup) */
+  readonly kept: KeptGroup[] = [];
+  /** doc fields too large for one message: not sent */
+  readonly tooLargeDoc = new Set<string>();
+  /** elements held back for an image the server doesn't have (and what is bound to them): what refers to them waits too */
+  private readonly imageHeld = new Set<string>();
   /** elements of batches restored after a reload: known here is the base, older than what was sent */
   private readonly restored = new Set<string>();
   /**
@@ -229,6 +431,9 @@ export class LiveDoc {
     this.unsentFields.clear();
     this.stale.clear();
     this.tooLarge.clear();
+    this.kept.length = 0;
+    this.tooLargeDoc.clear();
+    this.imageHeld.clear();
     this.restored.clear();
     this.restoredBatches.clear();
     this.inflight.length = 0;
@@ -334,7 +539,7 @@ export class LiveDoc {
 
   /** nothing of this tab is waiting: the canvas is the room's state */
   settled(canvas: readonly LiveEl[]) {
-    return !this.inflight.length && !this.stale.size && !canvas.some((el) => this.dirty(el)) && this.docPending().length === 0;
+    return !this.inflight.length && !this.stale.size && !this.kept.length && !canvas.some((el) => this.dirty(el)) && this.docPending().length === 0;
   }
 
   /** the properties this tab changed on an element (all: a new one) */
@@ -407,27 +612,74 @@ export class LiveDoc {
    */
   collect(canvas: readonly LiveEl[], doc: LiveDocFields = {}): LiveBatch[] {
     this.local = { ...doc };
-    const changes: LiveChange[] = [];
-    for (const el of canvas) {
-      if (this.dirty(el) && !this.busy.has(el.id) && !this.stale.has(el.id) && this.fits(el)) {
-        changes.push(this.change(el));
+    const kept = this.keptIds(canvas);
+    const ready = canvas.filter((el) => this.dirty(el) && !this.busy.has(el.id) && !this.stale.has(el.id) && !kept.has(el.id));
+    const groups: LiveChange[][] = [];
+    // an element too large for the room holds its whole bound group (a container sent without its text would lose it)
+    for (const group of boundGroups(ready.map((el) => ({ el })))) {
+      if (this.allFit(group)) {
+        groups.push(group.map(({ el }) => this.change(el)));
       }
     }
-    const docChanges: LiveDocFields = {};
-    for (const [key, value] of Object.entries(doc)) {
-      if (!sameDocField(key, value, this.knownDoc[key])) {
-        docChanges[key] = value;
-        this.knownDoc[key] = value;
-      }
+    const batches = this.split(groups, this.docChanges(doc));
+    const at = (this.options.now ?? Date.now)();
+    for (const batch of batches) {
+      batch.at = at;
     }
-    const batches = this.split(changes, docChanges);
     this.inflight.push(...batches);
     return batches;
   }
 
-  /** small enough for the room (else kept here, in `tooLarge`) */
+  /** the elements of kept groups none of whose elements changed since (a changed one's group is collected again, whole) */
+  private keptIds(canvas: readonly LiveEl[]) {
+    const versions = new Map(canvas.map((el) => [el.id, el.version]));
+    const ids = new Set<string>();
+    for (const group of [...this.kept]) {
+      if (group.ids.every((id, at) => versions.get(id) === group.versions[at])) {
+        group.ids.forEach((id) => ids.add(id));
+      } else {
+        this.kept.splice(this.kept.indexOf(group), 1);
+      }
+    }
+    return ids;
+  }
+
+  /** every element of a group small enough for the room (each checked: `tooLarge` names all that aren't) */
+  private allFit(group: ReadonlyArray<{ el: LiveEl }>) {
+    let fit = true;
+    for (const { el } of group) {
+      fit = this.fits(el) && fit;
+    }
+    return fit;
+  }
+
+  /** batches waiting for the room that were collected before `since` (ms): whether the room has them can't be told any more */
+  sentBefore(since: number) {
+    return this.inflight.filter((batch) => batch.at !== undefined && batch.at < since);
+  }
+
+  /** the doc fields changed since sent (known from now on); all of them kept here when they don't fit one message (`tooLargeDoc`) */
+  private docChanges(doc: LiveDocFields): LiveDocFields {
+    const changed: LiveDocFields = {};
+    for (const [key, value] of Object.entries(doc)) {
+      if (!sameDocField(key, value, this.knownDoc[key])) {
+        changed[key] = value;
+      }
+    }
+    this.tooLargeDoc.clear();
+    if (docBytes(changed) > GROUP_BYTES) {
+      Object.keys(changed).forEach((key) => this.tooLargeDoc.add(key));
+      return {};
+    }
+    Object.assign(this.knownDoc, changed);
+    return changed;
+  }
+
+  /** small enough for the room (else kept here, in `tooLarge`): the room's own rule, the bindings it would carry included */
   private fits(el: LiveEl) {
-    if (JSON.stringify(el).length > ELEMENT_BYTES) {
+    const confirmed = this.confirmed.get(el.id);
+    const bound = confirmed && !sameValue(confirmed.boundElements, el.boundElements) ? boundDelta(confirmed.boundElements, el.boundElements) : undefined;
+    if (elementTooLarge(el, bound)) {
       this.tooLarge.add(el.id);
       return false;
     }
@@ -435,29 +687,74 @@ export class LiveDoc {
     return true;
   }
 
-  /** changes as batches of at most BATCH_ELEMENTS elements and BATCH_BYTES bytes; the doc goes with the first */
-  private split(changes: LiveChange[], doc: LiveDocFields): LiveBatch[] {
-    const hasDoc = Object.keys(doc).length > 0;
-    const batches: LiveBatch[] = [];
-    let bytes = hasDoc ? JSON.stringify(doc).length : 0;
-    let current: LiveBatch | null = null;
-    for (const change of changes) {
-      const size = JSON.stringify(change).length;
-      if (!current || current.elements.length >= BATCH_ELEMENTS || (current.elements.length && bytes + size > BATCH_BYTES)) {
-        current = { id: this.options.batchId(), elements: [] };
-        batches.push(current);
-        bytes = batches.length === 1 && hasDoc ? JSON.stringify(doc).length : 0;
+  /**
+   * Groups as batches of at most BATCH_ELEMENTS elements and BATCH_BYTES
+   * bytes (a group larger than one message: a batch of its own, sent in
+   * parts); the doc goes with the first (in a batch of its own when they
+   * don't fit one message together, or the first is a group's). Elements
+   * bound to each other go in one batch (boundGroups): the room drops a
+   * reference to an element it doesn't have, so a container split from its
+   * text would lose it.
+   */
+  private split(groups: readonly LiveChange[][], doc: LiveDocFields): LiveBatch[] {
+    const { batches, bytes } = packBatches(groups, this.options.batchId);
+    if (Object.keys(doc).length > 0) {
+      if (batches.length && !batches[0].group && bytes[0] + docBytes(doc) <= GROUP_BYTES) {
+        batches[0].doc = doc;
+      } else {
+        batches.unshift({ id: this.options.batchId(), elements: [], doc });
       }
-      current.elements.push(change);
-      bytes += size;
-    }
-    if (hasDoc) {
-      if (!batches.length) {
-        batches.push({ id: this.options.batchId(), elements: [] });
-      }
-      batches[0].doc = doc;
     }
     return batches;
+  }
+
+  /** a collected change that is not sent after all: this tab's again (unsent), collected anew later */
+  private release(change: LiveChange) {
+    this.unsent.add(change.el.id);
+    this.unsentFields.set(change.el.id, new Set([...(this.unsentFields.get(change.el.id) ?? []), ...editedOf(change)]));
+  }
+
+  /**
+   * Changes taken out of a batch before it left (their image isn't on the
+   * server): this tab's again, collected anew later. False: nothing of the
+   * batch is left to send (it is no longer waited for).
+   */
+  holdBack(batch: LiveBatch, ids: ReadonlySet<string>) {
+    for (const change of batch.elements.filter(({ el }) => ids.has(el.id))) {
+      this.release(change);
+    }
+    batch.elements = batch.elements.filter(({ el }) => !ids.has(el.id));
+    if (batch.elements.length || batch.doc) {
+      return true;
+    }
+    this.inflight.splice(0, this.inflight.length, ...this.inflight.filter((sent) => sent !== batch));
+    return false;
+  }
+
+  /**
+   * A batch about to leave whose images the server doesn't have (`missing`):
+   * the elements showing them wait here, with their whole bound group (an
+   * arrow bound to the image would lose its binding without it), and so does
+   * a later batch's element that refers to one still waiting. What leaves is
+   * no longer waiting. False: nothing of the batch is left to send.
+   */
+  holdBackImages(batch: LiveBatch, missing: (el: LiveEl) => boolean) {
+    const here = new Set(batch.elements.map(({ el }) => el.id));
+    // (one held earlier that goes with this batch is no reason to wait: they go together)
+    const waits = (el: LiveEl) => missing(el) || refIds(el).some((ref) => this.imageHeld.has(ref) && !here.has(ref));
+    const ids = new Set<string>();
+    for (const group of boundGroups(batch.elements)) {
+      if (group.some(({ el }) => waits(el))) {
+        group.forEach(({ el }) => ids.add(el.id));
+      }
+    }
+    ids.forEach((id) => this.imageHeld.add(id));
+    for (const { el } of batch.elements) {
+      if (!ids.has(el.id)) {
+        this.imageHeld.delete(el.id);
+      }
+    }
+    return ids.size ? this.holdBack(batch, ids) : true;
   }
 
   /**
@@ -489,8 +786,10 @@ export class LiveDoc {
   /**
    * Batches not confirmed before a reload (kept with the scene): waiting
    * again, after start(). Which of them the room has is asked in the hello.
+   * `kept`: groups the room refused, kept here as before the reload.
    */
-  restore(batches: readonly LiveBatch[]) {
+  restore(batches: readonly LiveBatch[], kept: readonly KeptGroup[] = []) {
+    this.kept.push(...kept.map((group) => ({ ...group })));
     for (const batch of batches) {
       this.inflight.push(batch);
       this.restoredBatches.add(batch.id);
@@ -785,13 +1084,21 @@ export class LiveDoc {
   /**
    * The room refused a batch for good (role, size): its changes are taken
    * back, the canvas shows the room's version again (new elements: deleted).
+   * A group's batch (sent in parts, refused whole) is kept instead: its
+   * elements stay on the canvas, unsent, with `reason` (`kept`).
    */
-  refused(batch: string, canvas: Lookup): { elements: LiveEl[]; doc: LiveDocFields } {
+  refused(batch: string, canvas: Lookup, reason = ""): { elements: LiveEl[]; doc: LiveDocFields; kept: boolean } {
     const at = this.inflight.findIndex((sent) => sent.id === batch);
     if (at < 0) {
-      return { elements: [], doc: {} };
+      return { elements: [], doc: {}, kept: false };
     }
     const [done] = this.inflight.splice(at, 1);
+    if (done.group) {
+      done.elements.forEach((change) => this.release(change));
+      const ids = done.elements.map(({ el }) => el.id);
+      this.kept.push({ ids, versions: ids.map((id, i) => canvas(id)?.version ?? done.elements[i].el.version), reason });
+      return { elements: [], doc: {}, kept: true };
+    }
     const doc: LiveDocFields = {};
     for (const key of Object.keys(done.doc ?? {})) {
       this.knownDoc[key] = this.confirmedDoc[key];
@@ -812,7 +1119,7 @@ export class LiveDoc {
       this.known.set(el.id, back);
       shown.push(back);
     }
-    return { elements: shown, doc };
+    return { elements: shown, doc, kept: false };
   }
 }
 
@@ -876,6 +1183,8 @@ export const foreignCopyFix = (
 export type HeldEdits = {
   writer: string;
   at: number;
+  /** the cloud scene (UUID) they were made on: put only onto that scene, never onto another with its name */
+  sceneId?: string;
   /** before: the bindings the element had when loaded (changed ones: added and removed against those, others' stay) */
   elements: Array<{ el: LiveEl; fields: string[] | null; before?: { boundElements: unknown } }>;
   doc: LiveDocFields;
@@ -907,12 +1216,34 @@ export const heldEdits = (
 const isHeldEdits = (value: unknown): value is HeldEdits =>
   !!value && typeof value === "object" && Array.isArray((value as HeldEdits).elements) && typeof (value as HeldEdits).at === "number";
 
+/** kept edits with more than comments: elements, settings or fonts (a commenter's save would take only the comments) */
+export const heldDraws = (held: unknown) =>
+  isHeldEdits(held) && (held.elements.length > 0 || Object.keys(held.doc ?? {}).some((key) => key !== "kurviqComments"));
+
+/**
+ * Kept doc fields onto the scene's (`doc`): the settings as kept, the
+ * comments and fonts added to the scene's (each by id; of a comment its
+ * newest version), so nobody's comment made since is lost.
+ */
+export const withHeldDoc = (doc: LiveDocFields, held: LiveDocFields): LiveDocFields => {
+  const out: LiveDocFields = { ...held };
+  if (Array.isArray(held.kurviqComments)) {
+    out.kurviqComments = mergeComments(Array.isArray(doc.kurviqComments) ? doc.kurviqComments : [], held.kurviqComments) ?? [];
+  }
+  if (Array.isArray(held.kurviqFonts)) {
+    const fonts = [...(Array.isArray(doc.kurviqFonts) ? doc.kurviqFonts : []), ...held.kurviqFonts];
+    out.kurviqFonts = [...new Map(fonts.map((font) => [fontKey(font), font])).values()];
+  }
+  return out;
+};
+
 /**
  * Kept edits put on a canvas: their properties on top of what it shows. An
  * element they only changed that the canvas doesn't have (someone's unsent
- * new element, gone here) stays gone. The elements to put and the doc fields.
+ * new element, gone here) stays gone. The elements to put and the doc fields
+ * (withHeldDoc onto `doc`, the scene's as it is now).
  */
-export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unknown): { elements: LiveEl[]; doc: LiveDocFields } => {
+export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unknown, doc: LiveDocFields = {}): { elements: LiveEl[]; doc: LiveDocFields } => {
   if (!isHeldEdits(held)) {
     return { elements: [], doc: {} };
   }
@@ -928,14 +1259,14 @@ export const applyHeld = (canvas: (id: string) => LiveEl | undefined, held: unkn
     if (fields === null) {
       continue; // made there and already here (its save landed): which of its properties changed since is unknown, the scene's stay
     }
-    const mine = fields;
-    if (mine.length) {
-      // bindings: what this tab added and removed, onto the ones the element has now
-      const loaded = before ? ({ ...el, boundElements: before.boundElements } as LiveEl) : undefined;
-      elements.push({ ...overlay(current, el, mine, loaded), version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce });
+    // bindings: what this tab added and removed, onto the ones the element has now
+    const loaded = before ? ({ ...el, boundElements: before.boundElements } as LiveEl) : undefined;
+    const next = overlay(current, el, fields, loaded);
+    if (fields.some((field) => !sameValue(next[field], current[field]))) {
+      elements.push({ ...next, version: Math.max(current.version, el.version) + 1, versionNonce: el.versionNonce }); // (an edit the element has already: nothing to put)
     }
   }
-  return { elements, doc: { ...held.doc } };
+  return { elements, doc: withHeldDoc(doc, held.doc ?? {}) };
 };
 
 /**
@@ -947,7 +1278,7 @@ export const heldLeft = (canvas: (id: string) => LiveEl | undefined, held: unkno
     return null;
   }
   const elements = held.elements.filter(({ el, fields }) => fields !== null && !canvas(el.id));
-  return elements.length ? { writer: held.writer, at: held.at, elements, doc: {} } : null;
+  return elements.length ? { writer: held.writer, at: held.at, ...(held.sceneId ? { sceneId: held.sceneId } : {}), elements, doc: {} } : null;
 };
 
 /**
@@ -959,7 +1290,7 @@ export const sceneWithHeld = (json: string, held: unknown): { json: string; chan
   const data = JSON.parse(json) as { elements?: unknown; appState?: Record<string, unknown> } & Record<string, unknown>;
   const elements = Array.isArray(data.elements) ? (data.elements as LiveEl[]) : [];
   const byId = new Map(elements.map((el) => [el.id, el]));
-  const put = applyHeld((id) => byId.get(id), held);
+  const put = applyHeld((id) => byId.get(id), held, { kurviqComments: data.kurviqComments, kurviqFonts: data.kurviqFonts });
   for (const el of put.elements) {
     byId.set(el.id, el);
   }
@@ -972,21 +1303,30 @@ export const sceneWithHeld = (json: string, held: unknown): { json: string; chan
       appState[key] = value;
     }
   }
-  const changed = put.elements.length > 0 || Object.keys(put.doc).length > 0;
+  const docNow = (key: string) => ((DOC_LISTS as readonly string[]).includes(key) ? data[key] : data.appState?.[key]);
+  const changed = put.elements.length > 0 || Object.entries(put.doc).some(([key, value]) => !sameDocField(key, value, docNow(key)));
   return { json: JSON.stringify({ ...data, ...lists, elements: [...byId.values()], appState }), changed, left: heldLeft((id) => byId.get(id), held) };
 };
 
 /** what a live session starts from: the controller's base and whether the canvas differs from it */
 export type LiveStart = { base: string | null; dirty: boolean };
 
-/** the unanswered batches a tab keeps for a scene (IndexedDB), with the seq they wait on */
-export type SavedPending = { seq: number | null; at: number; batches: LiveBatch[] };
+/** the unanswered batches a tab keeps for a scene (IndexedDB), with the seq they wait on, and the groups the room refused (kept here) */
+export type SavedPending = { seq: number | null; at: number; batches: LiveBatch[]; kept?: KeptGroup[] };
 
-/** a closed tab's kept list nobody took over is deleted after this long */
-export const SAVED_MAX_AGE_MS = 7 * 24 * 3_600_000;
+/**
+ * How long the room can tell whether it has a batch (online/server/src/retention.ts
+ * LANDED_DAYS, 60 days, less a day for clocks): a batch waiting longer is never
+ * sent again (the session keeps the canvas as a copy instead, cloudLive), and a
+ * closed tab's kept list nobody took over is deleted after this long.
+ */
+export const LANDED_KNOWN_MS = 59 * 24 * 3_600_000;
 
 const isSaved = (value: unknown): value is SavedPending =>
   !!value && typeof value === "object" && Array.isArray((value as SavedPending).batches) && typeof (value as SavedPending).at === "number";
+
+/** a kept list's batches, each with the time it was collected (lists of older bundles: the list's) */
+const datedBatches = (saved: SavedPending) => saved.batches.map((batch) => (batch.at === undefined ? { ...batch, at: saved.at } : batch));
 
 /**
  * Which kept lists of unanswered batches a starting session takes over:
@@ -995,9 +1335,11 @@ const isSaved = (value: unknown): value is SavedPending =>
  * another version is stale: the session let go of the scene meanwhile and
  * the controller's whole-scene merge saved it (asking the room about it
  * would send old values again). Open tabs' lists stay theirs, a closed
- * tab's list on another version stays for a tab starting from that one
- * (until it is a week old). `drop`: the owners whose lists are deleted
- * (taken over here, this tab's stale one, broken or old ones).
+ * tab's list on another version stays for a tab starting from that one, for
+ * LANDED_KNOWN_MS. A list on the right version is taken however old it is:
+ * the room is asked about its batches, and one too old for that is never
+ * sent again (LiveDoc.sentBefore). `drop`: the owners whose lists are
+ * deleted (taken over here, this tab's stale one, broken or old ones).
  */
 export const savedToRestore = (
   entries: ReadonlyArray<readonly [owner: string, saved: unknown]>,
@@ -1010,16 +1352,16 @@ export const savedToRestore = (
     if (!mine && alive(owner, saved)) {
       continue;
     }
-    const valid = isSaved(saved);
-    if (valid && base !== null && String(saved.seq) === base) {
-      take.push(saved);
+    const kept = isSaved(saved) ? saved : null;
+    if (kept && base !== null && String(kept.seq) === base) {
+      take.push(kept);
       drop.push(owner);
-    } else if (mine || !valid || now - saved.at > SAVED_MAX_AGE_MS) {
+    } else if (mine || !kept || now - kept.at > LANDED_KNOWN_MS) {
       drop.push(owner);
     }
   }
   take.sort((a, b) => a.at - b.at);
-  return { batches: take.flatMap((saved) => saved.batches), drop };
+  return { batches: take.flatMap(datedBatches), kept: take.flatMap((saved) => (Array.isArray(saved.kept) ? saved.kept : [])), drop };
 };
 
 /**

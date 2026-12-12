@@ -129,6 +129,19 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
 
   const json = async <T>(path: string, init?: RequestInit) => (await (await call(path, init)).json()) as T;
 
+  /** the scene with this id goes from the listing (under whatever name it is listed now); its entry, if it had one */
+  const dropId = (id: string) => {
+    let entry: CloudScene | undefined;
+    for (const [name, known] of [...ids]) {
+      if (known === id) {
+        entry ??= scenes.get(name);
+        ids.delete(name);
+        scenes.delete(name);
+      }
+    }
+    return entry;
+  };
+
   const remember = (list: CloudScene[]) => {
     ids.clear();
     scenes.clear();
@@ -241,7 +254,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     if (base === "none") {
       throw homeError(`A scene named "${name}" already exists`, 409, { remoteVersion: scenes.get(name)?.version ?? null, exists: true });
     }
-    const saved = await json<{ version: string; changed: boolean }>(`${API}/${id}`, {
+    const saved = await json<{ version: string; changed: boolean; drawingIgnored?: boolean }>(`${API}/${id}`, {
       method: "PUT",
       body: JSON.stringify({
         json: withoutKnownFiles(content, knownFiles.get(id)),
@@ -263,8 +276,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     idOf(name: string): Promise<string | null>;
     forget(name: string): void;
     agentVersion(name: string): Promise<{ version: string; at: string } | null>;
-    /** a save under a given change id: sent again (the answer lost), the room stores it once */
-    saveOnce(name: string, content: string, base: string, batch: string): Promise<{ version: string; changed: boolean }>;
+    /**
+     * A save under a given change id: sent again (the answer lost), the room
+     * stores it once. drawingIgnored: the room took only the comments (this
+     * account may only comment), its drawing changes were discarded.
+     */
+    saveOnce(name: string, content: string, base: string, batch: string): Promise<{ version: string; changed: boolean; drawingIgnored?: boolean }>;
     /** the cloud scenes others shared with this account (as last listed) */
     sharedScenes(): CloudScene[];
   } = {
@@ -299,8 +316,9 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     saveOnce: (name, content, base, batch) => saveWith(name, content, base, undefined, batch),
 
 
-    remove: async (name, base) => {
-      const id = await idOf(name);
+    remove: async (name, base, known) => {
+      // queued with its id: that scene, never another one that has the name now
+      const id = known ?? (await idOf(name));
       if (!id) {
         return; // already gone
       }
@@ -310,22 +328,22 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
         throw homeError("The scene changed in the meantime", 409, { remoteVersion: scenes.get(name)?.version ?? null });
       }
       await call(`${API}/${id}${query}`, { method: "DELETE" });
-      ids.delete(name);
-      scenes.delete(name);
+      dropId(id); // by id: another scene that has the name now stays
     },
 
-    rename: async (from, to) => {
-      const id = await needId(from);
+    rename: async (from, to, known) => {
+      const id = known ?? (await needId(from));
       const renamed = await json<{ version: string }>(`${API}/${id}`, { method: "PATCH", body: JSON.stringify({ name: to }) });
-      ids.delete(from);
-      ids.set(to, id);
-      const scene = scenes.get(from);
-      scenes.delete(from);
+      // by id: the scene may be listed under another name than `from` by now (renamed elsewhere), and another one may have `from`
+      const scene = dropId(id);
       if (scene) {
         scenes.set(to, { ...scene, name: to, version: renamed.version });
       }
+      ids.set(to, id);
       return { version: renamed.version };
     },
+
+    idFor: (name) => ids.get(name) ?? null,
 
     history: async (name): Promise<HomeHistoryEntry[]> => {
       const id = await needId(name);

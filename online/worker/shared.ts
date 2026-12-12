@@ -27,6 +27,7 @@ import type { CloudEnv } from "./cloud";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
 import { CLOUD_ID_RE, pubFile } from "./pubLinks";
+import { PRIVATE_PUB } from "../../scenes-plugin/src/online/pubName";
 import type { PubEnv } from "./pubLinks";
 
 export type SharedEnv = GoogleEnv & {
@@ -105,11 +106,13 @@ const uncached = (page: Response) => {
  * scene the person can't open is never named, and a cloud id never asked of
  * Drive.
  */
-const pageMeta = async (request: Request, env: SharedEnv & PubEnv, fileId: string, origin: string): Promise<(PublicMeta & { cloudId?: string; open?: boolean }) | null> => {
+const pageMeta = async (request: Request, env: SharedEnv & PubEnv, fileId: string, origin: string, pubName: string | null): Promise<(PublicMeta & { cloudId?: string; open?: boolean }) | null> => {
   const isCloud = CLOUD_ID_RE.test(fileId);
-  const cloud = isCloud
-    ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, origin).then((scene) => scene && { ...scene, open: true })
-    : await importedSceneFor(request, env as CloudEnv, fileId, origin);
+  // a cloud scene's own id (/s/<id>/…): only whether it is open to anyone with the link; a short link's: also whether this person may read it
+  const cloud =
+    isCloud && !pubName
+      ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, origin).then((scene) => scene && { ...scene, open: true })
+      : await importedSceneFor(request, env as CloudEnv, fileId, origin);
   if (cloud) {
     return { name: cloud.name, by: "", version: null, cloudId: cloud.id, open: cloud.open };
   }
@@ -171,7 +174,7 @@ export const handleSharedPage = async (
   if (!fileId || !FILE_ID_RE.test(fileId) || !(page.headers.get("Content-Type") || "").includes("text/html")) {
     return pubName && !fileId ? missingPubPage(page) : page;
   }
-  const meta = await pageMeta(request, env, fileId, url.origin);
+  const meta = await pageMeta(request, env, fileId, url.origin, pubName);
   if (meta?.cloudId && !pubName && meta.cloudId !== fileId) {
     return toCloudScene(url, meta.cloudId, meta.name);
   }
@@ -182,7 +185,9 @@ export const handleSharedPage = async (
   const { title, description } = pageWords(meta?.name ?? "", meta?.by ?? "");
   const link = pubName ? `${url.origin}/pub/${pubName}` : `${url.origin}${url.pathname}`;
   const content = (value: string) => ({ element: (el: Element) => el.setAttribute("content", value) });
-  const publicName = `${pubName} ${cloud?.id ?? fileId}`;
+  // a short link of a cloud scene this person may not open names no scene (its id stays unknown to them): only that it
+  // is private, so the app offers to sign in
+  const publicName = `${pubName} ${cloud?.id ?? (CLOUD_ID_RE.test(fileId) ? PRIVATE_PUB : fileId)}`;
   const rewritten = new HTMLRewriter()
     .on("title", { element: (el) => el.setInnerContent(title) })
     .on('meta[property="og:title"], meta[name="twitter:title"]', content(title))

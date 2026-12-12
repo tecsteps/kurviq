@@ -1088,6 +1088,9 @@ export const editSceneOnDrive = async (
 export const editsLive = (name: string) =>
   inCloud && scenesController.getState().current === name && !!scenesController.liveHooks?.agentLive?.(name);
 
+/** an agent's edit of a live scene whose session can't say it is saved (none, or gone) */
+const LIVE_DOWN = "the live connection is down: it goes to the cloud when it is back";
+
 /**
  * edit_scene(name) of the cloud scene open and live in this tab: the edit
  * goes onto the canvas the way edit_open_scene's does (merged with what the
@@ -1112,11 +1115,14 @@ export const editLiveScene = async (command: SceneEditCommand, convert: (element
     throw error;
   }
   const { scene: _scene, dirty: _dirty, autoSync: _autoSync, syncStatus: _status, ...result } = edited;
-  const version = (await scenesController.liveHooks?.flush(name)) ?? null;
+  const flushed = await scenesController.liveHooks?.flush(name);
+  const version = flushed?.version ?? null;
   return {
     ...result,
     ...(checked.conflicts.length ? { conflicts: checked.conflicts } : {}),
     ...(version === null ? {} : versionNames(version, null)),
+    // saved only with a confirmed seq: anything else says what stays unsaved and why
+    ...(flushed?.saved === "confirmed" ? {} : { notSaved: flushed?.reason ?? LIVE_DOWN, saveState: flushed?.saved ?? "pending", ...(flushed?.rolledBack ? { rolledBack: true } : {}) }),
     changed: true,
     home: "Kurviq cloud",
   };

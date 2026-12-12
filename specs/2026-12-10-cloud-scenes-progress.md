@@ -16,6 +16,7 @@ Resume here after a context reset: read this log top to bottom, then `git log --
 | 6 Own server, then the rest moves | code built 2026-12-10, local only, behind `SERVER_STATE` (off); prod: secrets, migration 006, D1 copy, flip (RUNBOOK) | uncommitted |
 | 7 Launch (prepared, flag stays `owner`) | built 2026-12-10, local only (export + delete account, quotas, the launch banner with the agreement, legal drafts for Fabian, the `on` checklist below; docs and stats docs still to do) | uncommitted |
 | 8 Cleanup: drained live sync only | done: live sync code removed 2026-12-11; the `SceneRoom` class deleted 2026-12-12 after its last object was exported (D57) | deployed |
+| Code review (Fable 5.2, Astra 6.3) | 2026-12-12: four fix rounds, shipped Worker → server → app (see "Code review") | dde17e5 … |
 
 ## Facts found (2026-12-10)
 
@@ -577,6 +578,41 @@ Every run: no refusals, no closes, no join failures. All sockets were still open
   - smoke.mjs (with the import cases) and permissions.mjs;
   - e2e against `wrangler dev` :8981 (`SERVER_STATE` on, fake Google, `--persist-to` a scratch dir) and the server :18481: cloud-collab 36/36 (echo p95 61 ms), cloud-share 72/72, cloud-agent 52/52.
 - The scratch db `kurviq_qlimit` was dropped afterwards.
+
+## Code review (2026-12-12): Fable 5.2 and Astra 6.3
+
+Fabian asked for reviews by two models (over-engineering, duplication, bugs, security, performance), then for both to
+confirm the fixes. Four fix rounds; after round 3 Fable confirmed and Astra didn't (new edge cases, mostly in the round-3
+recovery code). Fabian decided: fix those, ship, no more audit for now. Round 4 replaced the client's multi-part recovery
+with a server group commit (`online/server/src/room/groups.ts`: the parts of a large bound group are committed as one
+batch or refused whole).
+
+- Shipped in three steps (deploy order matters): dde17e5 + the test fix (Worker: sid / signedInAt in the identity,
+  backups in parts, `X-Kurviq-Blob: absent`, busy answers passed on); then the server (works with the old app); then the
+  app (needs the server's group commit, `drawingIgnored`, 2,000 landed ids).
+- Gates at the end: typecheck:ci (17 upstream), Worker and server builds, vitest 106 files / 1,371 tests with
+  `KURVIQ_TEST_PG`; e2e with `SERVER_STATE` on (cloud-home 51, cloud-collab 36, cloud-share 72, cloud-import 47,
+  cloud-account 32, cloud-backup 53, cloud-proxy 12, cloud-agent 53, agent-mcp 32, server-sessions 32, smoke, permissions
+  53), off (cloud-home, cloud-collab, cloud-share, cloud-agent, agent-mcp) and production-like (drive-new 21, reopen-last,
+  account-spaces 24, public-viewer 15, share-panel 21, comments-polish 27, relay-server 27); load c real 30 s: 430
+  sockets, echo p95 5.8 ms, 0 refused / busy / closes.
+- Behaviour changes: agents granted before the switch or while signed out must be authorized again; agent pairing pauses
+  on every account or space change until access is confirmed; whole-scene bodies get 30 s (408), the request gate queues
+  8 (503 beyond); empty PATCH and PATCH linkAccess get 400; private short links answer `{private:true}` (members get the
+  id); history older than 30 days is pruned (first real deletions around 2027-01-09), landed batch ids kept 60 days; a
+  refused large group stays on the canvas unsaved with the reason (also over a reload), never half saved; held drawing
+  edits wait for a live session that can draw; pending batches the room can't account for become a "(conflict …)" copy;
+  sizes are UTF-8 bytes (a very CJK-heavy scene over 25 MB can shrink but not grow); an account-cleanup step failing 3
+  times makes `/api/health` 503 (RUNBOOK "Account cleanup").
+- Declined, with reasons: A5 legacy import records (84, from Fabian's own two accounts; they heal on their next merge);
+  A7 a server guarantee that referenced image bytes exist (the app holds elements back until the upload succeeds; old
+  scenes are served with what exists); the `x-kurviq-ip` header (documented exception); groups over 5,000 elements /
+  3.5 MB with one oversized part are kept local with a notice.
+- Follow-ups: with `SERVER_STATE` "off" the agent binding to the account isn't ported (rollback path only, until
+  2027-01-10): port it or switch agent access off before any rollback. Open low items from the last reviews: no
+  per-account limit on whole saves; one extra query per live commit (`endedSince`); an import holds a gate slot during
+  the Google call; duplicated small helpers (`agents/mcp.ts` / `worker/index.ts`, Drive clients); `users.deleted_at`
+  only read; a re-revocation 10 minutes after a deletion may end a new grant if the first one failed (rare).
 
 ## Open questions for Fabian
 

@@ -99,7 +99,7 @@ export class Rooms {
     for (const room of this.rooms.values()) {
       room.closeUser(userId, code, reason);
     }
-    for (const conn of [...this.sockets.keys()]) {
+    for (const conn of [...this.sockets.keys()]) { // NOSONAR S7747: a copy, the loop deletes from this map
       if (conn.person.userId === userId) {
         this.sockets.delete(conn);
         if (conn.isOpen()) {
@@ -111,7 +111,7 @@ export class Rooms {
 
   /** the sockets opened with one session closed (signed out on that device, the session ran out) */
   closeSession(sid: string, code: number, reason: string) {
-    for (const [conn, of] of [...this.sockets]) {
+    for (const [conn, of] of [...this.sockets]) { // NOSONAR S7747: a copy, the loop deletes from this map
       if (of === sid) {
         this.sockets.delete(conn);
         if (conn.isOpen()) {

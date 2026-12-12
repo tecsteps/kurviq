@@ -141,10 +141,16 @@ export interface SceneHome {
    * remoteVersion when the home has another version (merge, then save again).
    */
   save(name: string, json: string, base: string | undefined, source?: string): Promise<{ version: string; changed: boolean }>;
-  /** delete (base: only if the home still has that version, else 409) */
-  remove(name: string, base?: string | null): Promise<void>;
-  /** rename (content and version stay) */
-  rename(from: string, to: string): Promise<{ version: string }>;
+  /**
+   * delete (base: only if the home still has that version, else 409). id:
+   * the scene's id when the delete was made (idFor), a scene by that name
+   * now with another id is never touched
+   */
+  remove(name: string, base?: string | null, id?: string): Promise<void>;
+  /** rename (content and version stay); id: as for remove */
+  rename(from: string, to: string, id?: string): Promise<{ version: string }>;
+  /** the home's id of a scene as last listed (null: unknown); a delete or rename queued offline keeps it */
+  idFor?(name: string): string | null;
 
   /** older versions (capabilities.history) */
   history?(name: string): Promise<HomeHistoryEntry[]>;

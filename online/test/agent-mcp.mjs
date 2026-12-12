@@ -84,7 +84,8 @@ const signIn = async (key, cookie) => {
  * without a cookie), as the app sends it (scenes-plugin/src/online/pairing.ts expectedAccount)
  */
 const openTab = async (key, cookie, expect = cookie ? undefined : "signed-out") => {
-  const path = `/live/${key}?tab=e2e-tab${expect ? `&expect=${encodeURIComponent(expect)}` : ""}`;
+  const expectParam = expect ? `&expect=${encodeURIComponent(expect)}` : "";
+  const path = `/live/${key}?tab=e2e-tab${expectParam}`;
   const ws = new WebSocket(BASE.replace(/^http/, "ws") + path, { headers: { Origin: ORIGIN, ...(cookie ? { Cookie: cookie } : {}), ...(await signed("GET", path)) } });
   const seen = [];
   await new Promise((resolve, reject) => {
@@ -239,9 +240,15 @@ if (SERVER && process.env.DATABASE_URL) {
   await new Promise((resolve) => setTimeout(resolve, 200));
   const tab2 = await openTab(key2, `${cookieName}=${sessionToken}`, sub);
   // a tab that thinks it is signed in while its session is gone (expired, revoked elsewhere), or the other way round: refused
-  const disagree = await openTab(key2, undefined, sub).then((one) => (one.ws.close(), "opened"), (error) => error.message);
+  const disagree = await openTab(key2, undefined, sub).then((one) => {
+    one.ws.close();
+    return "opened";
+  }, (error) => error.message);
   ok(/409/.test(disagree), "a tab expecting an account its session doesn't have is refused (409)", disagree);
-  const disagree2 = await openTab(key2, `${cookieName}=${sessionToken}`, "signed-out").then((one) => (one.ws.close(), "opened"), (error) => error.message);
+  const disagree2 = await openTab(key2, `${cookieName}=${sessionToken}`, "signed-out").then((one) => {
+    one.ws.close();
+    return "opened";
+  }, (error) => error.message);
   ok(/409/.test(disagree2), "a tab expecting to be signed out while its session is signed in is refused (409)", disagree2);
   const outMiss = await mcp(signedOutAgent.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
   ok(/another account than the one that allowed this agent/.test(toolText(outMiss)), "an agent allowed signed out doesn't reach a signed-in tab", toolText(outMiss).slice(0, 200));

@@ -31,6 +31,7 @@ import { deck } from "./deck";
 import { fitView, viewTarget } from "./viewTarget";
 import { presenter, usePresenter } from "./present";
 import { KurviqLegalLinks, KurviqSocials } from "./online/ui";
+import { viewerKind } from "./online/pubName";
 
 export const PUBLIC_SCENES: Record<string, { title: string; copyName: string }> = IS_ONLINE
   ? { features: { title: "What Kurviq adds to Excalidraw", copyName: "Kurviq features" } }
@@ -46,14 +47,15 @@ export const isPublicScene = (name: string | null): name is string => !!name && 
  * A bundled scene (name), or a shared one (its Drive file; name: from the
  * link, until it is loaded).
  * present / slide: a presentation link (?present&slide=3) starts presenting
- * at that slide.
+ * at that slide. privateLink: a short link of a cloud scene this person may
+ * not open (signed out: they are asked to sign in).
  */
-export type Shown = { name: string; fileId?: string; present?: boolean; slide?: number };
+export type Shown = { name: string; fileId?: string; present?: boolean; slide?: number; privateLink?: boolean };
 
 const shown = createStore<Shown | null>(null);
 
 export const publicScene = {
-  show: (name: string, start: { fileId?: string; present?: boolean; slide?: number } = {}) => shown.set({ name, ...start }),
+  show: (name: string, start: Omit<Shown, "name"> = {}) => shown.set({ name, ...start }),
   close: () => shown.set(null),
   shown: shown.get,
   subscribe: shown.subscribe,
@@ -172,10 +174,10 @@ const parseScene = async (json: string, access: Access): Promise<Scene> => {
 const REFRESH_STEPS_MS = [10_000, 30_000, 60_000];
 const AWAY_AFTER_MS = 3 * 60_000;
 
-const Viewer = ({ name: linkName, fileId, present: startPresenting, slide: startSlide }: Shown) => {
-  const bundled = !fileId;
+const Viewer = ({ name: linkName, fileId, present: startPresenting, slide: startSlide, privateLink }: Shown) => {
   const [name, setName] = useState(linkName);
-  const title = bundled ? PUBLIC_SCENES[name].title : name || "A shared scene";
+  // a private short link is neither a bundled scene nor a file: handled before any bundled-scene lookup
+  const { bundled, title } = viewerKind({ name, fileId, privateLink }, PUBLIC_SCENES);
   const [scene, setScene] = useState<Scene | null>(null);
   // its comments: shown over this canvas for people signed in; those Drive lets comment add
   // theirs through an editor's Kurviq (the pen holder's tab, else Drive's comments: ./comments/mailbox.ts)
@@ -212,6 +214,10 @@ const Viewer = ({ name: linkName, fileId, present: startPresenting, slide: start
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (privateLink) {
+      setMissing(connection.isActive() ? { missing: true } : { signIn: true });
+      return;
+    }
     setMissing(null);
     const load = fileId
       ? readShared(fileId).then((answer) => {
@@ -562,7 +568,7 @@ const WhyMissing = ({
 /** rendered next to the editor (see index.tsx) */
 export const PublicSceneOverlay = () => {
   const current = useSyncExternalStore(publicScene.subscribe, publicScene.shown);
-  if (!current || (!current.fileId && !isPublicScene(current.name))) {
+  if (!current || (!current.fileId && !current.privateLink && !isPublicScene(current.name))) {
     return null;
   }
   return <Viewer key={current.fileId ?? current.name} {...current} />;

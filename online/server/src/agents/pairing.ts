@@ -370,7 +370,7 @@ export class PairingHub {
    * signed out everywhere (`account`): they come back with who is signed in now.
    */
   closeTabs({ sid, account }: { sid?: string; account?: string }, reason = "Signed out") {
-    for (const tab of [...this.allTabs()]) {
+    for (const tab of [...this.allTabs()]) { // NOSONAR S7747: a copy, closing a tab removes it from the maps looped over
       if ((sid && tab.sid === sid) || (account && tab.account === account)) {
         try {
           tab.ws.close(4401, reason);

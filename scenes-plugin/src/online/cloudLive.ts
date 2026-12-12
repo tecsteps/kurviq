@@ -57,11 +57,12 @@ import { currentSpace } from "../storage";
 import { showAgentChange } from "../agentGlow";
 
 import { checkConnection, connection } from "./drive";
-import { LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldEdits, heldLeft, roomDoc, savedToRestore, sceneWithHeld, startLive } from "./liveDoc";
+import { LANDED_KNOWN_MS, LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldDraws, heldEdits, heldLeft, previewElements, savedToRestore, sceneWithHeld, startLive, updateMessages } from "./liveDoc";
 import { FINAL_CLOSE, LatestEvery, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
 
+import type { LiveFlush } from "../controller";
 import type { HomeLive } from "../homes/types";
-import type { HeldEdits, LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
+import type { HeldEdits, KeptGroup, LiveBatch, LiveDocFields, LiveEl, SavedPending } from "./liveDoc";
 import type { AgentState, ChipView, IdleState, PersonState, RoomPerson, RoomPointer, RoomViewport } from "./livePresence";
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
@@ -120,11 +121,17 @@ const STASH_KEY = (scene: string) => `kurviq-live-stash:${currentSpace}:${scene}
 const ADOPT_LOCK_PREFIX = "kurviq-live-adopt:";
 /** what a tab changed while it held another open tab's copy (idb-keyval, by space, scene and tab) */
 const HELD_PREFIX = (scene: string) => `kurviq-live-held:${currentSpace}:${scene}:`;
+/** a scene whose uncertain edits are being kept as a copy (keepAsCopy): synced by nobody until that is done */
+const COPYING_KEY = (scene: string) => `kurviq-live-copying:${currentSpace}:${scene}`;
 /** a copy whose writer is unknown (saved before writers were recorded) */
 const UNKNOWN_WRITER = "";
 
-/** who wrote a copy of a scene: the tab, the seq its session was at (null: none), when */
-type CopyRecord = { space?: string; scene?: string; tab: string; seq: number | null; at: number; heldBy?: string };
+/**
+ * Who wrote a copy of a scene: the tab, the seq its session was at (null:
+ * none), when; id: the cloud scene (UUID) the seq is of (unset: no session,
+ * or written before ids were kept).
+ */
+type CopyRecord = { space?: string; scene?: string; id?: string; tab: string; seq: number | null; at: number; heldBy?: string };
 
 const readRecord = (key: string): CopyRecord | null => {
   try {
@@ -313,13 +320,40 @@ const withHeld = async <T>(key: string, owner: string, alive: (tab: string, at: 
   }
 };
 
+/** kept edits made on this cloud scene (its id): one without an id, or of another scene that had the name, is never put on it */
+const sameScene = (held: { sceneId?: string }, id: string | null | undefined) => !!id && held.sceneId === id;
+
+/** this account may draw in a cloud scene as its listing says (false: a commenter or reader, or not known) */
+const mayDraw = (name: string) => {
+  const role = cloudHome.sceneOf(name)?.role;
+  return role === "owner" || role === "write";
+};
+
+/** the session may send elements (an editor; a reader or commenter can't: what was kept for the room stays kept) */
+const writes = (s: Session) => (s.me?.role ?? "write") === "write" || s.me?.role === "owner";
+
 /** the closed tabs whose copy this tab took over */
 const adoptedHere = new Set<string>();
 const TOO_LARGE = "Not saved: an element is larger than 1 MB (a smaller image or less text in one element saves it)";
+const DOC_TOO_LARGE = "Not saved: the scene's settings, comments and fonts are too large together";
+/** a bound group the room refused for good: why, and that it stays here (KeptGroup) */
+const KEPT_TAIL = " (the elements bound together stay here, not saved)";
+const KEPT_NOTICE = (reason: string) => `Not saved: ${reason || "the server refused this change"}${KEPT_TAIL}`;
+/** the chip's notices about what stays here (shown while it does, taken away once it is gone) */
+const keptHereNotice = (notice: string | null) => notice === TOO_LARGE || notice === DOC_TOO_LARGE || !!notice?.endsWith(KEPT_TAIL);
+/** refused batches remembered for the flush that reports them (the latest only) */
+const MAX_REFUSED_KEPT = 200;
+const UPLOAD_WAITING = "Not saved yet: an image could not be uploaded, it is tried again";
+const LIVE_DOWN = "Not saved yet: the live connection is down, the changes go to the cloud when it is back";
+const NOT_CONFIRMED = "Not saved yet: the room has not confirmed the changes yet, they go on in the background";
 /** a preview nobody followed up with a change is taken back after this long */
 const PREVIEW_TTL_MS = 2_000;
 /** failed connection attempts before the controller's whole-scene sync takes over again (about 27 s, livePresence.backoff) */
 const GIVE_UP_AFTER = 8;
+/** the most unanswered batches a hello names (the room answers for each, online/server/src/live.ts); more: kept as a copy */
+const MAX_HELLO_PENDING = 2_000;
+/** a copy of uncertain edits that couldn't be stored (keepAsCopy): tried again after this long */
+const COPY_RETRY_MS = 30_000;
 
 /** the scene settings that travel with the room's doc (room/core.ts APP_STATE_KEYS, without per-user ones) */
 const DOC_KEYS = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "kurviqPresentation", "kurviqPresentationAt"] as const;
@@ -399,8 +433,10 @@ class Session {
   /** batches to send, in the order they were made (the first waits for its images) */
   readonly queue: LiveBatch[] = [];
   pumping = false;
-  /** images of sent elements the server doesn't have yet (an upload failed): tried again, the scene isn't saved meanwhile */
+  /** images the server doesn't have yet (an upload failed): tried again; their elements wait here meanwhile (unsaved) */
   readonly missingUploads = new Set<string>();
+  /** images the server refused for good (too large, over the quota, not an image): their elements stay here, unsaved */
+  readonly refusedUploads = new Map<string, string>();
   lastUploadTry = 0;
   me: RoomPerson | null = null;
   readonly people = new Map<string, PersonState>();
@@ -418,6 +454,10 @@ class Session {
   paused = false;
   status: LiveStatus = "connecting";
   notice: string | null = null;
+  /** batches the room refused for good, by id: why, and whether taken back (else kept here), until a flush reports them */
+  readonly refusedIds = new Map<string, { reason: string; rolledBack: boolean }>();
+  /** the batches of agents' edits through this tab no flush has reported yet */
+  readonly agentIds = new Set<string>();
   reload = false;
 
   constructor(
@@ -486,10 +526,16 @@ class CloudLive implements HomeLive {
   private recheckTimer: ReturnType<typeof setTimeout> | undefined;
   /** reads and writes of the kept batches, one after another (a session that left, then the next) */
   private saving: Promise<unknown> = Promise.resolve();
-  /** the copy the open scene came from (null: loaded from the cloud, or not a live scene) */
+  /** scenes whose uncertain edits are being kept as a copy (keepAsCopy, kept over a reload): the controller syncs nothing of them meanwhile */
+  private readonly copying = {
+    has: (name: string) => readRecord(COPYING_KEY(name)) !== null,
+    add: (name: string) => writeRecord(COPYING_KEY(name), { tab: tabId ?? UNKNOWN_WRITER, seq: null, at: Date.now() }),
+    delete: (name: string) => localStorage.removeItem(COPYING_KEY(name)),
+  };
   /** the open tabs as last looked up (null: no Web Locks) */
   private openCache: Set<string> | null = null;
   private heldSavedAt = 0;
+  /** the copy the open scene came from (null: loaded from the cloud, or not a live scene) */
   private copy: LoadedCopy | null = initialRecord
     ? { name: initialRecord.scene!, key: COPY_KEY, record: initialRecord, loaded: null, doc: {}, mine: false, hold: true, decided: false, ownHeld: false }
     : null;
@@ -602,14 +648,24 @@ class CloudLive implements HomeLive {
         this.leave(s);
         return;
       }
-      if (!(await this.startFrom(s, took))) {
+      const started = await this.startFrom(s, took);
+      if (!this.current(s)) {
+        // left meanwhile (another scene opened): its startup changes nothing more
+        if (this.session === s) {
+          this.leave(s);
+        }
+        return;
+      }
+      if (started === "gone") {
+        this.keepAsCopy(s); // the version its unanswered batches were based on is gone: never merged without it
+        return;
+      }
+      if (!started) {
         this.handBack(s);
         return;
       }
       this.handBacks = 0;
-      if (!s.closed) {
-        this.connect(s);
-      }
+      this.connect(s);
     } finally {
       this.starting = null;
     }
@@ -626,9 +682,6 @@ class CloudLive implements HomeLive {
    */
   private async startFrom(s: Session, took: { base: string | null; dirty: boolean }) {
     const api = this.api!;
-    for (const fileId of Object.keys(api.getFiles())) {
-      s.serverFiles.add(fileId);
-    }
     await (this.copy?.name === s.name ? this.copy.pending : undefined);
     const copy = this.copy?.name === s.name && !this.copy.decided ? this.copy : null;
     const mine = !copy || (await this.decideCopy(copy));
@@ -638,21 +691,40 @@ class CloudLive implements HomeLive {
       // the room's latest version: what landed since the copy was written stays (only unsent work gives way)
       latest = await cloudHome.load(s.name).catch(() => null);
       from = { base: latest?.version ?? null, dirty: true };
-    } else if (copy?.record?.seq != null && took.dirty) {
+    } else if (copy?.record?.seq != null && took.dirty && took.base !== null && (copy.record.id ?? s.id) === s.id) {
+      // (only a copy of this scene: a seq of another one under the same name is no base here)
       from = { base: String(copy.record.seq), dirty: true };
     }
     const now = { elements: api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], doc: this.docNow() };
     let base: { elements: LiveEl[]; doc: LiveDocFields } = { elements: [], doc: {} };
+    let gone = false;
     const started = await startLive(s.live, from, now, async (seq) => {
-      const json = latest?.version === String(seq) ? latest.json : (await cloudHome.load(s.name, String(seq))).json;
-      const data = JSON.parse(json);
-      base = { elements: restored(data.elements), doc: pickDoc(flatDoc(data)) };
-      return base;
+      try {
+        const json = latest?.version === String(seq) ? latest.json : (await cloudHome.load(s.name, String(seq))).json;
+        const data = JSON.parse(json);
+        base = { elements: restored(data.elements), doc: pickDoc(flatDoc(data)) };
+        return base;
+      } catch (error) {
+        gone = (error as { status?: number }).status === 404;
+        throw error;
+      }
     });
-    if (started) {
+    if (!started && gone && (await this.hasSaved(s))) {
+      return "gone" as const; // pruned from the history while batches based on it wait for an answer
+    }
+    // the images the version started from uses are the server's (a save of it carried them); any other is uploaded first
+    for (const fileId of missingFiles(from.dirty ? base.elements : now.elements, () => false)) {
+      s.serverFiles.add(fileId);
+    }
+    if (started && this.current(s)) {
       await this.afterStart(s, { copy, mine, base: from.base, from: base, now });
     }
     return started;
+  }
+
+  /** the session is still the one of the open scene (an await may have outlived it: another scene opened meanwhile) */
+  private current(s: Session) {
+    return !s.closed && this.session === s && this.api?.getAppState().name === s.name;
   }
 
   /** a session started: the kept batches, another tab's copy sorted out, closed tabs' kept edits; the canvas is this tab's now */
@@ -663,13 +735,16 @@ class CloudLive implements HomeLive {
     const api = this.api!;
     // sent before a reload (of this tab, or of a tab that is gone) without an answer: the hello asks the room which it has
     const saved = await this.takeSaved(s, base, !mine);
+    if (!this.current(s)) {
+      return; // the canvas shows another scene now: nothing of this one goes onto it
+    }
     if (copy && !mine) {
       const loaded = copy.loaded ?? new Map(now.elements.map((el) => [el.id, el]));
       const fix = foreignCopyFix(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], loaded, from, { now: this.docNow(), loaded: copy.loaded ? copy.doc : now.doc });
       this.putElements(fix.elements, docAppState(fix.doc), fix.remove);
     }
-    if (saved.length) {
-      s.live.restore(saved);
+    if (saved.batches.length || saved.kept.length) {
+      s.live.restore(saved.batches, saved.kept);
     }
     this.persist(s);
     if (copy) {
@@ -688,12 +763,14 @@ class CloudLive implements HomeLive {
         const owners = (await keys()).filter((key): key is string => typeof key === "string" && key.startsWith(prefix)).map((key) => key.slice(prefix.length));
         const alive = await aliveCheck();
         for (const owner of owners.filter((owner) => owner !== tab)) {
-          await withHeld(prefix + owner, owner, alive, async (still: { batch?: string }) => { // NOSONAR S9382: one at a time on purpose
+          await withHeld(prefix + owner, owner, alive, async (still: HeldEdits & { batch?: string }) => { // NOSONAR S9382: one at a time on purpose
             if (still.batch) {
               // a save of it was sent before (its answer may be lost): under the same change id, stored once
               return this.saveHeldWhole(name, prefix + owner, still);
             }
-            this.putHeld(name, still);
+            if (!sameScene(still, this.session?.name === name ? this.session.id : null) || !this.putHeld(name, still)) {
+              throw new Error("not this scene, or not open here any more"); // kept
+            }
             return heldLeft(this.canvasLookup(), still);
           });
         }
@@ -720,7 +797,7 @@ class CloudLive implements HomeLive {
     }
     if (this.api?.getAppState().name === name) {
       const s = this.session;
-      if (s?.name === name && s.joined && !s.closed) {
+      if (s?.name === name && s.joined && !s.closed && writes(s)) {
         await this.takeHeld(name); // the session sends them
       }
       return null;
@@ -753,7 +830,8 @@ class CloudLive implements HomeLive {
     const owners = (await storedKeys()).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
     let done = true;
     for (const owner of owners) {
-      const taken = await withHeld(prefix + owner, owner, alive, (still: { batch?: string }) => this.saveHeldWhole(name, prefix + owner, still)); // NOSONAR S9382: one at a time on purpose
+      // drawing changes need drawing access (a commenter's save would take only the comments): kept for a tab that has it
+      const taken = await withHeld(prefix + owner, owner, alive, (still: HeldEdits & { batch?: string }) => this.saveHeldWhole(name, prefix + owner, still, mayDraw(name))); // NOSONAR S9382: one at a time on purpose
       done &&= taken;
     }
     return done;
@@ -763,9 +841,22 @@ class CloudLive implements HomeLive {
    * Kept edits on the room's latest version, saved whole against it under one
    * change id for good (kept with the edits): sent again after a lost answer,
    * or when the tab closed before deleting them, the room stores it once.
-   * What can't be put yet (another tab's unsent element).
+   * What can't be put yet (another tab's unsent element). Throws (the edits
+   * stay kept) when they were made on another scene than the one with this
+   * name now (or which one isn't known), when they hold drawing changes
+   * (elements, settings, fonts) and this account can't draw (`draws`
+   * false), or the room didn't confirm taking them: it discarded the drawing
+   * changes (a commenter's save: `drawingIgnored`), or nothing changed (a
+   * change id it knows is no proof they are in: they are not, the scene was
+   * just read without them).
    */
-  private async saveHeldWhole(name: string, key: string, still: { batch?: string }) {
+  private async saveHeldWhole(name: string, key: string, still: HeldEdits & { batch?: string }, draws = true) {
+    if (!draws && heldDraws(still)) {
+      throw new Error("no drawing access");
+    }
+    if (!sameScene(still, await cloudHome.idOf(name))) {
+      throw new Error("made on another scene");
+    }
     if (!still.batch) {
       still.batch = `held-${crypto.randomUUID()}`;
       await set(key, still);
@@ -773,22 +864,32 @@ class CloudLive implements HomeLive {
     const latest = await cloudHome.load(name);
     const put = sceneWithHeld(latest.json, still);
     if (put.changed) {
-      await cloudHome.saveOnce(name, put.json, latest.version, still.batch);
+      const saved = await cloudHome.saveOnce(name, put.json, latest.version, still.batch);
+      if (saved.drawingIgnored || (!saved.changed && heldDraws(still))) {
+        throw new Error("not accepted");
+      }
     }
     return put.left;
   }
 
-  /** kept edits onto the canvas of the open scene `name` */
+  /** kept edits onto the canvas of the open scene `name`: its elements, settings, comments and fonts (false: not open) */
   private putHeld(name: string, held: unknown) {
     const api = this.api;
     if (api?.getAppState().name !== name) {
-      return;
+      return false;
     }
-    const put = applyHeld(this.canvasLookup(), held);
+    const put = applyHeld(this.canvasLookup(), held, this.docNow());
     const appState = docAppState(put.doc);
     if (put.elements.length || appState) {
       this.putElements(put.elements, appState);
     }
+    if (Array.isArray(put.doc.kurviqFonts)) {
+      registerSceneFonts({ kurviqFonts: put.doc.kurviqFonts }).catch(() => {});
+    }
+    if (Array.isArray(put.doc.kurviqComments)) {
+      commentStore.load(put.doc.kurviqComments); // its listeners send them (onCommentsChange)
+    }
+    return true;
   }
 
   /** this tab's edits of the open scene since it was loaded from another open tab's copy: kept in the browser */
@@ -798,7 +899,8 @@ class CloudLive implements HomeLive {
       return;
     }
     const edits = heldEdits(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[], copy.loaded, { now: this.docNow(), loaded: copy.doc });
-    const held = { writer: copy.record?.tab ?? UNKNOWN_WRITER, at: Date.now(), ...edits };
+    const sceneId = copy.record?.id ?? cloudHome.idFor?.(copy.name);
+    const held: HeldEdits = { writer: copy.record?.tab ?? UNKNOWN_WRITER, at: Date.now(), ...(sceneId ? { sceneId } : {}), ...edits };
     copy.ownHeld = true;
     this.saving = this.saving.then(async () => set(HELD_PREFIX(copy.name) + (await thisTab()), held)).catch(() => {});
   }
@@ -809,15 +911,31 @@ class CloudLive implements HomeLive {
     this.saving = this.saving.then(async () => del(HELD_PREFIX(copy.name) + (await thisTab()))).catch(() => {});
   }
 
-  /** this tab's kept edits of the scene just loaded (a reload of it, a switch back): onto the canvas */
+  /**
+   * This tab's kept edits of the scene just loaded (a reload of it, a switch
+   * back). Comments only, of this scene (its id): onto the canvas. Drawing
+   * changes (elements, settings, fonts), or edits of another scene that had
+   * this name: kept apart under a key no tab has (`~kept`), never put here,
+   * where this tab's next copy would drop them. The open scene's session
+   * takes them once the room said this account may draw (takeHeld, after the
+   * init), a tab that can draw takes them otherwise (sendHeld).
+   */
   private restoreHeld(copy: LoadedCopy): Promise<void> {
     const run = this.saving.then(async () => {
       try {
-        const held = await get<unknown>(HELD_PREFIX(copy.name) + (await thisTab()));
-        if (held) {
-          copy.ownHeld = true;
-          this.putHeld(copy.name, held);
+        const key = HELD_PREFIX(copy.name) + (await thisTab());
+        const held = await get<HeldEdits>(key);
+        if (!held) {
+          return;
         }
+        const id = await cloudHome.idOf(copy.name).catch(() => undefined);
+        if (heldDraws(held) || !sameScene(held, id)) {
+          await set(`${key}~kept-${crypto.randomUUID()}`, held);
+          await del(key);
+          return;
+        }
+        copy.ownHeld = true;
+        this.putHeld(copy.name, held);
       } catch {
         // nothing kept
       }
@@ -832,6 +950,9 @@ class CloudLive implements HomeLive {
    * another open tab's.
    */
   private holds(name: string) {
+    if (this.copying.has(name)) {
+      return true; // its edits are being kept as a copy (keepAsCopy): never merged meanwhile
+    }
     const copy = this.copy;
     if (copy?.name === name) {
       return copy.hold || !!copy.pending;
@@ -938,8 +1059,14 @@ class CloudLive implements HomeLive {
         writeRecord(STASH_KEY(name), { ...copy.record, heldBy: tabId ?? UNKNOWN_WRITER });
       }
     } else if (tabId) {
-      writeRecord(STASH_KEY(name), { tab: tabId, seq: this.seqOf(name), at: Date.now() });
+      writeRecord(STASH_KEY(name), { tab: tabId, seq: this.seqOf(name), ...this.sceneIdOf(name), at: Date.now() });
     }
+  }
+
+  /** the open session's scene id, for a copy record (none: no session of this scene) */
+  private sceneIdOf(name: string | null) {
+    const s = this.session;
+    return s?.name === name && !s.closed ? { id: s.id } : {};
   }
 
   private seqOf(name: string) {
@@ -966,7 +1093,7 @@ class CloudLive implements HomeLive {
       void thisTab();
       return !this.isLive(name);
     }
-    writeRecord(COPY_KEY, { space: currentSpace, scene: name ?? undefined, tab: tabId, seq: name === null ? null : this.seqOf(name), at: Date.now() });
+    writeRecord(COPY_KEY, { space: currentSpace, scene: name ?? undefined, tab: tabId, seq: name === null ? null : this.seqOf(name), ...this.sceneIdOf(name), at: Date.now() });
     if (copy?.ownHeld) {
       this.dropHeld(copy); // in the browser's copy from now on
     }
@@ -982,13 +1109,13 @@ class CloudLive implements HomeLive {
   }
 
   /** the kept unanswered batches this session takes over (savedToRestore); the others' stale lists are deleted. onlyOwn: this tab's only */
-  private takeSaved(s: Session, base: string | null, onlyOwn = false): Promise<LiveBatch[]> {
+  private takeSaved(s: Session, base: string | null, onlyOwn = false): Promise<{ batches: LiveBatch[]; kept: KeptGroup[] }> {
     const run = this.saving.then(() => this.readSaved(s, base, onlyOwn));
     this.saving = run;
     return run;
   }
 
-  private async readSaved(s: Session, base: string | null, onlyOwn: boolean): Promise<LiveBatch[]> {
+  private async readSaved(s: Session, base: string | null, onlyOwn: boolean): Promise<{ batches: LiveBatch[]; kept: KeptGroup[] }> {
     try {
       const tab = await thisTab();
       const prefix = PENDING_PREFIX(s.id);
@@ -997,7 +1124,10 @@ class CloudLive implements HomeLive {
       const open = await openTabs();
       const adopted = await adoptedTabs();
       const now = Date.now();
-      const { batches, drop } = savedToRestore(entries, {
+      if (s.closed) {
+        return { batches: [], kept: [] }; // left meanwhile: the kept lists stay for the scene's next session
+      }
+      const { batches, kept: keptGroups, drop } = savedToRestore(entries, {
         tab,
         base,
         now,
@@ -1005,21 +1135,36 @@ class CloudLive implements HomeLive {
         alive: (owner, saved) => onlyOwn || (open ? open.has(owner) || (!!adopted?.has(owner) && !adoptedHere.has(owner)) : now - Number((saved as SavedPending | undefined)?.at ?? 0) < DEAD_TAB_MS),
       });
       await Promise.all(drop.map((owner) => del(prefix + owner)));
-      return batches;
+      return { batches, kept: keptGroups };
     } catch {
-      return [];
+      return { batches: [], kept: [] };
     }
   }
 
-  /** the unanswered batches this tab keeps (a reload asks the room about them), with the seq they wait on, written in order */
+  /** batches are kept for this scene (unanswered, from this tab or a closed one) */
+  private async hasSaved(s: Session) {
+    try {
+      const prefix = PENDING_PREFIX(s.id);
+      return (await keys()).some((key) => typeof key === "string" && key.startsWith(prefix));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The unanswered batches this tab keeps (a reload asks the room about
+   * them), with the seq they wait on, and the groups the room refused that
+   * stay here: written in order.
+   */
   private persist(s: Session) {
     const ids = s.live.pendingIds();
-    const mark = ids.length ? `${ids.join(",")}@${s.live.seq}@${Math.floor(Date.now() / SAVED_REFRESH_MS)}` : "";
+    const kept = s.live.kept.map((group) => group.ids[0]);
+    const mark = ids.length || kept.length ? `${ids.join(",")}|${kept.join(",")}@${s.live.seq}@${Math.floor(Date.now() / SAVED_REFRESH_MS)}` : "";
     if (mark === s.persisted) {
       return;
     }
     s.persisted = mark;
-    this.writeSaved(s, ids.length ? { seq: s.live.seq, at: Date.now(), batches: s.live.inflight.slice() } : null);
+    this.writeSaved(s, mark ? { seq: s.live.seq, at: Date.now(), batches: s.live.inflight.slice(), ...(kept.length ? { kept: s.live.kept.map((group) => ({ ...group })) } : {}) } : null);
   }
 
   private writeSaved(s: Session, saved: SavedPending | null) {
@@ -1051,12 +1196,15 @@ class CloudLive implements HomeLive {
       });
   }
 
-  private leave(s: Session) {
+  /** keepPending: the kept list stays (its batches' outcome is unknown: keepAsCopy deletes it once the copy is made) */
+  private leave(s: Session, keepPending = false) {
     s.closed = true;
     s.owned = false;
     // the scene goes back to the controller, whose whole-scene merge saves what waits: the kept list is void
     s.persisted = "";
-    this.writeSaved(s, null);
+    if (!keepPending) {
+      this.writeSaved(s, null);
+    }
     clearTimeout(s.retryTimer);
     clearTimeout(s.sendTimer);
     clearTimeout(s.previewTimer);
@@ -1097,7 +1245,7 @@ class CloudLive implements HomeLive {
     s.ws = ws;
     ws.onopen = () => {
       // the batches without an answer: the room says which of them it has
-      ws.send(JSON.stringify({ t: "hello", v: LIVE_PROTOCOL, ...(s.live.seq === null ? {} : { seq: s.live.seq }), pending: s.live.pendingIds() }));
+      ws.send(JSON.stringify({ t: "hello", v: LIVE_PROTOCOL, ...(s.live.seq === null ? {} : { seq: s.live.seq }), pending: s.live.pendingIds().slice(0, MAX_HELLO_PENDING) }));
     };
     ws.onmessage = (event) => {
       if (s.ws === ws) {
@@ -1232,7 +1380,18 @@ class CloudLive implements HomeLive {
     s.queue.length = 0;
     this.localDoc(s);
     const canvas = this.canvasLookup(s);
+    const startSeq = s.live.seq;
+    // the room answered for the first MAX_HELLO_PENDING only: whether it has the others can't be told
+    const unknown = s.live.pendingIds().length > MAX_HELLO_PENDING;
     const landed = s.live.landed(Array.isArray(message.landed) ? message.landed.map(String) : [], canvas);
+    if (unknown || s.live.sentBefore(Date.now() - LANDED_KNOWN_MS).length) {
+      this.keepAsCopy(s);
+      return;
+    }
+    this.copying.delete(s.name); // every unanswered batch has its answer now
+    if (!writes(s)) {
+      this.keepUnsent(s, startSeq);
+    }
     s.live.requeue(canvas);
     this.show(s, s.live.receive(Number(message.seq), restored(message.elements), this.roomFields(message.doc), this.canvasLookup(s), null, landed));
     clearInterval(s.pingTimer);
@@ -1244,8 +1403,55 @@ class CloudLive implements HomeLive {
     this.showCollaborators(s);
     this.collectNow(s);
     this.adopt(s);
-    // what closed tabs changed while they held a copy: theirs, sent from here (onto the room's elements, now on the canvas)
-    void this.takeHeld(s.name).then(() => this.collectNow(s));
+    // what closed tabs changed while they held a copy: theirs, sent from here (onto the room's elements, now on the canvas);
+    // a reader or commenter can't send their elements: they stay kept for a tab that can
+    if (writes(s)) {
+      void this.takeHeld(s.name).then(() => this.collectNow(s));
+    }
+  }
+
+  /**
+   * Batches whose outcome the room can't tell (sent so long ago that it no
+   * longer knows, more than a hello asks about, or the version they were
+   * based on is gone): sent again they could undo a newer edit of someone
+   * else. The canvas is kept as a copy of its own ("<name> (conflict …)"),
+   * the scene takes the room's version, a new session follows. Until the
+   * copy is stored and the scene took the room's version, the kept list
+   * (what marks those edits as uncertain) stays and nothing of the scene is
+   * synced (holds); a failure is said and tried again.
+   */
+  private keepAsCopy(s: Session) {
+    this.leave(s, true);
+    this.copying.add(s.name);
+    this.pausedUntil = Number.MAX_SAFE_INTEGER;
+    scenesController.keepBoth(s.name).then(
+      () => {
+        this.writeSaved(s, null);
+        this.copying.delete(s.name);
+        this.pausedUntil = 0;
+        this.follow();
+      },
+      (error: unknown) => {
+        const why = error instanceof Error ? error.message : String(error);
+        this.view.set({ ...OFF, notice: `Not saved: your version is kept here until it is stored as a copy (${why}); tried again` });
+        setTimeout(() => this.keepAsCopy(s), COPY_RETRY_MS);
+      },
+    );
+  }
+
+  /**
+   * Kept unanswered batches with elements (this tab's before a reload, or a
+   * closed tab's) that this tab can't send any more (its role is read or
+   * comment now): kept again for a tab that can (one that starts from the
+   * same version takes them over), never dropped here.
+   */
+  private keepUnsent(s: Session, seq: number | null) {
+    const batches = s.live.inflight.filter((batch) => batch.elements.length);
+    if (batches.length) {
+      this.saving = this.saving
+        .then(async () => set(`${PENDING_PREFIX(s.id)}${await thisTab()}~kept`, { seq, at: Date.now(), batches } satisfies SavedPending))
+        .catch(() => {});
+    }
   }
 
   private onApplied(s: Session, message: any) {
@@ -1300,22 +1506,35 @@ class CloudLive implements HomeLive {
   }
 
   private onRefused(s: Session, message: any) {
-    const batch = String(message.batch ?? "");
+    const batch = this.batchOf(s, String(message.batch ?? ""));
     if (message.retry) {
-      // the server could not store it now, or doesn't know whether it did: a new connection in a
-      // moment, whose hello asks which batches the room has (the rest goes again, in order)
+      // the server could not store it now, or doesn't know whether it did (a group whose next part
+      // didn't come): a new connection in a moment, whose hello asks which batches the room has (the
+      // rest goes again, in order)
       if (s.live.inflight.some((sent) => sent.id === batch)) {
         s.ws?.close(4000, "retry");
       }
       return;
     }
-    s.queue.splice(0, s.queue.length, ...s.queue.filter((queued) => queued.id !== batch));
     this.localDoc(s);
-    this.show(s, s.live.refused(batch, this.canvasLookup(s)));
+    const reason = typeof message.reason === "string" ? message.reason : "the server refused this change";
+    const answer = s.live.refused(batch, this.canvasLookup(s), reason);
+    s.queue.splice(0, s.queue.length, ...s.queue.filter((queued) => queued.id !== batch));
+    this.show(s, answer);
     this.persist(s);
-    s.notice = `Not saved: ${message.reason ?? "the server refused this change"}`;
+    s.notice = answer.kept ? KEPT_NOTICE(reason) : `Not saved: ${reason}`;
+    s.refusedIds.set(batch, { reason: s.notice, rolledBack: !answer.kept });
+    for (const id of [...s.refusedIds.keys()].slice(0, Math.max(0, s.refusedIds.size - MAX_REFUSED_KEPT))) {
+      s.refusedIds.delete(id); // only the latest: a flush asks about the batches of the edit it reports
+    }
     this.publish();
     this.adopt(s);
+  }
+
+  /** the batch an answer is about: a group's for one of its parts (`<group>:<n>`, transport only) */
+  private batchOf(s: Session, id: string) {
+    const group = id.replace(/:\d+$/, "");
+    return group !== id && s.live.inflight.some((sent) => sent.id === group) ? group : id;
   }
 
   private onAccess(s: Session, role: RoomPerson["role"] | null) {
@@ -1537,11 +1756,11 @@ class CloudLive implements HomeLive {
     }
   }
 
-  /** one image to the server; false: not uploaded (tried again later) */
+  /** one image to the server; failed: tried again later (missingUploads), refused for good: refusedUploads */
   private async uploadFile(s: Session, fileId: string) {
     const file = this.api?.getFiles()[fileId];
     if (!file) {
-      return true; // not in this tab: nothing to upload from here
+      return; // not in this tab: nothing to upload from here
     }
     try {
       const blob = await (await fetch(file.dataURL)).blob();
@@ -1554,36 +1773,83 @@ class CloudLive implements HomeLive {
       if (res.ok) {
         s.serverFiles.add(fileId);
         s.missingUploads.delete(fileId);
-        return true;
+        return;
+      }
+      if (uploadRefused(res.status)) {
+        const { error } = (await res.json().catch(() => ({}))) as { error?: unknown };
+        s.missingUploads.delete(fileId);
+        s.refusedUploads.set(fileId, typeof error === "string" ? error : `the server refused it (${res.status})`);
+        return;
       }
     } catch {
       // offline, or the image can't be read: tried again
     }
     s.missingUploads.add(fileId);
-    return false;
   }
 
-  /** images of a batch the server doesn't have yet: uploaded before the batch, one at a time */
+  /** images of a batch the server doesn't have yet: uploaded before the batch, one at a time (a failed one by retryUploads) */
   private async uploadFiles(s: Session, batch: LiveBatch) {
     const files = this.api?.getFiles() ?? {};
-    for (const fileId of missingFiles(batch.elements.map((change) => change.el), (id) => s.serverFiles.has(id) || !files[id])) {
+    const skip = (id: string) => s.serverFiles.has(id) || !files[id] || s.missingUploads.has(id) || s.refusedUploads.has(id);
+    for (const fileId of missingFiles(batch.elements.map((change) => change.el), skip)) {
       await this.uploadFile(s, fileId); // NOSONAR S9382: one image at a time on purpose
     }
   }
 
-  /** images whose upload failed: tried again (every UPLOAD_RETRY_MS, from tick) */
+  /**
+   * A batch's elements whose image the server doesn't have (its upload
+   * failed or was refused) wait here: never in the room without their
+   * bytes. False: nothing of the batch is left to send.
+   */
+  private holdBackImages(s: Session, batch: LiveBatch) {
+    const waiting = (id: string) => !s.missingUploads.has(id) && !s.refusedUploads.has(id);
+    const count = batch.elements.length;
+    const left = s.live.holdBackImages(batch, (el) => missingFiles([el], waiting).length > 0);
+    if (batch.elements.length !== count) {
+      s.persisted = "held"; // never a kept list's mark: the list is written anew (without what waits here)
+      this.persist(s);
+    }
+    return left;
+  }
+
+  /** images whose upload failed: tried again (every UPLOAD_RETRY_MS, from tick); their elements go once they are there */
   private retryUploads(s: Session) {
     if (!s.missingUploads.size || !s.joined || Date.now() - s.lastUploadTry < UPLOAD_RETRY_MS) {
       return;
     }
     s.lastUploadTry = Date.now();
     void (async () => {
-      const waiting = [...s.missingUploads]; // as they are now (an upload changes the set)
-      for (const fileId of waiting) {
-        await this.uploadFile(s, fileId); // NOSONAR S9382: one image at a time on purpose
+      const used = new Set(missingFiles((this.api?.getSceneElementsIncludingDeleted() ?? []) as unknown as LiveEl[], () => false));
+      for (const fileId of [...s.missingUploads]) {
+        if (used.has(fileId)) {
+          await this.uploadFile(s, fileId); // NOSONAR S9382: one image at a time on purpose
+        } else {
+          s.missingUploads.delete(fileId); // no element shows it any more
+        }
       }
+      this.collectNow(s);
       this.adopt(s);
     })();
+  }
+
+  /** an image the server refused: said in the chip while an element on the canvas shows it */
+  private noteRefusedImages(s: Session) {
+    const notice = this.refusedImageNotice(s);
+    const mine = !!s.notice?.startsWith("Image not saved: ");
+    if (notice !== s.notice && (notice ? !keptHereNotice(s.notice) : mine)) {
+      s.notice = notice;
+      this.publish();
+    }
+  }
+
+  /** an image the server refused for good that an element on the canvas still shows: why (null: none) */
+  private refusedImageNotice(s: Session) {
+    if (!s.refusedUploads.size) {
+      return null;
+    }
+    const used = new Set(missingFiles((this.api?.getSceneElementsIncludingDeleted() ?? []) as unknown as LiveEl[], () => false));
+    const reason = [...s.refusedUploads].find(([fileId]) => used.has(fileId))?.[1];
+    return reason ? `Image not saved: ${reason}` : null;
   }
 
   /** batches into the send queue: they leave in this order */
@@ -1606,9 +1872,15 @@ class CloudLive implements HomeLive {
           continue; // the queue was collected anew meanwhile (a reconnect)
         }
         s.queue.shift();
-        // what the room reads of each change (`edited` stays here)
-        const elements = s.live.outgoing(batch).map(({ el, base, fields, bound }) => ({ el, base, fields, ...(bound ? { bound } : {}) }));
-        s.send({ t: "update", batch: { id: batch.id, elements, ...(batch.doc ? { doc: roomDoc(batch.doc) } : {}) }, ...(batch.agent ? { agent: true } : {}) });
+        const send = this.holdBackImages(s, batch);
+        this.noteRefusedImages(s);
+        if (!send) {
+          continue;
+        }
+        // what the room reads of each change (`edited` stays here); a group's in parts it commits as one
+        for (const update of updateMessages(batch, s.live.outgoing(batch))) {
+          s.send(update);
+        }
       }
     } finally {
       s.pumping = false;
@@ -1649,11 +1921,22 @@ class CloudLive implements HomeLive {
 
   /** an element too large for the room: said in the chip (it is kept here, the scene stays unsaved) */
   private noteTooLarge(s: Session) {
-    const notice = s.live.tooLarge.size ? TOO_LARGE : null;
-    if (notice !== s.notice && (notice || s.notice === TOO_LARGE)) {
+    const notice = this.tooLargeNotice(s);
+    if (notice !== s.notice && (notice || keptHereNotice(s.notice))) {
       s.notice = notice;
       this.publish();
     }
+  }
+
+  /** what is kept here because it is too large for the room (null: nothing) */
+  private tooLargeNotice(s: Session) {
+    if (s.live.tooLarge.size) {
+      return TOO_LARGE;
+    }
+    if (s.live.kept.length) {
+      return KEPT_NOTICE(s.live.kept[0].reason);
+    }
+    return s.live.tooLargeDoc.size ? DOC_TOO_LARGE : null;
   }
 
   /**
@@ -1662,11 +1945,11 @@ class CloudLive implements HomeLive {
    * comments, a reader nothing). Nothing to send: the controller learns that
    * the canvas is the room's state.
    */
-  private collectNow(s: Session, agent = false) {
+  private collectNow(s: Session, agent = false): LiveBatch[] {
     const api = this.api;
     const role = s.me?.role ?? "write";
     if (!api || !s.joined || s.closed || api.getAppState().name !== s.name || role === "read") {
-      return;
+      return [];
     }
     this.localDoc(s);
     this.show(s, { elements: s.live.catchUp(this.canvasLookup(s)), doc: {} });
@@ -1680,11 +1963,13 @@ class CloudLive implements HomeLive {
     this.persist(s);
     this.enqueue(s, batches);
     this.noteTooLarge(s);
+    this.noteRefusedImages(s);
     if (batches.length) {
       this.publish();
     } else if (scenesController.getState().dirty) {
       this.adopt(s); // e.g. a preview taken back, the room's change after a gesture: maybe the room's state again
     }
+    return batches;
   }
 
   private schedulePreview(s: Session) {
@@ -1699,7 +1984,7 @@ class CloudLive implements HomeLive {
       if (!api || !s.joined) {
         return;
       }
-      const elements = s.live.unsentOf(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[]).slice(0, 200);
+      const elements = previewElements(s.live.unsentOf(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[]));
       if (elements.length) {
         s.sendPresence({ t: "preview", elements });
       }
@@ -1715,23 +2000,51 @@ class CloudLive implements HomeLive {
     this.localDoc(s);
     this.canvasLookup(s);
     const settled = s.live.settled(api.getSceneElementsIncludingDeleted() as unknown as LiveEl[]) && !s.missingUploads.size;
-    scenesController.liveAdopt(s.name, String(s.live.seq), settled);
+    scenesController.liveAdopt(s.name, String(s.live.seq), settled, s.id);
     this.publish();
   }
 
-  /** what waits goes to the room; the seq once it confirmed all of it (null: not connected) */
-  private async flush(name: string) {
+  /**
+   * What waits goes to the room: `confirmed` with the seq once the room has
+   * all of it and nothing waits here (LiveFlush); `refused` when the room or
+   * the server refused something for good (a batch of this edit, an image,
+   * an element too large; `rolledBack` when the room's refusal took it back
+   * off the canvas), `pending` while it is on its way. Always with the
+   * reason. The batches of this edit: those agents' edits made through this
+   * tab since the last flush, and what goes now (their own outcome, also
+   * when it came before this flush).
+   */
+  private async flush(name: string): Promise<LiveFlush> {
     const s = this.session;
     if (s?.name !== name) {
-      return null;
+      return { saved: "pending", version: null, reason: LIVE_DOWN };
     }
     this.resume(s); // a long hidden tab: an agent's edit needs the room
     if (!(await waitFor(() => s.joined || s.closed, 5_000)) || s.closed) {
-      return null;
+      return { saved: "pending", version: null, reason: LIVE_DOWN };
     }
-    this.collectNow(s);
+    const watched = new Set([...s.agentIds, ...this.collectNow(s).map((batch) => batch.id)]);
+    s.agentIds.clear();
     await waitFor(() => !s.live.inflight.length || s.closed || !s.joined, 10_000);
-    return s.live.inflight.length || s.missingUploads.size || s.live.seq === null ? null : String(s.live.seq);
+    const refused = this.refusedNotice(s, watched);
+    if (refused) {
+      return { saved: "refused", version: null, reason: refused.reason, ...(refused.rolledBack ? { rolledBack: true } : {}) };
+    }
+    if (s.live.inflight.length || s.live.seq === null || !this.isSettled(s)) {
+      return { saved: "pending", version: null, reason: s.missingUploads.size ? UPLOAD_WAITING : NOT_CONFIRMED };
+    }
+    return { saved: "confirmed", version: String(s.live.seq) };
+  }
+
+  /** what the room or the server refused for good: of the batches `watched` (reported once), or what stays here; null: nothing */
+  private refusedNotice(s: Session, watched: ReadonlySet<string>) {
+    const refused = [...watched].map((id) => s.refusedIds.get(id)).find((entry) => !!entry);
+    watched.forEach((id) => s.refusedIds.delete(id));
+    if (refused) {
+      return refused;
+    }
+    const notice = this.tooLargeNotice(s) ?? this.refusedImageNotice(s);
+    return notice ? { reason: notice, rolledBack: false } : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -2089,7 +2402,9 @@ class CloudLive implements HomeLive {
     }
     this.collectNow(s);
     apply();
-    this.collectNow(s, true);
+    for (const batch of this.collectNow(s, true)) {
+      s.agentIds.add(batch.id); // the flush that reports this edit asks about these
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -2149,6 +2464,9 @@ class CloudLive implements HomeLive {
     });
   }
 }
+
+/** an image upload the server refuses for good (too large, over the quota, not an image): not tried again */
+export const uploadRefused = (status: number) => status === 400 || status === 413 || status === 415 || status === 422;
 
 /** the chip's words for a role that can't draw (null: it can) */
 export const liveReadOnlyText = (role: string | null | undefined) => {

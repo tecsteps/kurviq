@@ -108,6 +108,13 @@ export type SceneMeta = {
   kurviqPresentationAt?: number;
   /** version in Drive (MD5 of the content) the local copy is based on; null = never saved there */
   baseMd5: string | null;
+  /**
+   * the home's id of the scene baseMd5 is a version of (Kurviq cloud: its
+   * UUID). Another scene under the same name now (deleted and made anew,
+   * renamed elsewhere): baseMd5 is not its base. Unset: not known (Drive,
+   * or recorded before ids were kept).
+   */
+  baseId?: string;
   /** last seen version in Drive (null = not in Drive), for status while offline */
   remoteMd5?: string | null;
   /** local changes not pushed yet (for the active scene this is live state) */
@@ -137,6 +144,8 @@ export type SceneMeta = {
   keptLocal?: boolean;
   /** renamed locally, the rename in Drive is still pending (old name) */
   renamedFrom?: string;
+  /** the home's id of the scene under its old name (cloud): the pending rename goes to that scene only */
+  renamedFromId?: string;
   /** the retired live sync's mark (metadata of older versions; ignored) */
   live?: { fileId: string };
 };
@@ -158,6 +167,8 @@ export type ScenesMeta = {
    * name -> the Drive version that was deleted (only that one gets deleted)
    */
   pendingDeletes: Record<string, string>;
+  /** of those, the home's id of the deleted scene (cloud): the delete goes to that scene only, never to another of the name */
+  pendingDeleteIds?: Record<string, string>;
 };
 
 export type Snapshot = {

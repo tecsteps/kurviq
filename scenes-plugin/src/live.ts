@@ -1137,7 +1137,7 @@ const openSocket = () => {
   if (!socketWanted || !url) {
     return;
   }
-  socketKey = pairing.getKey();
+  socketKey = pairing.linkId();
   const ws = new WebSocket(url);
   socket = ws;
   const receive = createReceiver();
@@ -1182,22 +1182,24 @@ const openSocket = () => {
     }
     if (socket === ws) {
       socket = null;
-      scheduleSocket();
+      // who is signed in, asked again first (the server refuses a socket whose session's account isn't the one
+      // the tab expects); a changed account opens the next socket at once (followPairing), else after the backoff
+      void pairing.refreshAccount().then(scheduleSocket);
     }
   };
 };
 
 const scheduleSocket = () => {
-  if (!socketWanted || socketTimer !== null || !pairing.getKey()) {
+  if (!socketWanted || socket || socketTimer !== null || !pairing.getKey()) {
     return;
   }
   const delay = Math.min(30_000, 1000 * 2 ** socketRetry++);
   socketTimer = window.setTimeout(openSocket, delay);
 };
 
-/** (re)connect when the pairing key appears, changes or is removed */
+/** (re)connect when the pairing key appears, changes or is removed, or the account signed in changes */
 const followPairing = () => {
-  if (pairing.getKey() === socketKey && socket) {
+  if (pairing.linkId() === socketKey && socket) {
     return;
   }
   const old = socket;

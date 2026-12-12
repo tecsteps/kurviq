@@ -256,7 +256,7 @@ export const validIndex = (index: unknown): index is string => {
   if (typeof index !== "string" || !INDEX_RE.test(index) || index === SMALLEST_INTEGER) {
     return false;
   }
-  const length = integerLength(index.charCodeAt(0));
+  const length = integerLength(index.codePointAt(0)!); // the regex above: a non-empty ASCII string
   return index.length >= length && (index.length === length || !index.endsWith("0"));
 };
 

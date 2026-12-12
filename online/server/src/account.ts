@@ -253,13 +253,14 @@ export const accountCleanupJob =
       await queueCleanupSteps(sql, payload, new Date());
       return;
     }
-    for (const sceneId of payload.snapshots ?? []) {
+    // one step left (split above): a snapshot or a grant
+    const [sceneId] = payload.snapshots ?? [];
+    if (sceneId) {
       await blobs.remove(publicKey(sceneId));
     }
-    for (const grant of payload.grants ?? []) {
-      if (!(await revoke(grant))) {
-        throw new Error("Google didn't take the revocation: tried again later");
-      }
+    const [grant] = payload.grants ?? [];
+    if (grant && !(await revoke(grant))) {
+      throw new Error("Google didn't take the revocation: tried again later");
     }
   };
 

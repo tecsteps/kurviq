@@ -77,7 +77,8 @@ const boundaryIn = async (sql: Sql, sub: string) => {
  * committed reads the boundary after it, never makes the account again.
  */
 export const lockAccount = async (tx: Sql, sub: string) => {
-  await tx`select pg_advisory_xact_lock(hashtextextended(${`kurviq-account:${sub}`}, 0))`;
+  const key = `kurviq-account:${sub}`;
+  await tx`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
 };
 
 /** the same lock, for an account known by its id (nothing to lock when it is gone) */
@@ -313,9 +314,10 @@ export const commitBatch = (
       // in slices (the driver's parameter limit), all in this transaction: a failure in any of them stores nothing
       for (const part of chunked(accepted.elements)) {
         const current = part.map((el) => ({ scene_id: sceneId, id: el.id, seq, version: el.version, deleted: !!el.isDeleted, data: el as any, by }));
-        await tx`
+        const upsert = tx`
           insert into elements ${tx(current, "scene_id", "id", "seq", "version", "deleted", "data", "by")}
-          on conflict (scene_id, id) do update set seq = excluded.seq, version = excluded.version, deleted = excluded.deleted, data = excluded.data, by = excluded.by`; // NOSONAR S9382: one slice after the other, in the transaction
+          on conflict (scene_id, id) do update set seq = excluded.seq, version = excluded.version, deleted = excluded.deleted, data = excluded.data, by = excluded.by`;
+        await upsert; // NOSONAR S9382: one slice after the other, in the transaction
         const versions = part.map((el) => ({ scene_id: sceneId, id: el.id, seq, data: el as any }));
         await tx`insert into element_versions ${tx(versions, "scene_id", "id", "seq", "data")}`; // NOSONAR S9382: in order, in the transaction
       }

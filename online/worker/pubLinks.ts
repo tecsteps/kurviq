@@ -5,7 +5,8 @@
 // (rules: scenes-plugin/src/online/pubName.ts). Stored in D1 (binding
 // FEEDBACK, table pub_links): the name, the file id, when. Nothing about who.
 //
-//   GET    /api/pub/<name>        { fileId } (404: no such short link)
+//   GET    /api/pub/<name>        { fileId } (404: no such short link; { private: true }: a cloud
+//                                  scene this person may not open: signed in as one of its people, they get its id)
 //   GET    /api/pub?file=<fileId> { name } (null: none)
 //   POST   /api/pub               { fileId, name }: give the file this name (its old one is freed)
 //   DELETE /api/pub/<name>        free the name
@@ -20,7 +21,7 @@
 import { PUB_MAX, pubNameProblem } from "../../scenes-plugin/src/online/pubName";
 
 import { isLocalInstall } from "./auth";
-import { cloudSceneOfDriveFile } from "./cloud";
+import { importedSceneFor } from "./cloud";
 import type { CloudEnv } from "./cloud";
 import { readJson } from "./bytes";
 import { database } from "./database";
@@ -75,12 +76,19 @@ const mayChange = async (env: PubEnv, token: string, fileId: string, change: "cl
   return problem === "token" ? "signed-out" : "no-access";
 };
 
-const readPubLink = async (name: string | null, url: URL, db: D1, env: PubEnv, json: PubJson) => {
+const readPubLink = async (request: Request, name: string | null, url: URL, db: D1, env: PubEnv, json: PubJson) => {
   if (name) {
     const fileId = await pubFile(env, name);
-    // imported into a link-readable cloud scene: the link opens its public snapshot (the id of a cloud scene is a UUID)
-    const cloud = fileId ? await cloudSceneOfDriveFile(env as CloudEnv, fileId, url.origin) : null;
-    return fileId ? json(200, { fileId: cloud?.id ?? fileId }) : json(404, { error: "No such short link" });
+    if (!fileId) {
+      return json(404, { error: "No such short link" });
+    }
+    // a cloud scene (or a Drive file imported into one): its id for anyone if it is link-readable, else only for its
+    // people, signed in (the id of a cloud scene is a UUID); a cloud scene they may not open is never named
+    const cloud = await importedSceneFor(request, env as CloudEnv, fileId, url.origin);
+    if (!cloud && CLOUD_ID_RE.test(fileId)) {
+      return json(404, { error: "This short link leads to a private scene: sign in to open it, if it was shared with you", private: true });
+    }
+    return json(200, { fileId: cloud?.id ?? fileId });
   }
   const fileId = url.searchParams.get("file") ?? "";
   if (!FILE_ID_RE.test(fileId)) {
@@ -175,7 +183,7 @@ export const handlePubApi = async (request: Request, env: PubEnv): Promise<Respo
   }
 
   if (request.method === "GET") {
-    return readPubLink(name, url, db, env, json);
+    return readPubLink(request, name, url, db, env, json);
   }
 
   // changes: only from Kurviq's pages, with the person's Google access token

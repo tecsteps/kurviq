@@ -29,7 +29,7 @@ import { FOLDER_COUNT_PROPERTY, folderCountOf, groupSharedFolders } from "./fold
 import type { FolderGroup } from "./folderAccess";
 import { BYLINE_MAX_BYTES, BYLINE_PROPERTY, MOVED_PROPERTY, SCENE_MIME, cleanByline, cutBytes, movedNote, parseMovedNote } from "./driveNames";
 import { linkTargetOf } from "./linkTarget";
-import { slugify } from "./pubName";
+import { PRIVATE_PUB, slugify } from "./pubName";
 import { endDatePatch, generalAccessChanges, organizationDomain } from "./shareAccess";
 import type { GeneralAccess } from "./shareAccess";
 
@@ -1356,7 +1356,7 @@ const pubCall = async (path: string, init: RequestInit = {}) => {
     throw offlineError("Kurviq server not reachable");
   }
   const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as { fileId?: string; name?: string | null; error?: string; code?: string } };
+  return { status: res.status, body: body as { fileId?: string; name?: string | null; error?: string; code?: string; private?: boolean } };
 };
 
 /** a file's short name (null: none) */
@@ -1371,9 +1371,10 @@ export const loadPubName = async (fileId: string): Promise<string | null> => {
 
 /** the file a short name stands for (null: free) */
 export const pubNameHolder = async (name: string): Promise<string | null> => {
-  const { status, body } = await pubCall(`/${encodeURIComponent(name)}`);
+  // signed in (on kurviq.com), a cloud scene's people get its id even when it is private
+  const { status, body } = await pubCall(`/${encodeURIComponent(name)}`, { credentials: "same-origin" });
   if (status === 404) {
-    return null;
+    return body.private === true ? PRIVATE_PUB : null;
   }
   if (status !== 200 || !body.fileId) {
     throw httpError(status, body.error || `Kurviq server error (${status})`);

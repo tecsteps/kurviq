@@ -130,7 +130,7 @@ describe.skipIf(!BASE)("storage, backup and retention in Postgres", () => {
       await claimFile(sql, hash, 1);
       await collectFiles({ sql, blobs } as any);
       expect(await blobs.has(fileKey(hash))).toBe(true);
-      expect((await sql`select 1 from file_blobs where sha256 = ${hash}`).length).toBe(1);
+      expect(await sql`select 1 from file_blobs where sha256 = ${hash}`).toHaveLength(1);
     });
 
     it("an image unused for a day is removed with its row", async () => {
@@ -140,7 +140,7 @@ describe.skipIf(!BASE)("storage, backup and retention in Postgres", () => {
       await blobs.put(fileKey(hash), new Uint8Array([1]), "image/png");
       await collectFiles({ sql, blobs } as any);
       expect(await blobs.has(fileKey(hash))).toBe(false);
-      expect((await sql`select 1 from file_blobs where sha256 = ${hash}`).length).toBe(0);
+      expect(await sql`select 1 from file_blobs where sha256 = ${hash}`).toHaveLength(0);
     });
 
     it("claiming bytes a scene uses leaves them in use", async () => {
@@ -226,7 +226,7 @@ describe.skipIf(!BASE)("storage, backup and retention in Postgres", () => {
       await sql`update ops set at = now() - interval '40 days' where scene_id = ${scene.id}`;
       await commit(scene.id, first, [el("l", 2)], 1);
       await pruneHistory(sql);
-      expect((await sql`select 1 from ops where scene_id = ${scene.id} and batch_id = ${batchId}`).length).toBe(0);
+      expect(await sql`select 1 from ops where scene_id = ${scene.id} and batch_id = ${batchId}`).toHaveLength(0);
       expect(await landedBatches(sql, scene.id, [batchId, "never-sent"])).toEqual(new Set([batchId]));
       expect(await seqOfBatch(sql, scene.id, batchId)).toBe(first);
       // kept for LANDED_DAYS, then gone too
@@ -241,8 +241,8 @@ describe.skipIf(!BASE)("storage, backup and retention in Postgres", () => {
       let seq = await commit(scene.id, 0, [el("r", 1)], 3);
       seq = await commit(scene.id, seq, [el("r", 2)], 1);
       await pruneHistory(sql);
-      expect((await sql`select 1 from ops where scene_id = ${scene.id}`).length).toBe(2);
-      expect((await sql`select 1 from element_versions where scene_id = ${scene.id}`).length).toBe(2);
+      expect(await sql`select 1 from ops where scene_id = ${scene.id}`).toHaveLength(2);
+      expect(await sql`select 1 from element_versions where scene_id = ${scene.id}`).toHaveLength(2);
     });
   });
 
@@ -500,7 +500,7 @@ describe.skipIf(!BASE)("storage, backup and retention in Postgres", () => {
       expect(parts.length).toBeGreaterThan(1);
       const manifest = JSON.parse(new TextDecoder().decode(stand.objects.get(key)));
       expect(manifest.parts.map((p: { key: string }) => p.key)).toEqual(parts.sort((a, b) => a.localeCompare(b)));
-      expect((await sql`select 1 from backups_done where key = ${key}`).length).toBe(1);
+      expect(await sql`select 1 from backups_done where key = ${key}`).toHaveLength(1);
 
       // a backup as written before (one object), three days older: restored when chosen (BACKUP), without a freshness check
       const older = new Date(now.getTime() - 3 * 86_400_000).toISOString();

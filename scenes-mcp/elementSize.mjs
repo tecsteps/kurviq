@@ -14,17 +14,17 @@ export const ELEMENT_BYTES = 1_000_000;
  */
 export const utf8Bytes = (text) => {
   let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
+  // by code point: a surrogate pair is one (4 bytes), a lone surrogate its own (3)
+  for (const char of text) {
+    const code = /** @type {number} */ (char.codePointAt(0));
     if (code < 0x80) {
       bytes += 1;
     } else if (code < 0x800) {
       bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4; // a surrogate pair: one character of 4 bytes
-      i++;
-    } else {
+    } else if (code < 0x10000) {
       bytes += 3;
+    } else {
+      bytes += 4;
     }
   }
   return bytes;
