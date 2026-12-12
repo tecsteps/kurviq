@@ -241,8 +241,10 @@ export const renderScene = async (
   const sceneBounds = getCommonBounds(elements) as Bounds;
   const focus = focusBounds(elements, command);
 
+  // by their outline, not their stroke (upstream's default): the second pass below asks for exactly the shown
+  // elements' bounds, which would otherwise wrap none of them (every picture of elementIds or a region came out empty)
   const overlapping = (bounds: Bounds) =>
-    withBoundText(elementsOverlappingBBox({ elements: visible, bounds, type: "overlap" }), visible);
+    withBoundText(elementsOverlappingBBox({ elements: visible, bounds, type: "overlap", includeStroke: false }), visible);
   let shown = visible;
   if (!slide && focus) {
     shown = overlapping(focus);

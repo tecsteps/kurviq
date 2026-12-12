@@ -28,7 +28,7 @@ const dependencies: Record<string, any> = {
   "@excalidraw/excalidraw": {
     Fonts: { loadElementsFonts: async () => [] },
     exportToBlob: vi.fn(),
-    elementsOverlappingBBox: ({ elements }: { elements: any[] }) => elements,
+    elementsOverlappingBBox: vi.fn(({ elements }: { elements: any[] }) => elements),
     getCommonBounds: () => [0, 0, 100, 100],
     getNonDeletedElements: (elements: any[]) => elements.filter((el) => !el.isDeleted),
     restoreElements: (elements: any[]) => elements,
@@ -65,5 +65,15 @@ describe("pictures of a scene in the tab", () => {
     const elements = scene([{ id: "f1", type: "frame" }, { id: "box", type: "rectangle", frameId: "f1" }]);
     await expect(renderScene({ type: "render", scene: elements, slide: "3" }, open, async (els) => els)).rejects.toThrow('No slide or frame "3": the deck has 1 slides');
     expect(slides.resolveSlide).toHaveBeenCalledWith("3", expect.any(Array), { anyFrame: true });
+  });
+
+  it("a picture of some elements or a region asks for them by their outline (their stroke would leave the second pass empty)", async () => {
+    const overlapping = dependencies["@excalidraw/excalidraw"].elementsOverlappingBBox;
+    overlapping.mockClear();
+    await renderScene({ type: "render", scene: scene([{ id: "box", type: "rectangle" }]), region: { x: 0, y: 0, width: 50, height: 50 } }, open, async (els) => els).catch(() => undefined);
+    expect(overlapping.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const [options] of overlapping.mock.calls) {
+      expect(options).toMatchObject({ type: "overlap", includeStroke: false });
+    }
   });
 });
