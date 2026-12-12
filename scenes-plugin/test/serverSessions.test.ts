@@ -162,7 +162,8 @@ describe("the Worker asks the server who a session is", () => {
     });
     vi.stubGlobal("fetch", fetch);
     const got = await sessionFromServer(env, { token: "t".repeat(43), local: false });
-    expect(got).toEqual({ ...session, r: "" });
+    // with the session's id: the hex SHA-256 of its token, as the server keeps it (never the token)
+    expect(got).toEqual({ ...session, r: "", sid: hashSessionToken("t".repeat(43)).toString("hex") });
     await sessionFromServer(env, { token: "t".repeat(43), local: false });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String(fetch.mock.calls[0][0])).toBe("https://origin.example/internal/session");
