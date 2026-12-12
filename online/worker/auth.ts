@@ -117,6 +117,8 @@ export type Session = {
   lo?: string;
   /** sessions on the server (SERVER_STATE on): the local install's new session token, after its sealed one was taken over */
   renewedLocal?: string;
+  /** sessions on the server (SERVER_STATE on): the session's id, the hex SHA-256 of its token (never the token; ./serverSession.ts) */
+  sid?: string;
 };
 
 // -----------------------------------------------------------------------------

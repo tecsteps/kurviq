@@ -20,14 +20,39 @@ const kept = new Map<string, { at: number; session: Session }>();
 /** what the Worker presents: the cookie's token (or the sealed cookie from before), or the local install's */
 export type Presented = { token: string | null | undefined; legacy?: string | null; local: boolean; origin?: string | null };
 
-const keyOf = async (ask: Presented) => {
-  const text = `${ask.local ? "install" : "web"}\n${ask.origin ?? ""}\n${ask.token ?? ""}\n${ask.legacy ?? ""}`;
+const sha256Hex = async (text: string) => {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
+/** a session token of the server (online/server/src/sessions.ts TOKEN_RE): anything else presented (a sealed session from before) names no session */
+const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
+const keyOf = (ask: Presented) => sha256Hex(`${ask.local ? "install" : "web"}\n${ask.origin ?? ""}\n${ask.token ?? ""}\n${ask.legacy ?? ""}`);
+
+/**
+ * The session's id as the server knows it (online/server/src/sessions.ts
+ * sidOf: the hex SHA-256 of its token): the token the server handed out just
+ * now (a sealed sign-in taken over), else the one presented; none for a
+ * sealed one without a new token. Signed into the edge identity (./cloud.ts),
+ * so the server closes the sockets of a session when it ends.
+ */
+export const sidOfSession = (presented: string | null | undefined, renewed: string | undefined) => {
+  const token = renewed ?? presented;
+  return token && SESSION_TOKEN_RE.test(token) ? sha256Hex(token) : Promise.resolve(undefined);
+};
+
 /** for tests */
 export const forgetServerSessions = () => kept.clear();
+
+/** an account deleted (./cloud.ts): its sessions kept here are dropped (the server has none of them any more) */
+export const forgetServerSessionsOf = (sub: string) => {
+  for (const [key, entry] of kept) {
+    if (entry.session.sub === sub) {
+      kept.delete(key);
+    }
+  }
+};
 
 /**
  * The session, or null (signed out). Throws { status: 503 } when the server
@@ -53,7 +78,8 @@ export const sessionFromServer = async (env: ServerStateEnv, ask: Presented): Pr
     kept.delete(key);
     return null;
   }
-  const session: Session = { ...body.session, r: "", ...(ask.local && body.token ? { renewedLocal: body.token } : {}) };
+  const sid = await sidOfSession(ask.token, body.token);
+  const session: Session = { ...body.session, r: "", ...(ask.local && body.token ? { renewedLocal: body.token } : {}), ...(sid ? { sid } : {}) };
   for (const [name, entry] of kept) {
     if (Date.now() - entry.at >= KEPT_MS) {
       kept.delete(name);

@@ -13,6 +13,8 @@
 import { signEdge } from "../server/src/edge";
 import { isDevOrigin } from "./origins";
 
+import type { EdgeUser } from "../server/src/edge";
+
 export type ServerStateEnv = {
   SERVER_STATE?: string;
   /** the server (./cloud.ts): its tunnel hostname, the shared secret, Cloudflare Access' service token */
@@ -80,31 +82,20 @@ const offline = () =>
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 
+/** what goes to the server with a request: the path (and query), its headers (cleaned by the caller), who (null: the server reads the session itself), the client's address */
+export type ServerCall = { path: string; headers: Headers; user: EdgeUser | null; ip: string; webSocket: boolean };
+
 /**
- * A request to the server, signed (no user: the server reads the session
- * itself) with the client's address. `forwarded`: a browser's request passed
- * on (its cookies limited to Kurviq's, its answer with Set-Cookie); otherwise
- * the Worker's own call.
+ * The one way to the server: signed for it (../server/src/edge.ts) with
+ * Cloudflare Access' service token. A gateway failure (the tunnel, the server
+ * down) answers "can't be reached"; the server's own 503 with a JSON body
+ * (busy, Google away) is passed on as it is.
  */
-export const toServer = async (env: ServerStateEnv, request: Request, { ip = "", webSocket = false }: { ip?: string; webSocket?: boolean } = {}): Promise<Response> => {
-  const url = new URL(request.url);
-  const path = `${url.pathname}${url.search}`;
-  const headers = new Headers(request.headers);
-  for (const name of DROPPED) {
-    headers.delete(name);
-  }
-  // wrangler dev hands the Worker kurviq.com's address: the server knows this dev server by its real one
-  if (isDevOrigin(env.DEV_ORIGIN) && headers.get("Origin") === url.origin) {
-    headers.set("Origin", env.DEV_ORIGIN!);
-  }
-  const cookies = kurviqCookies(request.headers.get("Cookie"));
-  if (cookies) {
-    headers.set("Cookie", cookies);
-  } else {
-    headers.delete("Cookie");
-  }
-  for (const [name, value] of Object.entries(await signEdge(env.EDGE_SECRET!, { method: request.method, path, user: null, ip }))) {
-    headers.set(name, value);
+export const sendToServer = async (env: ServerStateEnv, request: Request, { path, headers, user, ip, webSocket }: ServerCall): Promise<Response> => {
+  if (env.EDGE_SECRET) {
+    for (const [name, value] of Object.entries(await signEdge(env.EDGE_SECRET, { method: request.method, path, user, ip }))) {
+      headers.set(name, value);
+    }
   }
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
@@ -125,13 +116,34 @@ export const toServer = async (env: ServerStateEnv, request: Request, { ip = "",
     return response; // the upgrade answer with its socket, as it is
   }
   if (response.status >= 520 || response.status === 502 || response.status === 503 || response.status === 504) {
-    // the server's own 503 (e.g. Google unreachable) carries a body worth passing on
-    if (response.status === 503 && (response.headers.get("Content-Type") ?? "").includes("json")) {
-      return response;
-    }
-    return offline();
+    return response.status === 503 && (response.headers.get("Content-Type") ?? "").includes("json") ? response : offline();
   }
   return response;
+};
+
+/**
+ * A request to the server, signed (no user: the server reads the session
+ * itself) with the client's address. `forwarded`: a browser's request passed
+ * on (its cookies limited to Kurviq's, its answer with Set-Cookie); otherwise
+ * the Worker's own call.
+ */
+export const toServer = async (env: ServerStateEnv, request: Request, { ip = "", webSocket = false }: { ip?: string; webSocket?: boolean } = {}): Promise<Response> => {
+  const url = new URL(request.url);
+  const headers = new Headers(request.headers);
+  for (const name of DROPPED) {
+    headers.delete(name);
+  }
+  // wrangler dev hands the Worker kurviq.com's address: the server knows this dev server by its real one
+  if (isDevOrigin(env.DEV_ORIGIN) && headers.get("Origin") === url.origin) {
+    headers.set("Origin", env.DEV_ORIGIN!);
+  }
+  const cookies = kurviqCookies(request.headers.get("Cookie"));
+  if (cookies) {
+    headers.set("Cookie", cookies);
+  } else {
+    headers.delete("Cookie");
+  }
+  return sendToServer(env, request, { path: `${url.pathname}${url.search}`, headers, user: null, ip, webSocket });
 };
 
 /** the Worker's own call to the server (an internal route): JSON in, the Response out */

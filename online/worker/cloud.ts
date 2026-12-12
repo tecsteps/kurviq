@@ -20,7 +20,6 @@
 // hostname's Cloudflare Access service token).
 
 import { allowed, refusalOf } from "../server/src/access";
-import { signEdge } from "../server/src/edge";
 import { pubNameProblem } from "../../scenes-plugin/src/online/pubName";
 import { readJson } from "./bytes";
 import { database } from "./database";
@@ -28,7 +27,8 @@ import { claimPubIn, freePubIn, pubNameIn } from "./pubStore";
 import { cookieSession, revokedEverywhere } from "./auth";
 import { backupGrant } from "./driveBackup";
 import { GRANT_HEADER } from "../server/src/driveGrant";
-import { PRIVATE_HEADERS, serverStateOn } from "./serverState";
+import { PRIVATE_HEADERS, sendToServer, serverStateOn } from "./serverState";
+import { forgetServerSessionsOf } from "./serverSession";
 
 import type { Role } from "../server/src/access";
 import type { EdgeUser } from "../server/src/edge";
@@ -92,7 +92,16 @@ const userOf = async (request: Request, env: CloudEnv): Promise<EdgeUser | null 
   if (revoked) {
     return null;
   }
-  return { sub: session.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatarUrl, verified: session.user.verified === true };
+  return {
+    sub: session.sub,
+    email: session.user.email,
+    name: session.user.name,
+    avatar: session.user.avatarUrl,
+    verified: session.user.verified === true,
+    ...(session.iat ? { signedInAt: session.iat } : {}),
+    // the session's id (SERVER_STATE on): the server closes its sockets when it ends
+    ...(session.sid ? { sid: session.sid } : {}),
+  };
 };
 
 /** headers that never travel to the server (the session cookie, the user's own claims) */
@@ -101,12 +110,23 @@ export const ACCOUNT_HEADER = "x-kurviq-account";
 
 const DROPPED = [ACCOUNT_HEADER, "cookie", "authorization", "x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", "x-kurviq-session", GRANT_HEADER, ...PRIVATE_HEADERS];
 
-/** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md) */
+/** how long the edge keeps the public health answer (each one costs the server a few queries) */
+export const HEALTH_CACHE_SECONDS = 5;
+
+/** public: only whether the server is fine (the details: on the server, docs/server/RUNBOOK.md); cached a few seconds at the edge */
 const publicHealth = async (request: Request, env: CloudEnv, url: URL) => {
+  const cache = edgeCache();
+  const key = new Request(`${url.origin}${HEALTH_PATH}`, { method: "GET" });
+  const hit = await cache?.match(key).catch(() => undefined);
+  if (hit) {
+    return hit;
+  }
   const health = await forward(new Request(request.url, { method: "GET" }), env, url, null, false);
   const body = (await health.json().catch(() => ({}))) as { ok?: boolean };
   const ok = health.status === 200 && body.ok === true;
-  return answer(ok ? 200 : 503, { ok });
+  const out = new Response(JSON.stringify({ ok }), { status: ok ? 200 : 503, headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${HEALTH_CACHE_SECONDS}` } });
+  await cache?.put(key, out.clone()).catch(() => {});
+  return out;
 };
 
 /** the account the tab's space belongs to (header from the app) is not the one signed in now (another tab switched accounts) */
@@ -242,6 +262,7 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   }
   const response = await forward(request, env, url, user, webSocket, grant ?? {});
   if (user && accountDeleted(request, url, response)) {
+    forgetServerSessionsOf(user.sub); // this isolate's kept sessions of the account: not signed for the server any more
     await endOldSignIns(env, user.sub);
   }
   return response;
@@ -332,44 +353,21 @@ const endOldSignIns = async (env: CloudEnv, sub: string) => {
     .catch((error) => console.error("[cloud] the account guard didn't take the deletion", error));
 };
 
+/** a request to the server for `user` (signed by ./serverState.ts sendToServer); the server's cookies never come back through here */
 const forward = async (request: Request, env: CloudEnv, url: URL, user: EdgeUser | null, webSocket: boolean, extra: Record<string, string> = {}) => {
-  const path = `${url.pathname}${url.search}`;
-  const ip = request.headers.get("CF-Connecting-IP") ?? "";
   const headers = new Headers(request.headers);
   for (const name of DROPPED) {
     headers.delete(name);
   }
-  if (env.EDGE_SECRET) {
-    for (const [name, value] of Object.entries(await signEdge(env.EDGE_SECRET, { method: request.method, path, user, ip }))) {
-      headers.set(name, value);
-    }
-  }
   for (const [name, value] of Object.entries(extra)) {
     headers.set(name, value);
   }
-  if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
-    headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
-    headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
-  }
-  const target = new URL(path, env.CLOUD_ORIGIN);
-  let response: Response;
-  try {
-    response = await fetch(target.toString(), {
-      method: request.method,
-      headers,
-      body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
-      redirect: "manual",
-    });
-  } catch {
-    return answer(502, { error: "Kurviq's server can't be reached right now", offline: true });
-  }
+  const ip = request.headers.get("CF-Connecting-IP") ?? "";
+  const response = await sendToServer(env, request, { path: `${url.pathname}${url.search}`, headers, user, ip, webSocket });
   if (webSocket) {
-    return response; // the upgrade answer with its socket, as it is
+    return response;
   }
   const out = new Response(response.body, response);
   out.headers.delete("Set-Cookie");
-  if (response.status >= 520 || response.status === 502 || response.status === 503 || response.status === 504) {
-    return answer(502, { error: "Kurviq's server can't be reached right now", offline: true });
-  }
   return out;
 };
