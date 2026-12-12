@@ -34,7 +34,7 @@ const caps = new SocketCaps();
 /** the process's pairings (made on first use, with this server's build and address) */
 export const hubOf = (ctx: StateCtx) => {
   if (!hub) {
-    hub = new PairingHub({ build: ctx.config.build, appUrl: ctx.config.publicOrigin });
+    hub = new PairingHub({ appUrl: ctx.config.publicOrigin });
     // the upstream tools' widget: next to the bundle, else Kurviq's static copy
     setWidgetSource(path.dirname(fileURLToPath(import.meta.url)), ctx.config.publicOrigin);
   }

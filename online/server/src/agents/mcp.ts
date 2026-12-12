@@ -193,6 +193,8 @@ const countCalls = (names: string[]) => {
 };
 
 const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, access: AgentAccess) => {
+  // the commands this request sends carry the app's build, as the Worker passing it on knows it
+  hub.noteAppBuild(request.headers.get("x-kurviq-app-build"));
   const app = ctx.config.publicOrigin;
   const notReached = `Kurviq could not reach the user's browser: no Kurviq tab is open in the browser where the user allowed this agent, or the user signed out all agents since (then sign in again: in Claude Code /mcp → kurviq → Re-authenticate). Ask the user to open ${app} there.`;
   // no tab behind this link: nothing runs (and nothing is fetched on its behalf)

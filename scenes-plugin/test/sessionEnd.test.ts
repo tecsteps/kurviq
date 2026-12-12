@@ -86,7 +86,7 @@ describe("the sockets of a session that ended", () => {
   });
 
   it("agent tab sockets: by session, or all of an account (signed out everywhere)", () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const a1 = new FakeSocket();
     const a2 = new FakeSocket();
     const b = new FakeSocket();

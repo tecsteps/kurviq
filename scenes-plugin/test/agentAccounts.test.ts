@@ -44,7 +44,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** the hub with one tab per account: A, B, signed out (null), unknown (undefined) */
 const hubWithTabs = () => {
-  const hub = new PairingHub({ build: "b", appUrl: ORIGIN, timeoutOf: () => 50 });
+  const hub = new PairingHub({ appUrl: ORIGIN, timeoutOf: () => 50 });
   const tabs = {
     a: { ws: new FakeSocket(), handle: null as any },
     b: { ws: new FakeSocket(), handle: null as any },
@@ -94,7 +94,7 @@ describe("an agent reaches only the tabs of its account", () => {
   });
 
   it("an account with no tab of its own hears why, and its state shows no tab", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const b = new FakeSocket();
     hub.attach("p", b, "b", B);
     const res = await hub.fetch({ pairing: "p", user: A, epoch: 1 }, "/api/app/command", { method: "POST", body: JSON.stringify({ type: "status" }) });
@@ -147,7 +147,7 @@ describe("an agent reaches only the tabs of its account", () => {
       return [];
     }) as unknown as Sql;
     const ctx = { sql, config: { publicOrigin: ORIGIN, cookieKey: KEYS.current, cookieKeyPrevious: null, build: "b" } as unknown as Config } as StateCtx;
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const b = new FakeSocket();
     hub.attach("pair", b, "b", B);
     const token = await uploadToken(KEYS, { pairing: "pair", user: A, epoch: 1 });

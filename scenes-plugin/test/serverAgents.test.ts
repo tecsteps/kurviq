@@ -86,8 +86,28 @@ describe("the pairing hub", () => {
   const command = (hub: PairingHub, name: string, body: unknown) =>
     hub.fetch({ pairing: name }, "/api/app/command", { method: "POST", body: JSON.stringify(body) }).then(async (res) => ({ status: res.status, body: await res.json() }));
 
+  it("commands carry the app's build as the Worker sent it, never the server's own; none known yet: no build, never refused as outdated", async () => {
+    const hub = new PairingHub({ appUrl: ORIGIN });
+    const socket = new FakeSocket();
+    const tab = hub.attach("p", socket, "t", null);
+    tab.message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 1 } }));
+    void command(hub, "p", { type: "status" });
+    await Promise.resolve();
+    expect(socket.commands()[0]).not.toHaveProperty("build");
+    hub.noteAppBuild("not a build");
+    hub.noteAppBuild(null);
+    void command(hub, "p", { type: "status" });
+    await Promise.resolve();
+    expect(socket.commands()[1]).not.toHaveProperty("build");
+    hub.noteAppBuild("3819461dee31");
+    void command(hub, "p", { type: "status" });
+    await Promise.resolve();
+    expect(socket.commands()[2]).toMatchObject({ build: "3819461dee31" });
+  });
+
   it("sends a command to the visible, most recently focused tab and takes only its answer", async () => {
-    const hub = new PairingHub({ build: "b1", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
+    hub.noteAppBuild("b1b1b1b1b1b1");
     const back = new FakeSocket();
     const front = new FakeSocket();
     const a = hub.attach("p", back, "back", null);
@@ -98,7 +118,7 @@ describe("the pairing hub", () => {
     await Promise.resolve();
     expect(back.commands()).toHaveLength(0);
     const [sent] = front.commands();
-    expect(sent).toMatchObject({ type: "command", command: { type: "status" }, build: "b1" });
+    expect(sent).toMatchObject({ type: "command", command: { type: "status" }, build: "b1b1b1b1b1b1" });
     // another tab can't answer it
     a.message(JSON.stringify({ type: "result", id: sent.id, ok: true, result: "forged" }));
     b.message(JSON.stringify({ type: "result", id: sent.id, ok: true, result: { fine: true } }));
@@ -108,7 +128,7 @@ describe("the pairing hub", () => {
   });
 
   it("prefers the tab showing the target scene", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const one = new FakeSocket();
     const two = new FakeSocket();
     hub.attach("p", one, "one", null).message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 9, current: "A" } }));
@@ -120,7 +140,7 @@ describe("the pairing hub", () => {
   });
 
   it("answers 409 without a tab, 504 when the tab doesn't answer, 422 when it fails", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN, timeoutOf: () => 20 });
+    const hub = new PairingHub({ appUrl: ORIGIN, timeoutOf: () => 20 });
     const none = await command(hub, "p", { type: "status" });
     expect(none.status).toBe(409);
     expect(none.body.error).toMatch(/not open in the user's browser/);
@@ -134,7 +154,7 @@ describe("the pairing hub", () => {
   });
 
   it("a tab closing ends its commands at once (409)", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const tab = hub.attach("p", new FakeSocket(), "t", null);
     const pending = command(hub, "p", { type: "status" });
     await Promise.resolve();
@@ -146,7 +166,7 @@ describe("the pairing hub", () => {
   });
 
   it("answers keepalive pings and drops a socket that sends nonsense", () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const ws = new FakeSocket();
     const tab = hub.attach("p", ws, "t", null);
     tab.message("ping");
@@ -156,7 +176,7 @@ describe("the pairing hub", () => {
   });
 
   it("limits the tabs of one pairing", () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     for (let i = 0; i < MAX_TABS; i++) {
       expect(hub.hasRoom("p")).toBe(true);
       hub.attach("p", new FakeSocket(), `t${i}`, null);
@@ -201,7 +221,7 @@ describe("the pairing hub", () => {
   });
 
   it("relays the scene API to the tab and tells the other tabs when an agent saved", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const active = new FakeSocket();
     const other = new FakeSocket();
     const tab = hub.attach("p", active, "a", null);
@@ -218,7 +238,7 @@ describe("the pairing hub", () => {
   });
 
   it("flushes every tab showing the scene", async () => {
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const ws = new FakeSocket();
     const tab = hub.attach("p", ws, "t", null);
     tab.message(JSON.stringify({ type: "state", state: { current: "S" } }));
@@ -363,7 +383,7 @@ describe("the MCP on the server", () => {
   it("asks for a sign-in, refuses the old link and has no event stream", async () => {
     const { sql } = fakeSql();
     const ctx = ctxOf(sql);
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const signedOut = await handleMcpRoute(new Request(`${ORIGIN}/mcp`, { method: "POST", body: "{}" }), ctx, hub);
     expect(signedOut!.status).toBe(401);
     expect(signedOut!.headers.get("WWW-Authenticate")).toContain(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`);
@@ -382,7 +402,7 @@ describe("the MCP on the server", () => {
   it("hands an uploaded image to the tab", async () => {
     const { sql } = fakeSql();
     const ctx = ctxOf(sql);
-    const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
+    const hub = new PairingHub({ appUrl: ORIGIN });
     const ws = new FakeSocket();
     const tab = hub.attach("pair", ws, "t", null);
     const token = await uploadToken(KEYS, { pairing: "pair" });

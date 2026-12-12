@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { legacyAlive, seal as workerSeal, unseal as workerUnseal, withoutEndedLegacy } from "../../online/worker/auth";
-import { FORWARDED_PATH, kurviqCookies, PRIVATE_HEADERS, serverStateOn, toServer } from "../../online/worker/serverState";
+import { APP_BUILD_HEADER, FORWARDED_PATH, kurviqCookies, PRIVATE_HEADERS, serverStateOn, toServer } from "../../online/worker/serverState";
 import { forgetServerSessions, sessionFromServer } from "../../online/worker/serverSession";
 import { connect, migrate } from "../../online/server/src/db";
 import { seal, unseal } from "../../online/server/src/sealCompat";
@@ -248,12 +248,14 @@ describe("requests forwarded to the server", () => {
     for (const name of PRIVATE_HEADERS) {
       headers[name] = "1.2.3.4";
     }
+    headers[APP_BUILD_HEADER] = "c0ffeec0ffee"; // only the Worker names the app's build
     await toServer(env, new Request("https://kurviq.com/feedback", { method: "POST", headers, body: "{}" }), { ip: "1.2.3.4" });
     for (const name of PRIVATE_HEADERS) {
       expect(sent.has(name)).toBe(false);
     }
     expect(sent.get("x-kurviq-ip")).toBe("1.2.3.4");
     expect(sent.get("content-type")).toBe("application/json");
+    expect(sent.get(APP_BUILD_HEADER)).toBeNull(); // the tests build no app: the Worker sets none
   });
 });
 

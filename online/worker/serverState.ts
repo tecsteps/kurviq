@@ -73,8 +73,19 @@ export const PRIVATE_HEADERS = [
   "sec-ch-ua-platform",
 ];
 
+declare const __KURVIQ_BUILD__: string;
+
+/**
+ * The app's build (the Worker and the app are deployed together), sent with
+ * every request to the server: agent commands carry it, so a tab compares its
+ * own build with the app's, never with the server's (the server is released
+ * only when its own code changes).
+ */
+export const APP_BUILD_HEADER = "x-kurviq-app-build";
+const APP_BUILD = typeof __KURVIQ_BUILD__ === "string" ? __KURVIQ_BUILD__ : "";
+
 /** headers a client may not set for the server (the Worker's own), and the private ones */
-const DROPPED = ["x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", "x-kurviq-session", ...PRIVATE_HEADERS];
+const DROPPED = ["x-kurviq-user", "x-kurviq-ts", "x-kurviq-ip", "x-kurviq-sig", "cf-access-client-id", "cf-access-client-secret", "x-kurviq-session", APP_BUILD_HEADER, ...PRIVATE_HEADERS];
 
 const offline = () =>
   new Response(JSON.stringify({ error: "Kurviq's server can't be reached right now", offline: true }), {
@@ -100,6 +111,9 @@ export const sendToServer = async (env: ServerStateEnv, request: Request, { path
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
     headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
+  }
+  if (APP_BUILD) {
+    headers.set(APP_BUILD_HEADER, APP_BUILD);
   }
   let response: Response;
   try {

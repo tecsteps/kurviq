@@ -109,8 +109,6 @@ export const otherAccountMessage = (appUrl: string) =>
   `Kurviq is open in the user's browser, but signed in with another account than the one that allowed this agent (or the agent was allowed while signed out). The agent works only with the account that allowed it: ask the user to sign in to ${appUrl} with that account, or to allow this agent again while signed in with the account they use now (in Claude Code: /mcp → kurviq → Re-authenticate).`;
 
 export type HubOptions = {
-  /** the commit this server runs: commands carry it, a tab of another version says so */
-  build: string;
   /** Kurviq's address, named in the messages to agents */
   appUrl: string;
   /** command timeouts (tests shorten them) */
@@ -183,8 +181,9 @@ class Pairing {
       }, wait);
       this.pending.set(id, { resolve, reject, timer, tab });
       try {
-        // with this build: a tab running an older version says so instead of half-working
-        sendMessage(tab.ws, { type: "command", id, command, build: this.hub.build });
+        // with the app's build (the Worker's, not this server's): a tab running an older app says so instead of half-working
+        const build = this.hub.appBuild;
+        sendMessage(tab.ws, { type: "command", id, command, ...(build ? { build } : {}) });
       } catch {
         // the socket is closing already: no answer will come
         this.settle(id, httpError(409, "The Kurviq tab was closed before it got the command. Try again (another open tab takes it)."));
@@ -276,14 +275,21 @@ class Pairing {
 export class PairingHub {
   private readonly pairings = new Map<string, Pairing>();
   private seq = 0;
-  readonly build: string;
+  /** the app's build, as the Worker last said (none yet: commands go without, never refused as outdated) */
+  appBuild = "";
   readonly appUrl: string;
   readonly timeoutOf: (type: string) => number;
 
-  constructor({ build, appUrl, timeoutOf = commandTimeout }: HubOptions) {
-    this.build = build;
+  constructor({ appUrl, timeoutOf = commandTimeout }: HubOptions) {
     this.appUrl = appUrl;
     this.timeoutOf = timeoutOf;
+  }
+
+  /** the app build the Worker sends with a request (online/worker/serverState.ts APP_BUILD_HEADER) */
+  noteAppBuild(value: string | null) {
+    if (value && /^[0-9a-f]{7,40}$/.test(value)) {
+      this.appBuild = value;
+    }
   }
 
   nextId() {
