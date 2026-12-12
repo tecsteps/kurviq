@@ -1,6 +1,6 @@
 # Server tab: agents work on cloud scenes without an open Kurviq tab
 
-Status: built and tested locally 2026-12-12 (rollout: SERVER_TAB off until the tabs services run on kurviq-1, then owner). Concept v2: v1 was reviewed once by Fable 5.2 (30 findings) and Astra 6.3 (21 findings);
+Status: live on kurviq-1 since 2026-12-12 with SERVER_TAB=owner (the owner's two accounts); production check passed (list, read, view, create, edit with emoji + CJK, idempotent retry, focused view, open_scene refused, delete; tabs 255 MiB with one tab). `on` after a week without problems and a load test on kurviq-1. Concept v2: v1 was reviewed once by Fable 5.2 (30 findings) and Astra 6.3 (21 findings);
 v2 takes in their findings (numbers in brackets: F = Fable, A = Astra). Then implementation and tests.
 
 ## Goal
