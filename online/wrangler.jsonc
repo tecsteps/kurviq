@@ -31,10 +31,6 @@
       // working together on a Drive scene (docs/relay/CONCEPT.md): one memory-only relay per Drive file
       // (no storage, no hibernation)
       { "name": "RELAY", "class_name": "SceneRelay" },
-      // the retired live sync's scene objects (worker/sceneRoom.ts): storage kept untouched, every request
-      // answered 410; owners read one with GET /live/export/<id>. Deleting the class (a deleted_classes
-      // migration wipes its storage) waits for Fabian's go (specs/2026-12-10-cloud-scenes-progress.md, phase 8)
-      { "name": "SCENE", "class_name": "SceneRoom" },
       // per account: the sign-out-everywhere epoch
       { "name": "ACCOUNT", "class_name": "AccountGuard" },
       // the fake Google for local tests (only used with FAKE_GOOGLE=1; a stub in production bundles)
@@ -49,7 +45,10 @@
     { "tag": "v3", "new_sqlite_classes": ["Stats"] },
     // the relay keeps nothing: its code never calls storage (relay.test.ts runs it with a storage that
     // throws). Declared as a SQLite class only because Cloudflare's free plan allows no other kind.
-    { "tag": "v4", "new_sqlite_classes": ["SceneRelay"] }
+    { "tag": "v4", "new_sqlite_classes": ["SceneRelay"] },
+    // the retired live sync's scene objects removed 2026-12-12 (Fabian's go; the one object with data,
+    // 4 meta rows and no drawing, exported first)
+    { "tag": "v5", "deleted_classes": ["SceneRoom"] }
   ],
   // bug reports and change requests (worker/feedback.ts), usage statistics (stats_hourly, stats_daily: worker/stats.ts)
   "d1_databases": [

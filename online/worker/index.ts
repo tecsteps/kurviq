@@ -4,7 +4,6 @@
 //   /api/scenes/…    Kurviq cloud scenes: forwarded to the server on Hetzner (./cloud.ts)
 //   /relay/<fileId>/…  working together on a Drive scene: a ticket, the WebSocket to the
 //                    scene's memory-only relay (./sceneRoutes.ts, ./relay.ts)
-//   /live/export/<id>  owners only: what one of the retired live sync's objects still holds (./sceneRoom.ts)
 //   /live/<key>      WebSocket of a Kurviq tab to its agent pairing (./pairing.ts)
 //   /mcp             remote MCP for agents (scenes-mcp/tools.mjs), answered
 //                    through the pairing's open Kurviq tab; agents sign in
@@ -43,8 +42,6 @@ import { FILE_ID_RE } from "./driveApi";
 import { AGENT_KEY_RE, bearerGrant, handleOAuth, pairingName, unauthorized, uploadPairing, uploadToken } from "./oauth";
 import type { AgentGrant } from "./oauth";
 import { handleSceneRoutes } from "./sceneRoutes";
-import { handleSceneExport } from "./sceneRoom";
-import type { SceneExportEnv } from "./sceneRoom";
 import type { SceneRoutesEnv } from "./sceneRoutes";
 import { handlePublicApi, handleSharedPage } from "./shared";
 import { handlePubApi } from "./pubLinks";
@@ -68,7 +65,6 @@ import type { AuthEnv } from "./auth";
 import type { SharedEnv } from "./shared";
 
 export { Pairing } from "./pairing";
-export { SceneRoom } from "./sceneRoom";
 export { SceneRelay } from "./relay";
 export { AccountGuard } from "./account";
 export { Stats } from "./stats";
@@ -86,7 +82,7 @@ declare const __KURVIQ_DEV__: boolean;
  */
 export const FakeGoogle = __KURVIQ_DEV__ ? FakeGoogleStore : class extends DurableObject {};
 
-type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & SceneExportEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
+type Env = AuthEnv & ServerStateEnv & SharedEnv & FeedbackEnv & SceneRoutesEnv & StatsEnv & ContactEnv & PubEnv & DriveNewEnv & CloudEnv & BlobsEnv & {
   ASSETS: Fetcher;
   PAIRING: DurableObjectNamespace;
   /** canonical host (www and workers.dev redirect there), e.g. kurviq.com */
@@ -523,11 +519,6 @@ export default {
     if (counted) {
       routeStats(request, counted, env, ctx);
       return counted;
-    }
-
-    const exported = await handleSceneExport(request, env);
-    if (exported) {
-      return exported;
     }
 
     const live = /^\/live\/([^/]+)$/.exec(url.pathname);

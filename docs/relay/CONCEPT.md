@@ -146,8 +146,7 @@ silent for 2 minutes.
 only for four weeks: each saved what it still held to Drive and emptied
 itself. On 2026-12-11 the drain (`/live/drain`), `/drive/notify`,
 `TOKEN_KEY`, `PSEUDONYM_KEY` and the account guard's lists of old scene ids
-were removed. The class stays as an empty shell (`online/worker/sceneRoom.ts`:
-every request 410, storage untouched) because one object still holds data;
-owners read it with `GET /live/export/<object id>`. Deleting the class (a
-wrangler `deleted_classes` migration, which wipes that storage) waits for
-Fabian's go. The account guard keeps only the sign-out-everywhere epoch.
+were removed. The class itself was deleted on 2026-12-12 (wrangler migration
+`v5`, `deleted_classes`), after the one object that still held data (4 meta
+rows, no drawing) was exported. The account guard keeps only the
+sign-out-everywhere epoch.
