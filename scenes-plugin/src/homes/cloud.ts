@@ -4,6 +4,8 @@
 // controller merges offline work element by element exactly like Drive's.
 // Live editing with others joins the open scene through ../online/cloudLive.ts.
 
+import { IS_SERVER_TAB } from "../serverTabMode";
+
 import type { HomeContent, HomeError, HomeHistoryEntry, HomeListing, HomeStatus, ListedScene, SceneHome } from "./types";
 
 type Fetch = typeof fetch;
@@ -26,6 +28,19 @@ const homeError = (message: string, status: number, extra: Partial<HomeError> = 
 
 /** a batch id: lets the server see a save sent twice */
 const batchId = () => `s-${crypto.randomUUID()}`;
+
+/** an agent's request id the server takes as a save's batch id (contract: ≤ 64 characters) */
+const AGENT_REQUEST_RE = /^[\w.:-]{1,64}$/;
+
+/**
+ * The batch id of an agent's edit, from the request id the tools gave it
+ * ("agent:<requestId>"): sent again (a retry after a lost answer, a crash,
+ * another tab), the server stores it once. null: no usable request id.
+ */
+export const agentBatchOf = (requestId: unknown) => (typeof requestId === "string" && AGENT_REQUEST_RE.test(requestId) ? `agent:${requestId}` : null);
+
+/** how a save is pinned: the scene's id resolved when it was read, the batch id of an agent's request */
+export type SavePin = { id?: string; batch?: string | null };
 
 /** the image ids a scene file carries */
 const fileIdsOf = (json: string): string[] => {
@@ -76,7 +91,17 @@ export const NO_ACCESS_TEXT = "You no longer have access to this scene";
  * ../spaces.ts), its id: the home holds that one scene (by its name), makes
  * none, and is read only for a Read-only member. Else the account's own.
  */
-export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), account: () => string | null = () => null, sharedScene: () => string | null = () => null) => {
+/**
+ * fresh (the server tab, ../serverTabMode.ts): every operation resolves the
+ * scene's id from a listing read for it (nothing remembered between
+ * operations), and a rename or trash names the version it acts on (?base=).
+ */
+export const cloudHomeOf = (
+  fetchImpl: Fetch = (...args) => fetch(...args),
+  account: () => string | null = () => null,
+  sharedScene: () => string | null = () => null,
+  { fresh = false }: { fresh?: boolean } = {},
+) => {
   const ids = new Map<string, string>();
   /** per scene id: the images the server is known to have */
   const knownFiles = new Map<string, Set<string>>();
@@ -189,9 +214,9 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     status.lastFetchAt = new Date().toISOString();
   };
 
-  /** a scene's id (the list is read again when the name is unknown); null: not there */
+  /** a scene's id (the list is read again when the name is unknown, or always: fresh); null: not there */
   const idOf = async (name: string) => {
-    if (!ids.has(name)) {
+    if (fresh || !ids.has(name)) {
       await refresh();
     }
     return ids.get(name) ?? null;
@@ -205,7 +230,8 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     return id;
   };
 
-  const load = async (name: string, version?: string): Promise<HomeContent> => {
+  /** a scene's content, version and id (the id: to save the edit to the scene that was read) */
+  const loadWithId = async (name: string, version?: string): Promise<HomeContent & { id: string }> => {
     if (version !== undefined && !VERSION_RE.test(version)) {
       // e.g. a Drive revision: never answered with the current scene (an agent would miss the user's changes)
       throw homeError(`Version ${version} of "${name}" not found`, 404);
@@ -219,7 +245,12 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
       throw homeError(`Version ${version} of "${name}" not found`, 404);
     }
     noteFiles(id, text);
-    return { json: text, version: got };
+    return { json: text, version: got, id };
+  };
+
+  const load = async (name: string, version?: string): Promise<HomeContent> => {
+    const { json, version: got } = await loadWithId(name, version);
+    return { json, version: got };
   };
 
   const create = async (name: string, content: string, source?: string) => {
@@ -242,8 +273,8 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     }
   };
 
-  const saveWith = async (name: string, content: string, base: string | undefined, source: string | undefined, batch: string) => {
-    const id = await idOf(name);
+  const saveWith = async (name: string, content: string, base: string | undefined, source: string | undefined, batch: string, known?: string) => {
+    const id = known ?? (await idOf(name));
     if (!id) {
       if (base !== undefined && base !== "none") {
         // saved against a version, but the scene is gone (deleted elsewhere): not made again silently
@@ -256,6 +287,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     }
     const saved = await json<{ version: string; changed: boolean; drawingIgnored?: boolean }>(`${API}/${id}`, {
       method: "PUT",
+      ...(batch.startsWith("agent:") ? { headers: { "X-Kurviq-Batch": batch } } : {}),
       body: JSON.stringify({
         json: withoutKnownFiles(content, knownFiles.get(id)),
         batch,
@@ -284,6 +316,9 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     saveOnce(name: string, content: string, base: string, batch: string): Promise<{ version: string; changed: boolean; drawingIgnored?: boolean }>;
     /** the cloud scenes others shared with this account (as last listed) */
     sharedScenes(): CloudScene[];
+    loadWithId(name: string, version?: string): Promise<HomeContent & { id: string }>;
+    /** an agent's save: to the scene id it read (pin.id), under its request's batch id (pin.batch) */
+    savePinned(name: string, content: string, base: string | undefined, source: string | undefined, pin: SavePin): Promise<{ version: string; changed: boolean; drawingIgnored?: boolean }>;
   } = {
     kind: "cloud",
     label: "Kurviq cloud",
@@ -310,18 +345,23 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
     },
 
     load,
+    loadWithId,
 
     save: (name, content, base, source) => saveWith(name, content, base, source, batchId()),
+
+    savePinned: (name, content, base, source, pin) => saveWith(name, content, base, source, pin.batch ?? batchId(), pin.id),
 
     saveOnce: (name, content, base, batch) => saveWith(name, content, base, undefined, batch),
 
 
-    remove: async (name, base, known) => {
+    remove: async (name, given, known) => {
       // queued with its id: that scene, never another one that has the name now
       const id = known ?? (await idOf(name));
       if (!id) {
         return; // already gone
       }
+      // fresh: the version just listed, when none was given (the trash acts on what was seen)
+      const base = given ?? (fresh ? scenes.get(name)?.version : undefined);
       // the server trashes it only while it is still at `base` (one statement: no change slips in between)
       const query = base && VERSION_RE.test(base) ? `?base=${base}` : "";
       if (base && !query) {
@@ -333,7 +373,10 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
 
     rename: async (from, to, known) => {
       const id = known ?? (await needId(from));
-      const renamed = await json<{ version: string }>(`${API}/${id}`, { method: "PATCH", body: JSON.stringify({ name: to }) });
+      // fresh: only the version just listed is renamed (?base=; the server refuses it when the scene moved on)
+      const listed = fresh ? scenes.get(from)?.version : undefined;
+      const query = listed && VERSION_RE.test(listed) ? `?base=${listed}` : "";
+      const renamed = await json<{ version: string }>(`${API}/${id}${query}`, { method: "PATCH", body: JSON.stringify({ name: to }) });
       // by id: the scene may be listed under another name than `from` by now (renamed elsewhere), and another one may have `from`
       const scene = dropId(id);
       if (scene) {
@@ -374,7 +417,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
 let spaceAccount: string | null = null;
 let spaceScene: string | null = null;
 export const cloudHome = Object.assign(
-  cloudHomeOf(undefined, () => spaceAccount, () => spaceScene),
+  cloudHomeOf(undefined, () => spaceAccount, () => spaceScene, { fresh: IS_SERVER_TAB }),
   {
     /** the account of this tab's space (set once, when the controller picks its home) */
     forAccount(email: string | null) {

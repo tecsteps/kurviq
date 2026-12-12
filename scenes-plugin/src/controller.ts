@@ -34,6 +34,7 @@ import { commentStore } from "./comments/store";
 import { commentsKey, mergeComments, withComments } from "../../scenes-mcp/sceneComments.mjs";
 import type { SceneComment } from "../../scenes-mcp/sceneComments.mjs";
 import { IS_ONLINE } from "./api";
+import { IS_SERVER_TAB } from "./serverTabMode";
 import { sharedFileId } from "./online/drive";
 import { isSceneName } from "../../scenes-mcp/sceneName.mjs";
 import { randomNonce } from "./editDiff";
@@ -701,7 +702,7 @@ class ScenesController implements LiveHost {
 
   /** start polling / auto-sync (not in the hidden renderer tab) */
   startSync() {
-    if (this.timers.length) {
+    if (this.timers.length || IS_SERVER_TAB) {
       return;
     }
     this.ready.then(() => this.syncNow({ refresh: true })).catch((error) => console.error("[scenes] could not start sync", error));
@@ -2319,6 +2320,9 @@ class ScenesController implements LiveHost {
 
   /** check Drive and (with auto-sync) push / pull / merge what's needed */
   syncNow = async ({ refresh = false }: { refresh?: boolean } = {}) => {
+    if (IS_SERVER_TAB) {
+      return; // a server tab keeps nothing in the browser: every operation goes to Kurviq cloud directly
+    }
     await this.ready;
     if (this.syncing) {
       this.syncAgain = true;

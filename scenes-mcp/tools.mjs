@@ -29,6 +29,7 @@ import { conflictBaseOf, conflictList, resolveConflicts, withLateConflicts } fro
 import { FEEDBACK_KINDS, TEXT_MAX, TITLE_MAX, cleanFeedback } from "./feedback.mjs";
 import { byIds, commonBounds, deckOrder, diffElements, findSlide, inRegion, summarize, templateChangesOf, toRect } from "./inspect.mjs";
 import { readEditFile, resolveImages } from "./media.mjs";
+import { refuseExternalImages, SERVER_TAB_NOTE, serverTabRefusal } from "./serverTabPolicy.mjs";
 import { presentationOf } from "./presentation.mjs";
 import { commentsForAgents } from "./sceneComments.mjs";
 
@@ -182,6 +183,21 @@ export const createScenesMcp = ({
     });
 
   const callJson = async (pathname, init) => JSON.parse(await call(pathname, init));
+
+  /**
+   * Kurviq online: whether the agent works through Kurviq's server tab (no
+   * user tab open; the app state says so). Asked once per server (one MCP
+   * request: all its calls go to one tab); false when the state can't be read
+   * (the call then fails on its own).
+   */
+  let serverTabMode = null;
+  const onServerTab = () => {
+    serverTabMode ??= callJson("/api/app/state").then(
+      (state) => state?.serverTab === true,
+      () => false,
+    );
+    return serverTabMode;
+  };
 
   const appCommand = (command) =>
     callJson("/api/app/command", {
@@ -527,6 +543,9 @@ export const createScenesMcp = ({
       addElements.push(...parsed);
     }
     addElements = addElements.filter((el) => !PSEUDO_TYPES.has(el.type));
+    if (await onServerTab()) {
+      refuseExternalImages(addElements);
+    }
     const { elements, files } = await resolveImages(addElements, { iconBase });
     const updates = [...(update || []), ...(fromFile.update || [])];
     const deletes = [...(remove || []), ...(fromFile.delete || [])];
@@ -909,6 +928,9 @@ export const createScenesMcp = ({
         input = parsed.some((el) => el.type === "restoreCheckpoint") ? parsed : [...input, ...parsed];
       }
       const resolved = await resolveElements(input);
+      if (await onServerTab()) {
+        refuseExternalImages(resolved.elements);
+      }
       const withImages = await resolveImages(resolved.elements, { iconBase });
       const { elements: sceneElements, convertedBy } = await toSceneElements(withImages.elements, name);
       return { withImages, sceneElements, convertedBy, checkpoint: resolved.checkpoint };
@@ -1978,6 +2000,7 @@ ${EDIT_HELP}
           return text({ connected: false, message: "Kurviq is not open in a browser." });
         }
         const status = await appCommand({ type: "status" });
+        const serverTabNote = state.serverTab ? { serverTab: true, note: SERVER_TAB_NOTE } : {};
         // the health check: a ping through the same queues as edits and pictures
         const started = Date.now();
         const answered = await Promise.race([
@@ -1997,7 +2020,7 @@ ${EDIT_HELP}
         } else {
           health = `error: ${answered}`;
         }
-        return text({ connected: true, health, ...status });
+        return text({ connected: true, health, ...status, ...serverTabNote });
       }),
     );
 
@@ -2180,7 +2203,13 @@ ${EDIT_HELP}
     description:
       "Kurviq's reference for writing elements: format (shapes, labels, text boxes, fonts, arrows, images, icons), colors, edit_scene details, limits, formatted text, slides and create_view drafts. Call it once before your first edit or drawing.",
   };
-  const registerTool = server.registerTool.bind(server);
+  const plainRegister = server.registerTool.bind(server);
+  /** every tool: refused before any work when the agent works on the server tab and the policy says no (./serverTabPolicy.mjs) */
+  const registerTool = (name, config, handler) =>
+    plainRegister(name, config, async (args, extra) => {
+      const refusal = name === "read_me" || name === "send_feedback" || !(await onServerTab()) ? null : serverTabRefusal(name, args);
+      return refusal ? { ...text(`Error: ${refusal}`), isError: true } : handler(args, extra);
+    });
   server.registerTool = (name, config, handler) =>
     name === "read_me"
       ? registerTool(name, { ...config, ...READ_ME }, async () => ({ content: [{ type: "text", text: reference }] }))

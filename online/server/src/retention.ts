@@ -5,7 +5,8 @@
 // rate limits: last hour / last day) is blanked in rows older than a day, so a
 // stored report or message carries no sender identifier beyond ~25 hours.
 // Also: sign-in sessions that ran out, redeemed agent sign-in codes past
-// their expiry, and cloud scenes in the trash for TRASH_DAYS (deleted for
+// their expiry, agent grants revoked or unused for 90 days (and browsers'
+// agent sign-outs after 180 days, ./agents/grants.ts), and cloud scenes in the trash for TRASH_DAYS (deleted for
 // good with their history and comments; their images go with the files GC a
 // day later, a Drive backup's file to Drive's bin), a scene's history older
 // than HISTORY_DAYS (pruneHistory; the ids of its batches stay LANDED_DAYS in
@@ -13,6 +14,7 @@
 
 import { registerJob, scheduleJob } from "./jobs";
 import { logSafe } from "./http";
+import { pruneGrants } from "./agents/grants";
 import { pruneUsedCodes } from "./agents/oauth";
 import { pruneSessions } from "./sessions";
 import { TRASH_DAYS } from "./store";
@@ -117,6 +119,8 @@ export const runRetention = async (sql: Sql, now = Date.now()) => {
   done.contact_messages = `deleted ${contactDeleted.count}, sender removed from ${contactBlanked.count}`;
   done.sessions = `deleted ${await pruneSessions(sql, now)}`;
   done.oauth_codes_used = `deleted ${await pruneUsedCodes(sql, now)}`;
+  const grants = await pruneGrants(sql, now);
+  done.agent_grants = `deleted ${grants.grants}, tombstones deleted ${grants.tombstones}`;
   done.trash = `deleted ${await emptyOldTrash(sql, now)}`;
   const history = await pruneHistory(sql, now);
   done.history = `${history.scenes} scenes: deleted ${history.ops} changes, ${history.versions} element versions, ${history.docs} docs`;

@@ -33,6 +33,7 @@ import { conflictList, resolveConflicts } from "../../scenes-mcp/editConflicts.m
 import { isPlainObject } from "../../scenes-mcp/agentEdits.mjs";
 import type { CommentOp, SceneComment } from "../../scenes-mcp/sceneComments.mjs";
 import { inCloud, remoteScenes } from "./online/cloudScenes";
+import { agentBatchOf } from "./homes/cloud";
 import { connection } from "./online/drive";
 import { agentEditRefusal, liveRole } from "./online/liveRole";
 import { commentStore } from "./comments/store";
@@ -1074,7 +1075,8 @@ export const editSceneOnDrive = async (
     const commented = await agentComments(command, data.kurviqComments, elements);
     const json = sceneFileJson(command, data, elements, result.files, commented.comments);
     try {
-      const saved = await remoteScenes.save(command.name, json, latest.md5, "agent");
+      // to the scene that was read (by its id), under the batch id of the agent's request (a retry lands once)
+      const saved = await remoteScenes.save(command.name, json, latest.md5, "agent", { id: latest.id, batch: agentBatchOf(command.requestId) });
       return { ...result.edit, ...result.info, ...commented.info, ...sceneSize(json, elements), elements, ...versionNames(saved.md5, saved.driveRevision), changed: saved.changed, home: inCloud ? "Kurviq cloud" : "Google Drive" };
     } catch (error) {
       if ((error as ApiError).status !== 409 || attempt >= 3) {

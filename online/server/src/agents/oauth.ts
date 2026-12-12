@@ -21,14 +21,24 @@
 // everywhere" raises the epoch (../sessions.ts endAllSessions): every token
 // of that account issued before is refused from then on. Tokens without an
 // account (approved signed out, or issued by the Worker) run out as before.
+//
+// New with the server tab (specs/2026-12-12-server-tab-concept.md §1): a code
+// redeemed for an account makes a grant (./grants.ts); its tokens carry the
+// grant's id (g), refresh tokens also its rotation counter (r). A token is
+// good only while its grant is. Tokens from before (no g) keep working with a
+// user tab unless their browser signed its agents out (a tombstone); a bound
+// one is exchanged into a legacy grant at its next refresh.
 
 import { b64url, hex, seal, sha256, unseal } from "../sealCompat";
+import { sessionOfRequest } from "../sessions";
 import { pageSessionOf } from "../signIn";
+import { createGrant, exchangeLegacy, legacyName, legacyRefused, liveGrant, rotateRefresh } from "./grants";
 import { readLimitedText } from "../web";
 
 import type { Sql } from "../db";
 import type { SealKeys } from "../sealCompat";
 import type { StateCtx } from "../serverState";
+import type { GrantRow } from "./grants";
 
 const CODE_SECONDS = 60;
 const ACCESS_SECONDS = 60 * 60;
@@ -44,13 +54,20 @@ const MAX_BODY = 16 * 1024;
 type Client = { r: string[]; n: string };
 /** the account a code or token is bound to (approved by a signed-in browser): its id and agent_epoch then */
 type Bound = { u?: string; ae?: number };
-/** n: the code's own id, redeemed once */
-type Code = Bound & { p: string; c: string; r: string; cc: string; e: number; n: string };
-type Grant = Bound & { p: string; c: string; e: number };
-type Upload = Bound & { p: string; e: number };
+/** n: the code's own id, redeemed once; cn: the client's name (for the grant made when it is redeemed) */
+type Code = Bound & { p: string; c: string; r: string; cc: string; e: number; n: string; cn?: string };
+/** g: the grant (tokens approved before grants have none); r: a refresh token's rotation counter */
+type Grant = Bound & { p: string; c: string; e: number; g?: string; r?: number };
+/** g, c: the grant and client (upload tokens made before grants have neither: they reach user tabs only) */
+type Upload = Bound & { p: string; e: number; g?: string; c?: string };
 
-/** who an agent request is for: the pairing, and the account it was allowed by (if any) */
-export type AgentAccess = { pairing: string; user?: string; epoch?: number };
+/**
+ * Who an agent request is for: the pairing, and the account it was allowed by
+ * (if any); with a grant (./grants.ts) its id, the client tag, whether it may
+ * work without an open tab, and whether it was exchanged from a token from
+ * before grants (legacy: never without a tab).
+ */
+export type AgentAccess = { pairing: string; user?: string; epoch?: number; grant?: string; client?: string; withoutTab?: boolean; legacy?: boolean };
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -168,6 +185,41 @@ const boundOf = (bound: Bound): Bound => (bound.u === undefined ? {} : { u: boun
 
 const accessOf = (pairing: string, bound: Bound): AgentAccess => (bound.u === undefined ? { pairing } : { pairing, user: bound.u, epoch: bound.ae });
 
+/** the access of a token with a live grant */
+const grantAccess = (row: GrantRow, epoch: number | undefined, client: string | undefined): AgentAccess => ({
+  pairing: row.pairing,
+  user: row.user_id,
+  epoch,
+  grant: row.id,
+  ...(client ? { client } : {}),
+  withoutTab: row.without_tab && !row.legacy,
+  legacy: row.legacy,
+});
+
+/**
+ * The access a token's claims give, or null (refused): with a grant (g) while
+ * the grant is live (./grants.ts liveGrant); without (approved before grants,
+ * or signed out) as before (the account's epoch), unless the browser signed
+ * its agents out since (a tombstone) or the agent's legacy grant was signed out.
+ */
+export const accessOfClaims = async (ctx: StateCtx, claims: Bound & { p: string; g?: string; c?: string }): Promise<AgentAccess | null> => {
+  if (typeof claims.p !== "string") {
+    return null;
+  }
+  if (claims.g !== undefined) {
+    if (typeof claims.g !== "string" || typeof claims.u !== "string") {
+      return null;
+    }
+    const row = await liveGrant(ctx.sql, { g: claims.g, u: claims.u, ae: claims.ae, p: claims.p });
+    return row ? grantAccess(row, claims.ae, claims.c) : null;
+  }
+  if (!(await boundValid(ctx.sql, claims)) || (await legacyRefused(ctx.sql, { p: claims.p, u: claims.u, c: claims.c }))) {
+    return null;
+  }
+  const access = accessOf(claims.p, claims);
+  return claims.u === undefined ? access : { ...access, legacy: true };
+};
+
 /** who a request's bearer token is for; "invalid"; or null (no token) */
 export const bearerAccess = async (request: Request, ctx: StateCtx, keys: SealKeys): Promise<AgentAccess | "invalid" | null> => {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("Authorization") || "");
@@ -175,19 +227,33 @@ export const bearerAccess = async (request: Request, ctx: StateCtx, keys: SealKe
     return null;
   }
   const grant = await unseal<Grant>(keys, match[1], "oauth-access");
-  if (!grant || grant.e <= now() || !(await boundValid(ctx.sql, grant))) {
+  if (!grant || grant.e <= now()) {
     return "invalid";
   }
-  return accessOf(grant.p, grant);
+  return (await accessOfClaims(ctx, grant)) ?? "invalid";
 };
 
-/** the address agents upload images and big edits to (curl can't sign in): this pairing, for a week */
+/** the address agents upload images and big edits to (curl can't sign in): this pairing (and grant), for a week */
 export const uploadToken = (keys: SealKeys, access: AgentAccess) =>
-  seal(keys, { p: access.pairing, e: now() + UPLOAD_SECONDS, ...(access.user === undefined ? {} : { u: access.user, ae: access.epoch }) } satisfies Upload, "mcp-upload");
+  seal(
+    keys,
+    {
+      p: access.pairing,
+      e: now() + UPLOAD_SECONDS,
+      ...(access.user === undefined ? {} : { u: access.user, ae: access.epoch }),
+      ...(access.grant ? { g: access.grant, ...(access.client ? { c: access.client } : {}) } : {}),
+    } satisfies Upload,
+    "mcp-upload",
+  );
 
+/** the access of an upload address; one from before grants (no g) reaches user tabs only */
 export const uploadAccess = async (ctx: StateCtx, keys: SealKeys, token: string): Promise<AgentAccess | null> => {
   const upload = await unseal<Upload>(keys, token, "mcp-upload");
-  return upload && upload.e > now() && (await boundValid(ctx.sql, upload)) ? accessOf(upload.p, upload) : null;
+  if (!upload || upload.e <= now()) {
+    return null;
+  }
+  const access = await accessOfClaims(ctx, upload);
+  return access && !upload.g ? { ...access, withoutTab: false } : access;
 };
 
 /**
@@ -201,9 +267,16 @@ export const scriptJson = (value: unknown) =>
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 
 /** who asks, in words: an app on this computer (loopback) or a website */
-const describeRedirect = (uri: string) => {
-  const url = new URL(uri);
-  return url.protocol === "http:" ? "an app on this computer" : url.hostname;
+const describeRedirect = (uri: string) => redirectHostOf(uri) ?? "an app on this computer";
+
+/** the host a grant names next to the client's name: a website's; null for an app on the user's computer (loopback) */
+export const redirectHostOf = (uri: string) => {
+  try {
+    const url = new URL(uri);
+    return url.protocol === "https:" ? url.hostname : null;
+  } catch {
+    return null;
+  }
 };
 
 const page = (title: string, body: string, nonce: string, status = 200) =>
@@ -290,7 +363,16 @@ $("copy").addEventListener("click", () => navigator.clipboard.writeText(location
 
 const redirectTo = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } });
 
-const authorizePage = async (url: URL, keys: SealKeys) => {
+/** the account a page was shown for, as sent back with its "Allow": the account's id, "" signed out */
+const accountOfPage = (session: { user: { id: string } } | null) => session?.user.id ?? "";
+
+/** what the page says about the account the agent will work for (the approval is bound to it) */
+const accountNote = (email: string | null) =>
+  email
+    ? `<p class="note">For your Kurviq account <strong>${escapeHtml(email)}</strong>. It works with this account only. Whether it may also work while no Kurviq tab is open, you decide later in Kurviq → Agents (off unless you switch it on).</p>`
+    : `<p class="note">You are not signed in to Kurviq in this browser: the agent works only while Kurviq is open here, signed out. To use it with your account, sign in to Kurviq first and open this page again.</p>`;
+
+const authorizePage = async (url: URL, keys: SealKeys, ctx: StateCtx, request: Request) => {
   const q = url.searchParams;
   const clientId = q.get("client_id") || "";
   const redirectUri = q.get("redirect_uri") || "";
@@ -318,7 +400,10 @@ const authorizePage = async (url: URL, keys: SealKeys) => {
     return redirectTo(back({ error: "invalid_request", error_description: "PKCE with S256 is required" }));
   }
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  // the account this page is shown for: "Allow" is refused when the browser's sign-in changed since
+  const session = await sessionOfRequest(ctx.sql, request, ctx.config.publicOrigin).catch(() => null);
   const params = {
+    account: accountOfPage(session),
     client_id: clientId,
     redirect_uri: redirectUri,
     state: q.get("state") || "",
@@ -332,6 +417,7 @@ const authorizePage = async (url: URL, keys: SealKeys) => {
     `<h1>Allow <strong>${name}</strong> to use Kurviq?</h1>
 <p>It asks from ${from}. Once allowed, it can do what you can do in Kurviq in this browser, while a Kurviq tab is open here:</p>
 <ul><li>read, draw and edit your scenes</li><li>create, rename and delete scenes</li></ul>
+${accountNote(session?.user.email ?? null)}
 <div id="ready" hidden>
   <div class="row"><button id="allow" class="primary" type="button">Allow</button><button id="deny" type="button">Cancel</button></div>
   <p class="note">By allowing it you accept Kurviq's <a href="/terms" target="_blank" rel="noopener">terms of use</a>; see also <a href="/privacy" target="_blank" rel="noopener">privacy</a>.</p>
@@ -343,7 +429,7 @@ const authorizePage = async (url: URL, keys: SealKeys) => {
 </div>
 <p id="error" class="error" hidden></p>
 <p id="done" hidden>Allowed. You can close this page and go back to your agent.</p>
-<p style="font-size:14px;margin-top:16px">You can sign out every agent at any time in Kurviq: MCP → Sign out all agents.</p>
+<p style="font-size:14px;margin-top:16px">You can sign out an agent, or every agent, at any time in Kurviq: Agents.</p>
 <script type="application/json" id="params">${scriptJson(params)}</script>
 <script nonce="${nonce}">${approveScript}</script>`,
     nonce,
@@ -364,11 +450,12 @@ const readBody = async (request: Request): Promise<Record<string, string>> => {
   return Object.fromEntries(new URLSearchParams(text));
 };
 
-const issueTokens = async (keys: SealKeys, pairing: string, client: string, bound: Bound) => ({
-  access_token: await seal(keys, { p: pairing, c: client, e: now() + ACCESS_SECONDS, ...boundOf(bound) } satisfies Grant, "oauth-access"),
+/** the tokens of a pairing and client (with a grant: its id in both, the rotation counter in the refresh token) */
+const issueTokens = async (keys: SealKeys, pairing: string, client: string, bound: Bound, grant?: { g: string; r: number }) => ({
+  access_token: await seal(keys, { p: pairing, c: client, e: now() + ACCESS_SECONDS, ...boundOf(bound), ...(grant ? { g: grant.g } : {}) } satisfies Grant, "oauth-access"),
   token_type: "Bearer",
   expires_in: ACCESS_SECONDS,
-  refresh_token: await seal(keys, { p: pairing, c: client, e: now() + REFRESH_SECONDS, ...boundOf(bound) } satisfies Grant, "oauth-refresh"),
+  refresh_token: await seal(keys, { p: pairing, c: client, e: now() + REFRESH_SECONDS, ...boundOf(bound), ...(grant ? { g: grant.g, r: grant.r } : {}) } satisfies Grant, "oauth-refresh"),
   scope: "kurviq",
 });
 
@@ -417,6 +504,10 @@ const approveClient = async (request: Request, ctx: StateCtx, keys: SealKeys) =>
   } catch {
     return oauthError(503, "temporarily_unavailable", "Kurviq can't check your sign-in right now: try again in a moment");
   }
+  // bound to the account the page was shown for (a page from before grants sends none: taken as it is)
+  if (body.account !== undefined && body.account !== accountOfPage(session)) {
+    return oauthError(409, "account_changed", "Your Kurviq sign-in changed since this page was opened: reload it and check the account before you allow the agent.");
+  }
   const code = await seal(
     keys,
     {
@@ -426,6 +517,7 @@ const approveClient = async (request: Request, ctx: StateCtx, keys: SealKeys) =>
       cc: body.code_challenge,
       e: now() + CODE_SECONDS,
       n: b64url(crypto.getRandomValues(new Uint8Array(18))),
+      ...(client.n ? { cn: client.n } : {}),
       ...(session ? { u: session.user.id, ae: session.user.agentEpoch } : {}),
     } satisfies Code,
     "oauth-code",
@@ -468,18 +560,66 @@ const exchangeCode = async (ctx: StateCtx, keys: SealKeys, body: Record<string, 
   if (!(await boundValid(ctx.sql, code))) {
     return oauthError(400, "invalid_grant", "Signed out everywhere since: sign in again");
   }
-  return json(200, await issueTokens(keys, code.p, code.c, code));
+  if (code.u === undefined) {
+    // allowed signed out: no account, no grant (as before), unless the browser signed its agents out meanwhile
+    if (await legacyRefused(ctx.sql, { p: code.p })) {
+      return oauthError(400, "invalid_grant", "Agents were signed out in that browser since: allow the agent again");
+    }
+    return json(200, await issueTokens(keys, code.p, code.c, code));
+  }
+  // every approval is a new grant (never one revoked before)
+  const row = await createGrant(ctx.sql, { user: code.u, pairing: code.p, client: code.c, name: code.cn ?? "", redirectHost: redirectHostOf(code.r) });
+  if (!row) {
+    return oauthError(400, "invalid_grant", "Agents were signed out in that browser since: allow the agent again");
+  }
+  return json(200, await issueTokens(keys, code.p, code.c, code, { g: row.id, r: row.refresh_seq }));
+};
+
+const refreshRefused = () => oauthError(400, "invalid_grant", "The refresh token expired or is not valid: sign in again");
+
+/** the client's name from its client id (a legacy grant's name), if the client sent it */
+const clientNameOf = async (keys: SealKeys, clientId: string | undefined) => (clientId ? ((await unseal<Client>(keys, clientId, "oauth-client"))?.n ?? "") : "");
+
+/** a refresh token with a grant: rotated (the previous one only within the parallel-refresh window) */
+const refreshGranted = async (ctx: StateCtx, keys: SealKeys, grant: Grant & { g: string }) => {
+  if (typeof grant.u !== "string" || !(await liveGrant(ctx.sql, { g: grant.g, u: grant.u, ae: grant.ae, p: grant.p }))) {
+    return refreshRefused();
+  }
+  const r = await rotateRefresh(ctx.sql, grant.g, typeof grant.r === "number" ? grant.r : -1);
+  if (r === null) {
+    return oauthError(400, "invalid_grant", "This refresh token was used already (a newer one was issued): sign in again");
+  }
+  return json(200, await issueTokens(keys, grant.p, grant.c, grant, { g: grant.g, r }));
+};
+
+/** a refresh token from before grants: bound to an account, exchanged into a legacy grant (once); unbound as before */
+const refreshLegacy = async (ctx: StateCtx, keys: SealKeys, grant: Grant, clientId: string | undefined) => {
+  if (!(await boundValid(ctx.sql, grant)) || (await legacyRefused(ctx.sql, { p: grant.p, u: grant.u, c: grant.c }))) {
+    return refreshRefused();
+  }
+  if (grant.u === undefined) {
+    return json(200, await issueTokens(keys, grant.p, grant.c, grant));
+  }
+  const name = (await clientNameOf(keys, clientId)) || legacyName(new Date());
+  const row = await exchangeLegacy(ctx.sql, { user: grant.u, pairing: grant.p, client: grant.c, name });
+  if (!row) {
+    return oauthError(400, "invalid_grant", "This refresh token was exchanged already, or the agent was signed out: sign in again");
+  }
+  return json(200, await issueTokens(keys, grant.p, grant.c, grant, { g: row.id, r: row.refresh_seq }));
 };
 
 const exchangeRefresh = async (ctx: StateCtx, keys: SealKeys, body: Record<string, string>) => {
   const grant = await unseal<Grant>(keys, body.refresh_token, "oauth-refresh");
-  if (!grant || grant.e <= now() || !(await boundValid(ctx.sql, grant))) {
-    return oauthError(400, "invalid_grant", "The refresh token expired or is not valid: sign in again");
+  if (!grant || grant.e <= now() || typeof grant.p !== "string") {
+    return refreshRefused();
   }
   if (body.client_id && grant.c !== (await clientTag(body.client_id))) {
     return oauthError(400, "invalid_grant", "The refresh token belongs to another client");
   }
-  return json(200, await issueTokens(keys, grant.p, grant.c, grant));
+  if (grant.g !== undefined) {
+    return typeof grant.g === "string" ? refreshGranted(ctx, keys, grant as Grant & { g: string }) : refreshRefused();
+  }
+  return refreshLegacy(ctx, keys, grant, body.client_id);
 };
 
 const exchangeToken = async (request: Request, ctx: StateCtx, keys: SealKeys) => {
@@ -524,8 +664,8 @@ export const handleOAuth = async (request: Request, ctx: StateCtx): Promise<Resp
   }
   const routes: Record<string, () => Promise<Response>> = {
     "POST /oauth/register": () => registerClient(request, keys),
-    "GET /mcp/oauth/authorize": () => authorizePage(url, keys),
-    "GET /oauth/authorize": () => authorizePage(url, keys),
+    "GET /mcp/oauth/authorize": () => authorizePage(url, keys, ctx, request),
+    "GET /oauth/authorize": () => authorizePage(url, keys, ctx, request),
     "POST /oauth/approve": () => approveClient(request, ctx, keys),
     "POST /oauth/token": () => exchangeToken(request, ctx, keys),
   };

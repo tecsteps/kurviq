@@ -13,6 +13,11 @@
 //   /api/scenes/<id>/short-link   its short link kurviq.com/pub/<name>: with SERVER_STATE
 //                  on the server keeps it; off, it is in D1 here (./pubStore.ts) and the
 //                  server only says the person's role (cloudShortLink)
+//   /api/agents…   the agents an account allowed (SERVER_STATE on): through the Origin check
+//                  here, not the "cloud scenes on" gate (revoke-key needs no account)
+//
+// A server tab (./serverTab.ts, its own cookie) reaches only the routes of its
+// table, signed with kind "server".
 //
 // CLOUD_SCENES (wrangler.jsonc): "off" (default), "owner" (only the accounts
 // in CLOUD_OWNERS), "on" (everyone signed in). Secrets: EDGE_SECRET (shared
@@ -29,6 +34,7 @@ import { backupGrant } from "./driveBackup";
 import { GRANT_HEADER } from "../server/src/driveGrant";
 import { PRIVATE_HEADERS, sendToServer, serverStateOn } from "./serverState";
 import { forgetServerSessionsOf } from "./serverSession";
+import { serverTabUser } from "./serverTab";
 
 import type { Role } from "../server/src/access";
 import type { EdgeUser } from "../server/src/edge";
@@ -49,7 +55,9 @@ export type CloudEnv = AuthEnv & {
 };
 
 /** the scenes, (/api/drive/backup) the Drive backup's setting (./driveBackup.ts), and (/api/account) export, delete and the cloud terms agreed */
-const CLOUD_PATH = /^\/api\/(?:scenes|drive|account)(?:\/|$)/;
+const CLOUD_PATH = /^\/api\/(?:scenes|drive|account|agents)(?:\/|$)/;
+/** the agents an account allowed (online/server/src/agents/agentsApi.ts) */
+const AGENTS_PATH = /^\/api\/agents(?:\/|$)/;
 /** reads anyone may make (the server checks the scene's link access): the public snapshot, a Drive file's public cloud scene */
 const PUBLIC_PATH = /^\/api\/scenes\/(?:[0-9a-f-]{36}\/public|drive\/[\w-]{10,200})$/;
 /** how long the edge keeps a public snapshot (the server says the same in Cache-Control) */
@@ -240,10 +248,19 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   if (foreignChange(request, url, webSocket)) {
     return answer(403, { error: "Only kurviq.com may do this" });
   }
-  const user = await userOf(request, env);
-  if (user === "unknown") {
+  const signedIn = await userOf(request, env);
+  if (signedIn === "unknown") {
     return answer(503, { error: "Kurviq can't check your sign-in right now. Try again in a moment.", offline: true });
   }
+  if (AGENTS_PATH.test(url.pathname)) {
+    return serverStateOn(env) && !webSocket ? forward(request, env, url, signedIn, false) : answer(404, { error: "Not found" });
+  }
+  // no session: maybe a server tab (only the routes of its table)
+  const serverTab = signedIn ? null : await serverTabUser(request, env, url, webSocket);
+  if (serverTab instanceof Response) {
+    return serverTab;
+  }
+  const user = signedIn ?? serverTab;
   const enabled = cloudFor(env, user?.email ?? null) && !!env.CLOUD_ORIGIN && !!env.EDGE_SECRET;
   if (!enabled) {
     return cloudOff(url, user);

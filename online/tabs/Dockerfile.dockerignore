@@ -1,0 +1,6 @@
+# docker build -f online/tabs/Dockerfile online/tabs (the tabs image): only what it needs
+*
+!package.json
+!package-lock.json
+!main.mjs
+!src/

@@ -1031,3 +1031,64 @@
     white-space: nowrap;
   }
 }
+
+// the agents dialog (agentsUI.tsx): one row per agent, its "May work without an open tab" switch and "Sign out"
+.excalidraw .kq-agents {
+  .kq-agents__list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-height: 50vh;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+
+  .kq-agents__item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--default-border-color);
+    border-radius: var(--border-radius-md);
+  }
+
+  .kq-agents__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .kq-agents__text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+
+  .kq-agents__name {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // status only, not clickable
+  .kq-agents__badge {
+    padding: 0 0.45rem;
+    border-radius: 999px;
+    background: var(--color-surface-low, var(--default-bg-color));
+    color: var(--color-gray-60, inherit);
+    font-size: 0.7rem;
+    font-weight: normal;
+  }
+
+  .kq-agents__switch {
+    font-weight: normal;
+  }
+}

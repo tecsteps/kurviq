@@ -11,6 +11,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { openToken, sealToken } from "./driveToken";
+import { isServerSid, serverSidAlive } from "./serverTabSessions";
 import { lockAccountById } from "./store";
 
 import type { Sql } from "./db";
@@ -232,11 +233,17 @@ export const endAllSessions = (sql: Sql, userId: string, now = Date.now()) =>
  * or a change queued, before the sign-out doesn't outlive it.
  */
 export const endedSince = async (sql: Sql, userId: string, signedInAt: number | undefined, sid?: string) => {
+  // a server tab's session (in memory, ./serverTabSessions.ts): alive and this account's, else ended; the account is checked below
+  const server = isServerSid(sid);
+  if (server && !serverSidAlive(sid, { userId })) {
+    return true;
+  }
+  const sessionSid = server ? undefined : sid;
   const [row] = await sql<{ present: boolean; signed_out_at: Date | null; session: boolean }[]>`
     select exists (select 1 from users where id = ${userId}) as present,
            (select signed_out_at from users where id = ${userId}) as signed_out_at,
-           (${sid ?? null}::text is null
-             or exists (select 1 from sessions where id_hash = decode(${sid ?? ""}, 'hex') and user_id = ${userId} and expires_at > now())) as session`;
+           (${sessionSid ?? null}::text is null
+             or exists (select 1 from sessions where id_hash = decode(${sessionSid ?? ""}, 'hex') and user_id = ${userId} and expires_at > now())) as session`;
   return !row?.present || !row.session || (!!row.signed_out_at && (signedInAt ?? 0) < row.signed_out_at.getTime());
 };
 

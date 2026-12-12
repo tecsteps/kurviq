@@ -23,6 +23,8 @@ import { createStore, del, get, keys, set } from "idb-keyval";
 
 import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 import { createStore as createValueStore } from "../externalStore";
+import { IS_SERVER_TAB } from "../serverTabMode";
+import type { ServerTabUser } from "../serverTabMode";
 import { accountKey, cloudSceneSpace, isCloudSceneId, sharedCloudIdOf, spaceAccountOf, isCloudSpace } from "../spaces";
 import { currentSpace, ownSceneList, SPACE_KEY } from "../storage";
 import { FOLDER_COUNT_PROPERTY, folderCountOf, groupSharedFolders } from "./folderAccess";
@@ -264,8 +266,21 @@ const requestToken = async (): Promise<string | null> => {
   return token.value;
 };
 
-/** the current access token, refreshed when it is about to expire */
+/**
+ * The server tab (../serverTabMode.ts) has no Google sign-in: its account
+ * comes from Kurviq's server (GET /api/scenes/me), set here explicitly
+ * (null: the mode stopped). It never asks for a Google token.
+ */
+export const adoptServerTabUser = (user: ServerTabUser | null) => {
+  token = null;
+  setConnection({ user, drive: false, error: null });
+};
+
+/** the current access token, refreshed when it is about to expire (a server tab has none: null, nothing asked) */
 export const getToken = async (): Promise<string | null> => {
+  if (IS_SERVER_TAB) {
+    return null;
+  }
   if (token && token.expiresAt - Date.now() > 5 * 60_000) {
     return token.value;
   }
@@ -338,6 +353,9 @@ tabsChannel?.addEventListener("message", (event) => {
 
 /** ask again who is signed in (another tab may have signed in with another account) */
 export const recheckConnection = () => {
+  if (IS_SERVER_TAB) {
+    return Promise.resolve(state); // its account comes from Kurviq's server (./serverTab.ts)
+  }
   token = null;
   return checkConnection();
 };

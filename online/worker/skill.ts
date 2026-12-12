@@ -26,6 +26,13 @@ they exist only in that browser, and you read and edit them there the same way.
 If a tool answers "Kurviq is not open", ask the user to open ${app} and
 keep the tab open, then try again.
 
+**Without an open tab** (if the user allowed it in Kurviq → Agents; cloud
+scenes only): Kurviq's server opens their scenes for you (\`app_status\` →
+\`serverTab: true\`). Work by scene name; nothing is shown (no
+\`open_scene\`, \`open\`, \`replace\`, local-only, short links, conflict
+tools) and web image URLs aren't fetched (upload them). "Kurviq's server is
+opening your scenes": call again in a few seconds.
+
 **The MCP tools are all you need.** Do everything in Kurviq (read, draw,
 edit, look, save, share, check decks) through them, never by driving the
 app in a browser (no Playwright, Chrome, computer use or screenshots of the

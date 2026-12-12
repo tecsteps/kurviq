@@ -1,19 +1,24 @@
 // Agents on the server (phase 6): the agent sign-in (./oauth.ts), the remote
 // MCP (./mcp.ts) and the browsers' tabs connected to their pairing
 // (./pairing.ts, the WebSocket /live/<key>). One hub per process: the
-// pairings live in this process's memory.
+// pairings live in this process's memory. Server tabs (./serverTabs.ts) join
+// with /live/server and their own cookie (../serverTabSessions.ts).
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { serverTabCookieName } from "../serverTabRoutes";
+import { serverTabSessionOfToken } from "../serverTabSessions";
 import { sessionOfRequest, sidOf } from "../sessions";
 import { readCookie } from "../web";
 import { setWidgetSource } from "./fsShim";
+import { serverTabAccount } from "./grants";
 import { handleMcpRoute } from "./mcp";
 import { AGENT_KEY_RE, handleOAuth, pairingName } from "./oauth";
 import { PairingHub, SocketCaps } from "./pairing";
+import { httpTabsControl, ServerTabs } from "./serverTabs";
 
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -28,18 +33,49 @@ const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const LIVE = /^\/live\/([^/?]+)$/;
 
 let hub: PairingHub | null = null;
+let tabs: ServerTabs | null = null;
 let sockets: WebSocketServer | null = null;
 const caps = new SocketCaps();
 
-/** the process's pairings (made on first use, with this server's build and address) */
+/** the process's pairings and server tabs (made on first use, with this server's build and address) */
 export const hubOf = (ctx: StateCtx) => {
   if (!hub) {
-    hub = new PairingHub({ appUrl: ctx.config.publicOrigin });
+    hub = new PairingHub({
+      appUrl: ctx.config.publicOrigin,
+      serverTabs: {
+        connected: (account) => tabs?.connected(account),
+        closed: (account) => tabs?.closed(account),
+        used: (account) => tabs?.used(account),
+        outdated: (account) => tabs?.restart(account) ?? Promise.resolve(false),
+      },
+    });
+    const { config } = ctx;
+    tabs = new ServerTabs({
+      hub,
+      control: config.tabsSecret ? httpTabsControl(config.tabsUrl, config.tabsSecret) : null,
+      mode: config.serverTab ?? "off",
+      owners: config.serverTabOwners ?? [],
+      max: config.serverTabMax ?? 2,
+      ...(config.serverTabIdleMs ? { idleMs: config.serverTabIdleMs } : {}),
+      eligible: (userId) => serverTabAccount(ctx.sql, userId),
+    });
     // the upstream tools' widget: next to the bundle, else Kurviq's static copy
     setWidgetSource(path.dirname(fileURLToPath(import.meta.url)), ctx.config.publicOrigin);
   }
   return hub;
 };
+
+/** the process's server tabs */
+export const serverTabsOf = (ctx: StateCtx) => {
+  hubOf(ctx);
+  return tabs!;
+};
+
+/** the server tab of an account stops (signed out everywhere, the account deleted); none before the first use */
+export const stopServerTab = (userId: string, reason = "ended") => tabs?.stop(userId, reason) ?? false;
+
+/** the server tabs are checked again: one whose account has no live sign-in (or allowed grant) any more stops */
+export const recheckServerTabs = () => tabs?.recheckAll() ?? Promise.resolve();
 
 /** the tab sockets of a session that ended, or of an account signed out everywhere, close (none before the first pairing) */
 export const closeAgentTabs = (which: { sid?: string; account?: string }) => hub?.closeTabs(which);
@@ -48,7 +84,7 @@ export const closeAgentTabs = (which: { sid?: string; account?: string }) => hub
 export const agentSessionIds = () => hub?.sessionIds() ?? new Set<string>();
 
 /** /oauth/*, /.well-known/oauth-*, /mcp… : null for other requests */
-export const handleAgentRoutes: WebHandler = async (request, ctx) => (await handleOAuth(request, ctx)) ?? handleMcpRoute(request, ctx, hubOf(ctx));
+export const handleAgentRoutes: WebHandler = async (request, ctx) => (await handleOAuth(request, ctx)) ?? handleMcpRoute(request, ctx, hubOf(ctx), serverTabsOf(ctx));
 
 /** the sign-in from before the switch (../signIn.ts LEGACY_COOKIE): taken over at the tab's next token request */
 const LEGACY_COOKIE = "kq_google";
@@ -104,6 +140,49 @@ const refuse = (socket: Duplex, status: number, text: string) => {
   socket.destroy();
 };
 
+/**
+ * /live/server: a server tab's pairing socket, with its own cookie (no key, no
+ * `expect`): its session (in memory) names the account; a second socket of
+ * the same session replaces the first.
+ */
+const serverTabUpgrade = async (ctx: StateCtx, req: IncomingMessage, socket: Duplex, head: Buffer, identity: () => Promise<EdgeIdentity | null>) => {
+  const id = await identity();
+  if (!id) {
+    refuse(socket, 401, "Unauthorized");
+    return;
+  }
+  if (req.headers.origin !== ctx.config.publicOrigin) {
+    refuse(socket, 403, "Forbidden");
+    return;
+  }
+  const request = new Request(ctx.config.publicOrigin, { headers: req.headers.cookie ? { Cookie: req.headers.cookie } : {} });
+  const session = serverTabSessionOfToken(readCookie(request, serverTabCookieName(ctx.config.publicOrigin)));
+  const server = serverTabsOf(ctx);
+  if (!session || !server.accounts().includes(session.user)) {
+    refuse(socket, 401, "Unauthorized");
+    return;
+  }
+  const release = caps.take(id.ip || "unknown");
+  if (!release) {
+    refuse(socket, 429, "Too Many Requests");
+    return;
+  }
+  socket.once("close", release);
+  sockets ??= new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  const pairings = hubOf(ctx);
+  sockets.handleUpgrade(req, socket, head, (ws) => {
+    ws.once("close", release);
+    const tab = pairings.attachServer(session.user, ws);
+    ws.on("message", (data, binary) => {
+      if (!binary) {
+        tab.message(data.toString());
+      }
+    });
+    ws.on("close", () => tab.close());
+    ws.on("error", () => ws.terminate());
+  });
+};
+
 /** the WebSocket of a Kurviq tab to its agent pairing (/live/<key>): true when it was this route (answered or refused) */
 export const agentUpgrade = async (
   ctx: StateCtx,
@@ -113,6 +192,10 @@ export const agentUpgrade = async (
   identity: () => Promise<EdgeIdentity | null>,
 ): Promise<boolean> => {
   const url = new URL(req.url ?? "/", ctx.config.publicOrigin);
+  if (url.pathname === "/live/server") {
+    await serverTabUpgrade(ctx, req, socket, head, identity);
+    return true;
+  }
   const live = LIVE.exec(url.pathname);
   if (!live) {
     return false;

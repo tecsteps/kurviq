@@ -32,12 +32,17 @@ export const serverStateOn = (env: ServerStateEnv) => env.SERVER_STATE === "on" 
 /** Kurviq's own cookies: the session (__Host-kq, kq on a local http:// server), the sign-in before phase 6 (kq_google), a sign-in under way */
 const KURVIQ_COOKIES = new Set(["__Host-kq", "kq", "kq_google", "kq_oauth_state"]);
 
-/** only Kurviq's cookies go to the server (a cookie set by anything else on kurviq.com stays here) */
-export const kurviqCookies = (header: string | null) =>
+/** a server tab's pairing socket (online/server/src/agents/routes.ts): its own cookie goes along, no other */
+const SERVER_TAB_SOCKET = "/live/server";
+/** a server tab's cookie (./serverTab.ts): it goes to the server only with its socket, /live/server */
+const SERVER_TAB_COOKIES = new Set(["__Host-kqs", "kqs"]);
+
+/** only Kurviq's cookies go to the server (a cookie set by anything else on kurviq.com stays here); `serverTab`: only the server tab's */
+export const kurviqCookies = (header: string | null, serverTab = false) =>
   (header ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => KURVIQ_COOKIES.has(part.slice(0, part.indexOf("="))))
+    .filter((part) => (serverTab ? SERVER_TAB_COOKIES : KURVIQ_COOKIES).has(part.slice(0, part.indexOf("="))))
     .join("; ");
 
 /**
@@ -151,7 +156,7 @@ export const toServer = async (env: ServerStateEnv, request: Request, { ip = "",
   if (isDevOrigin(env.DEV_ORIGIN) && headers.get("Origin") === url.origin) {
     headers.set("Origin", env.DEV_ORIGIN!);
   }
-  const cookies = kurviqCookies(request.headers.get("Cookie"));
+  const cookies = kurviqCookies(request.headers.get("Cookie"), url.pathname === SERVER_TAB_SOCKET);
   if (cookies) {
     headers.set("Cookie", cookies);
   } else {
@@ -177,7 +182,7 @@ export const callServer = (env: ServerStateEnv, path: string, body?: unknown, { 
  * forwarded as they are). /internal/* is never among them.
  */
 const FORWARDED_SIGN_IN = /^\/(?:auth\/(?:login|callback|token|logout)$|oauth\/|\.well-known\/(?:oauth-|openid-configuration))/;
-const FORWARDED_OTHER = /^\/(?:mcp(?:\/|$)|live\/[A-Za-z0-9_-]{32}$|api\/feedback\/?$|api\/pub(?:\/|$))/;
+const FORWARDED_OTHER = /^\/(?:mcp(?:\/|$)|live\/(?:[A-Za-z0-9_-]{32}|server)$|api\/feedback\/?$|api\/pub(?:\/|$))/;
 export const FORWARDED_PATH = { test: (path: string) => FORWARDED_SIGN_IN.test(path) || FORWARDED_OTHER.test(path) };
 
 /**

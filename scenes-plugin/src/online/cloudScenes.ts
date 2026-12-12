@@ -11,6 +11,7 @@ import { isCloudSpace } from "../spaces";
 import { connection, driveScenes, prepareSceneSave } from "./drive";
 
 import type { RemoteInfo, RemoteScene } from "../api";
+import type { SavePin } from "../homes/cloud";
 
 export const cloudScenes = {
   list: async (refresh = false): Promise<{ scenes: RemoteScene[]; remote: RemoteInfo }> => {
@@ -21,14 +22,16 @@ export const cloudScenes = {
     };
   },
 
-  load: async (name: string, version?: string) => {
-    const content = await cloudHome.load(name, version);
-    return { json: content.json, md5: content.version };
+  /** id: the scene's, to save an edit of it to that scene (pin) */
+  load: async (name: string, version?: string): Promise<{ json: string; md5: string; id?: string }> => {
+    const content = await cloudHome.loadWithId(name, version);
+    return { json: content.json, md5: content.version, id: content.id };
   },
 
-  save: async (name: string, given: string, base?: string, source?: string) => {
+  /** pin: an agent's edit goes to the scene it read (id), under its request's batch id (sent again, stored once) */
+  save: async (name: string, given: string, base?: string, source?: string, pin?: SavePin) => {
     const json = await prepareSceneSave(name, given, source);
-    const saved = await cloudHome.save(name, json, base, source);
+    const saved = pin ? await cloudHome.savePinned(name, json, base, source, pin) : await cloudHome.save(name, json, base, source);
     return { md5: saved.version, driveRevision: null as string | null, changed: saved.changed };
   },
 

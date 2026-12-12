@@ -20,6 +20,8 @@ browser ──https──▶ Cloudflare (kurviq.com, Worker online/worker)
     backup   node server.mjs --backup   hourly pg_dump | age → R2 (through the Worker)
     migrate  node server.mjs --migrate  one-shot, before app and jobs start
     db       postgres:17-alpine, data in /opt/kurviq/pgdata
+    tabs        Chromium + control API :8091  server tabs (profile "tabs", see "Server tabs")
+    tabs-proxy  CONNECT proxy :3128          the tabs' only way out (kurviq.com:443)
 ```
 
 - **R2** (EU): `kurviq-files` (images `f/<sha256>`, snapshots `snap/` 30 days,
@@ -49,6 +51,7 @@ log, 2026-12-11).
 | Worker secrets (`wrangler secret put`) | `EDGE_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `CLOUD_OWNERS` (emails, comma separated) |
 | `/opt/kurviq/.env`, optional (not secret) | `GOOGLE_API_BASE`: where the Drive import asks Google who owns a file (default `https://www.googleapis.com`, right for production; local tests: `http://localhost:8790/fake-google`). The import sends the user's Google access token per request (`X-Google-Token`); it is never stored or logged |
 | `/opt/kurviq/.env`, the Drive backup | `DRIVE_TOKEN_KEY` (base64 of 32 random bytes: `openssl rand -base64 32`; app and jobs seal / open the Google refresh tokens of users who turned the backup on), `GOOGLE_CLIENT_SECRET` (the Worker's OAuth client secret, jobs only: they refresh the access tokens). `GOOGLE_CLIENT_ID` defaults to the public id in `online/google.json`. Without `DRIVE_TOKEN_KEY` the backup can't be turned on; without the client secret the jobs don't run it |
+| `/opt/kurviq/.env`, server tabs | `TABS_SECRET` (`openssl rand -hex 32`; app and tabs share it: the bearer of the tabs' control API), `COMPOSE_PROFILES=tabs` (turns the services on), `SERVER_TAB` (`off` / `owner` / `on`), `SERVER_TAB_OWNERS` (emails for `owner`, comma separated), optional `SERVER_TAB_MAX` / `TABS_MAX` (default 2). See "Server tabs" |
 | GitHub secret | `KURVIQ_BACKUP_AGE_IDENTITY` (restore drill) |
 | password manager | the age identity (`AGE-SECRET-KEY-…`): **without it no backup can be read** |
 | repo `.env` (local, never committed) | copies of all of the above as `KURVIQ_*` |
@@ -80,7 +83,10 @@ no scene is lost.
 2. On the server, `kurviq-deploy.timer` runs `/opt/kurviq/kurviq-deploy.sh`
    every 2 minutes: if `server-release` moved, it builds the image from the
    public repo (`docker build -f online/server/Dockerfile`), runs `migrate`,
-   then `docker compose up -d` (app and jobs restart; tabs reconnect).
+   then `docker compose up -d` (app and jobs restart; tabs reconnect). With
+   `COMPOSE_PROFILES=tabs` it also builds the tabs image
+   (`online/tabs/Dockerfile`), and rebuilds it weekly ("Server tabs").
+   Changes in `online/tabs/` move `server-release` too.
 3. Check: `ssh kurviq-1 'cd /opt/kurviq && docker compose exec -T app wget -qO- localhost:8080/api/health'`
    shows `"build"` = the first 12 characters of the commit
    (`https://kurviq.com/api/health` only says `{"ok":true}`); the deploy log
@@ -400,6 +406,136 @@ select key, attempts, last_error, run_after from jobs where kind = 'account-clea
   good): revoke by hand if possible, then acknowledge it by deleting its row
   (`delete from jobs where key = '…'`).
 
+## Server tabs
+
+Agents without an open Kurviq tab work through a **server tab**: the real app
+(`https://kurviq.com/?server-tab=1`) in a headless Chromium on this server,
+signed in with its own short-lived cookie `__Host-kqs` (concept:
+`specs/2026-12-12-server-tab-concept.md`). The app's hub starts and stops them;
+nothing about them is stored on disk.
+
+**What runs** (compose profile `tabs`, one image `kurviq-tabs:<commit>` from
+`online/tabs/Dockerfile`: Debian bookworm-slim, Node 22, Debian's `chromium`,
+Noto / CJK / colour-emoji / Liberation fonts):
+
+- `tabs` (`node main.mjs`): one Chromium process, one isolated browser context
+  per server tab (`TABS_MAX`, default 2), and the control API on `tabs:8091`
+  that only `app` calls (`Authorization: Bearer $TABS_SECRET`: `POST /tabs`,
+  `DELETE /tabs/<id>`, `DELETE /tabs`, `GET /health`). The page's URL is fixed
+  from `PUBLIC_ORIGIN`; the service worker is blocked; the user agent is
+  Chromium's headless one plus ` KurviqServerTab` (not counted in the
+  statistics). It logs counts and error kinds only, never cookies, URLs,
+  emails or scene data. Only on the network `tabs` (`internal: true`: no
+  gateway, no internet, no host, no metadata service). Limits: 2 GB, 1.5 CPUs,
+  `cpu_shares` 256 (app and db win under load), `/dev/shm` 512 MB, `/tmp` a
+  512 MB tmpfs (inside the memory limit), read-only root fs, no capabilities,
+  `no-new-privileges`, no core dumps, `init`. **Chromium's sandbox stays on**:
+  the seccomp profile `online/tabs/chromium-seccomp.json` is Docker's default
+  (moby/profiles `seccomp/v0.3.0`, its last rule says so) plus `clone`,
+  `unshare`, `chroot` for the sandbox's user namespaces; compose reads it from
+  `/opt/kurviq/src/online/tabs/` (the checkout of the release).
+- `tabs-proxy` (`node main.mjs proxy`, same image): the browser's only way
+  out (`--proxy-server=http://tabs-proxy:3128`, loopback included). Only
+  `CONNECT kurviq.com:443` (`TABS_PROXY_ALLOW`), never an IP literal, and only
+  when every address the name resolves to is public; it connects to the
+  address it checked. Plain HTTP proxying is refused. On `tabs` and the
+  default network; 128 MB, 0.5 CPU. Logs refusal counts every 10 minutes.
+
+**Turning them on** (in this order; each step works without the next):
+
+1. Once by hand, the new deploy script (it builds and prunes both images and
+   keeps working without the profile). A release never replaces it:
+   ```bash
+   ssh kurviq-1 'cd /opt/kurviq && git -C src fetch --quiet origin main \
+     && git -C src show origin/main:online/server/deploy/kurviq-deploy.sh > kurviq-deploy.sh.new \
+     && diff kurviq-deploy.sh kurviq-deploy.sh.new'
+   # read the diff (this script runs as root), then:
+   ssh kurviq-1 'cd /opt/kurviq && install -m 755 kurviq-deploy.sh.new kurviq-deploy.sh && rm kurviq-deploy.sh.new'
+   ```
+   Without `COMPOSE_PROFILES=tabs` the new script does exactly what the old
+   one did (plus pruning `kurviq-tabs` images, of which there are none).
+2. `TABS_SECRET=$(openssl rand -hex 32)` into `/opt/kurviq/.env` (and the
+   repo's local `.env` as `KURVIQ_TABS_SECRET`).
+3. The release with the services (compose.yaml), as usual.
+4. `COMPOSE_PROFILES=tabs` into `.env`. The next timer run (≤ 2 min) builds
+   `kurviq-tabs` (the first build takes a few minutes: Chromium and fonts) and
+   starts `tabs` and `tabs-proxy`; or at once: `/opt/kurviq/kurviq-deploy.sh`.
+5. `SERVER_TAB=owner` and `SERVER_TAB_OWNERS=<owner's email>` into `.env`, then `docker compose --env-file .env up -d app`
+   (with the exports of "Compose commands by hand"). `on` after a week without
+   problems and a load test.
+
+Check after a start (exports of "Compose commands by hand" first):
+
+```bash
+docker compose ps tabs tabs-proxy
+docker compose exec -T tabs node -e "fetch('http://127.0.0.1:8091/health',{headers:{authorization:'Bearer '+process.env.TABS_SECRET}}).then(r=>r.text()).then(console.log)"
+docker compose logs --tail 50 tabs tabs-proxy     # "[tabs] browser up", no "cannot start"
+```
+
+If Chromium can't start its sandbox ("No usable sandbox!" in the tabs log):
+Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
+(`sysctl kernel.apparmor_restrict_unprivileged_userns`). Check with
+`docker compose exec tabs chromium --headless --dump-dom about:blank`. Fix in
+this order: an AppArmor profile for the container that allows `userns`
+(`security_opt: apparmor=<profile>`), else the sysctl set to 0 on the host.
+Never `--no-sandbox` without a decision written here.
+
+**Secrets**: `TABS_SECRET` only (in `.env`; app and tabs). The cookies of
+server tabs live in the hub's memory and Chromium's (tmpfs); a restart of
+`app` resets all tabs (`DELETE /tabs`), a restart of `tabs` ends them (the hub
+sees the sockets close).
+
+**Chromium updates**: the deploy script rebuilds the tabs image with a fresh
+`apt-get` once per ISO week (`APT_WEEK`, `/opt/kurviq/tabs-week`), even
+without a release, and restarts only `tabs` and `tabs-proxy`. A failed build
+keeps the running image (retried every 2 minutes; the deploy log says so).
+Chromium advisories: the owner watches Debian's `chromium` security
+announcements (DSA); for an urgent fix, `rm /opt/kurviq/tabs-week` and run the
+deploy script.
+
+**Monitoring**: `docker stats --no-stream` (`tabs` should stay well below
+2 GB with 2 tabs; `app` and `db` must not lose CPU), the health call above
+(`tabs` = open server tabs), `docker compose logs tabs tabs-proxy` (tab
+start failures, browser restarts, proxy refusals by reason). A refused
+`address` or `not-allowed` count that grows means a page tried to leave the
+allowlist: look at what agents did at that time.
+
+**Turning them off / rollback**: `SERVER_TAB=off` + `up -d app` stops new
+server tabs (agents fall back to "open Kurviq"). `COMPOSE_PROFILES` without
+`tabs`, then `docker compose --env-file .env up -d --remove-orphans` removes
+the services. A code rollback (`pin`) works as before: the last 3 tabs
+images are kept too; grants stay enforced (the migration only adds, older
+code never serves agents without a tab).
+
+**Cloudflare**: every server tab comes from this server's IP with a headless
+user agent. Before `SERVER_TAB=owner`, check that Bot Fight Mode / the WAF
+don't challenge it (security events for 94.130.181.173); if they do, add a WAF
+skip rule for this IP (Security → WAF → custom rules → Skip). All tabs share
+the per-IP live socket cap (60).
+
+**Locally** (e2e, by hand): `cd online/tabs && npm ci`, then
+`node online/tabs/run-local.mjs` starts the control API on
+`127.0.0.1:8091` with the local Chrome (`CHROME`, as the e2e scripts) against
+`PUBLIC_ORIGIN` (default `http://localhost:8790`, wrangler dev: the cookie is
+`kqs` there) and prints `TABS_URL`; give the server the same `TABS_SECRET`
+(default: a fixed local-only value it prints). Without the proxy by default
+(the proxy refuses localhost by design); `--proxy` adds it, for a public https
+origin only. The e2e `scenes-plugin/test/e2e/server-tab.mjs` starts the
+tabs service itself (in its process, on `TABS_PORT`; no run-local.mjs at the
+same time); give the server `SERVER_TAB=on`, `TABS_URL`, `TABS_SECRET` and,
+for its idle step, a short `SERVER_TAB_IDLE_S` (default 600 s; tests only).
+The image itself:
+
+```bash
+docker build --build-arg APT_WEEK=$(date -u +%G-%V) -f online/tabs/Dockerfile -t kurviq-tabs:local online/tabs
+docker network create --internal kq-tabs-test && docker network create kq-tabs-out
+docker run -d --rm --name kq-proxy --network kq-tabs-out kurviq-tabs:local node main.mjs proxy
+docker network connect kq-tabs-test kq-proxy
+docker run --rm --network kq-tabs-test --init --read-only --tmpfs /tmp:size=512m --shm-size 512m --cap-drop ALL \
+  --security-opt no-new-privileges:true --security-opt seccomp=online/tabs/chromium-seccomp.json \
+  kurviq-tabs:local chromium --headless --proxy-server=http://kq-proxy:3128 --proxy-bypass-list='<-loopback>' --dump-dom https://kurviq.com/about
+```
+
 ## Monitoring
 
 - `https://kurviq.com/api/health`: 200 `{"ok":true}` or 503 `{"ok":false}`
@@ -408,7 +544,8 @@ select key, attempts, last_error, run_after from jobs where kind = 'account-clea
   setup, an account cleanup step that keeps failing) and the build, rooms and sockets:
   on the server, `docker compose exec app wget -qO- localhost:8080/api/health`. An external monitor checks it every 5 minutes and mails the owner.
 - `docker stats --no-stream` for memory per container (limits in
-  `online/server/deploy/compose.yaml`).
+  `online/server/deploy/compose.yaml`); the server tabs: "Server tabs",
+  Monitoring.
 
 ## Setup from scratch (done once, kept for reference)
 

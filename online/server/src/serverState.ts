@@ -6,6 +6,7 @@
 //
 //   /auth/*                       sign-in, sessions (./signIn.ts)
 //   /internal/session, /internal/logout-all   the Worker asks who a session is (./signIn.ts)
+//   /internal/server-session      who a server tab is (./serverTabSessions.ts)
 //   /oauth/*, /.well-known/oauth-*, /mcp…, /live/<key>   agents (./agents/routes.ts)
 //   /api/feedback, /api/pub…, /internal/contact, /internal/pub/…   (./feedbackRoutes.ts)
 //   /internal/stats/…             the Worker's counts and the day's key (./statsRoutes.ts)
@@ -15,6 +16,7 @@
 
 import { handleAgentRoutes } from "./agents/routes";
 import { handleFeedbackRoutes } from "./feedbackRoutes";
+import { handleServerSessionRoute } from "./serverTabSessions";
 import { handleSignIn } from "./signIn";
 import { handleStatsRoutes } from "./statsRoutes";
 import { sendResponse, toRequest } from "./web";
@@ -39,11 +41,11 @@ export type StateCtx = {
 /** a route: the answer, or null when the request isn't its own */
 export type WebHandler = (request: Request, ctx: StateCtx) => Promise<Response | null>;
 
-const HANDLERS: WebHandler[] = [handleSignIn, handleAgentRoutes, handleFeedbackRoutes, handleStatsRoutes];
+const HANDLERS: WebHandler[] = [handleSignIn, handleServerSessionRoute, handleAgentRoutes, handleFeedbackRoutes, handleStatsRoutes];
 
 /** the paths served here (anything else goes on to the scene API): sign-in and agents, the APIs */
 const SIGN_IN_PATH = /^\/(?:auth\/|oauth\/|\.well-known\/(?:oauth-|openid-)|mcp(?:\/|$))/;
-const API_PATH = /^\/(?:api\/feedback\/?$|api\/pub(?:\/|$)|internal\/(?:session|logout-all|stats|contact|pub)(?:\/|$))/;
+const API_PATH = /^\/(?:api\/feedback\/?$|api\/pub(?:\/|$)|internal\/(?:session|server-session|logout-all|stats|contact|pub)(?:\/|$))/;
 export const STATE_PATH = { test: (path: string) => SIGN_IN_PATH.test(path) || API_PATH.test(path) };
 
 /** true when the request was one of these routes (answered) */

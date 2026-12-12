@@ -34,6 +34,7 @@ import {
   setConsent,
   sharedWithAccount,
 } from "./accountStore";
+import { exportGrants } from "./agents/grants";
 import { HttpError, json, logSafe, readJson } from "./http";
 import { MAX_IMAGE_BYTES } from "./scenesJson";
 import { servedSceneFile } from "./sceneFile";
@@ -196,6 +197,8 @@ const writeExport = async (ctx: Ctx, me: UserRow, res: ServerResponse, scenes: A
     sharedWithMe: await sharedWithAccount(ctx.sql, me.id),
     driveBackup: drive.backup && { on: drive.backup.backup === "own", since: iso(drive.backup.backup_since), folderId: drive.backup.folder_id },
     driveImports: drive.imports.map((row) => ({ name: row.name, driveFileId: row.drive_file_id, status: row.status, detail: row.detail, at: iso(row.at) })),
+    // the agents allowed for the account (./agents/grants.ts): name, from where, when, whether without a tab
+    agents: await exportGrants(ctx.sql, me.id),
   };
   await zip.add("account.json", Buffer.from(JSON.stringify(about, null, 2)), now);
   await zip.finish();
@@ -207,6 +210,8 @@ export const confirmsAccount = (typed: unknown, email: string) => typeof typed =
 /** the account routes' context: `revokeGrant` reads the account's grant at Google before a deletion, its answer revokes it after (./signIn.ts grantRevokerOf) */
 export type AccountCtx = Ctx & {
   revokeGrant?: (userId: string) => Promise<() => Promise<boolean>>;
+  /** the account is gone: its server tab stops (./agents/serverTabs.ts; its agent grants went with its row) */
+  accountDeleted?: (userId: string) => void;
   snapshots?: Ctx["snapshots"] & { removeSnapshot?: (sceneId: string) => Promise<void> };
 };
 
@@ -288,6 +293,7 @@ export const deleteAccount = async (ctx: AccountCtx, me: UserRow) => {
   }
   // its tabs in any scene (others' too, link access included) stop for good (4403 is final in the app)
   ctx.rooms.closeUser(me.id, 4403, "This account was deleted");
+  ctx.accountDeleted?.(me.id);
   const failed: string[] = [];
   for (const scene of plan.scenes) {
     ctx.rooms.drop(scene.id, "This scene was deleted");

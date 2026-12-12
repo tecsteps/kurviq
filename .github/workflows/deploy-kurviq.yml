@@ -72,7 +72,7 @@ jobs:
           for i in $(seq 1 30); do curl -fs localhost:18080/api/health >/dev/null && break; sleep 1; done
           SERVER=http://localhost:18080 node online/server/test/smoke.mjs
 
-  # moves server-release to this commit when the server's code differs from the released one;
+  # moves server-release to this commit when the server's code (or the tabs service's, online/tabs) differs from the released one;
   # runs no code from the repository (only git), so the write token meets no dependency
   release-server:
     needs: server
@@ -89,7 +89,7 @@ jobs:
       - name: Release the server (only when its code changed)
         run: |
           if git fetch --quiet origin server-release 2>/dev/null \
-            && [ -z "$(git diff --name-only FETCH_HEAD HEAD -- online/server scenes-mcp scripts/setup.mjs online/worker/skill.ts online/google.json scenes-plugin/src/online/frames.ts scenes-plugin/src/online/pubName.ts)" ]; then
+            && [ -z "$(git diff --name-only FETCH_HEAD HEAD -- online/server online/tabs scenes-mcp scripts/setup.mjs online/worker/skill.ts online/google.json scenes-plugin/src/online/frames.ts scenes-plugin/src/online/pubName.ts)" ]; then
             echo "server unchanged since the released commit: no release"
           else
             git push --force origin HEAD:refs/heads/server-release

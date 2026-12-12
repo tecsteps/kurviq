@@ -6,6 +6,7 @@
 // in the agent's URL (https://kurviq.com/mcp/<key>), is refused.
 
 import { createStore } from "../externalStore";
+import { IS_SERVER_TAB } from "../serverTabMode";
 import { accountKey, sharedCloudIdOf, spaceAccountOf } from "../spaces";
 import { currentSpace } from "../storage";
 
@@ -152,6 +153,22 @@ window.addEventListener("storage", (event) => {
   }
 });
 
+/**
+ * The agent socket's address: /live/<key>?tab=…&expect=… for a user's tab,
+ * /live/server for a server tab (its cookie says who it is: no key, no
+ * expect). null: no socket (no key, or the account isn't confirmed).
+ */
+export const liveUrlOf = (origin: string, tab: string, key: string | null, linked: string | null, server: boolean) => {
+  if (linked === null) {
+    return null;
+  }
+  const base = origin.replace(/^http/, "ws");
+  if (server) {
+    return `${base}/live/server`;
+  }
+  return key ? `${base}/live/${key}?tab=${encodeURIComponent(tab)}&expect=${encodeURIComponent(expectedAccount(linked))}` : null;
+};
+
 export const pairing = {
   subscribe: keyStore.subscribe,
   getKey: keyStore.get,
@@ -168,18 +185,21 @@ export const pairing = {
   remove: () => write(null),
   /** what agents add: they sign in there */
   mcpUrl: () => `${window.location.origin}/mcp`,
-  /** the key and the account a socket is for: a new one when either changes */
+  /**
+   * The key and the account a socket is for: a new one when either changes.
+   * A server tab (../serverTabMode.ts) has no key: its session cookie is its
+   * pairing (/live/server), once its account is known.
+   */
   linkId: () => {
+    if (IS_SERVER_TAB) {
+      return account === null ? null : `server|${account}`;
+    }
     const key = keyStore.get();
     return key && account !== null ? `${key}|${account}` : null;
   },
-  liveUrl: (tab: string) => {
-    const key = keyStore.get();
-    if (!key || account === null) {
-      return null;
-    }
-    return `${window.location.origin.replace(/^http/, "ws")}/live/${key}?tab=${encodeURIComponent(tab)}&expect=${encodeURIComponent(expectedAccount(account))}`;
-  },
+  /** a socket is wanted at all: agent access is on here (a key), or a server tab's account is known */
+  canLink: () => (IS_SERVER_TAB ? account !== null : !!keyStore.get()),
+  liveUrl: (tab: string) => liveUrlOf(window.location.origin, tab, IS_SERVER_TAB ? null : keyStore.get(), account, IS_SERVER_TAB),
   /**
    * The socket closed (refused, or lost): who is signed in is asked again
    * before the next attempt, so a sign-in that expired or was revoked

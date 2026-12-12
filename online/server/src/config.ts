@@ -36,7 +36,20 @@ export type Config = {
   cookieKeyPrevious: string | null;
   /** usage statistics (./stats.ts): counted only when "on" */
   statsEnabled: boolean;
+  /** server tabs (./agents/serverTabs.ts): "off" (default), "owner" (only SERVER_TAB_OWNERS), "on" */
+  serverTab: "off" | "owner" | "on";
+  /** SERVER_TAB "owner": the accounts' emails (comma separated, lower case) */
+  serverTabOwners: string[];
+  /** at most this many server tabs at once (SERVER_TAB_MAX, default 2) */
+  serverTabMax: number;
+  /** a server tab unused this long stops (SERVER_TAB_IDLE_S, default 600 s; tests shorten it) */
+  serverTabIdleMs: number;
+  /** the tabs service's control API (TABS_URL) and its bearer secret (TABS_SECRET; unset: no server tabs) */
+  tabsUrl: string;
+  tabsSecret: string | null;
 };
+
+const serverTabMode = (value: string | undefined): Config["serverTab"] => (value === "on" || value === "owner" ? value : "off");
 
 export const loadConfig = (): Config => ({
   port: Number(process.env.PORT ?? 8080),
@@ -54,4 +67,13 @@ export const loadConfig = (): Config => ({
   cookieKey: process.env.COOKIE_KEY || null,
   cookieKeyPrevious: process.env.COOKIE_KEY_PREVIOUS || null,
   statsEnabled: process.env.STATS_ENABLED === "on",
+  serverTab: serverTabMode(process.env.SERVER_TAB),
+  serverTabOwners: (process.env.SERVER_TAB_OWNERS ?? "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+  serverTabMax: Math.max(1, Math.min(20, Number(process.env.SERVER_TAB_MAX) || 2)),
+  serverTabIdleMs: Math.max(5, Math.min(86_400, Number(process.env.SERVER_TAB_IDLE_S) || 600)) * 1000,
+  tabsUrl: process.env.TABS_URL || "http://tabs:8091",
+  tabsSecret: process.env.TABS_SECRET || null,
 });

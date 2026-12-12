@@ -28,6 +28,8 @@ export const LIMITS = {
   export: { rate: 10 / HOUR, burst: 10, message: "You downloaded your scenes many times in the last hour: try again later" },
   /** DELETE /api/account (a wrong confirmation counts too) */
   deleteAccount: { rate: 5 / HOUR, burst: 5, message: "Too many tries: try again in an hour" },
+  /** POST /api/agents/revoke-key, per client address (no account needed) */
+  revokeKey: { rate: 30 / HOUR, burst: 30, message: "Too many tries: try again later" },
 } as const;
 
 export type LimitKind = keyof typeof LIMITS;

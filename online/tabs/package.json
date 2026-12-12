@@ -1,0 +1,17 @@
+{
+  "name": "kurviq-tabs",
+  "private": true,
+  "type": "module",
+  "description": "Kurviq's server tabs on kurviq-1: the real app in a headless Chromium for agents without an open tab, and the CONNECT proxy that is its only way out (docs/server/RUNBOOK.md, \"Server tabs\")",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node main.mjs",
+    "proxy": "node main.mjs proxy",
+    "local": "node run-local.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "26.1.0"
+  }
+}

@@ -23,6 +23,7 @@ import { BASE_URL, IS_ONLINE, TAB_ID, agentRelay } from "./api";
 import { IDLE_PUSH_MS, scenesController } from "./controller";
 import { penRefusal } from "./online/pen";
 import {
+  adoptServerTabUser,
   connection,
   claimPubName,
   spaceAccount,
@@ -59,7 +60,7 @@ import { renderScene } from "./render";
 import { applyMarkdown } from "./richText/agent";
 import { layoutRich } from "./richText/layout";
 import { docFromMarkdown, plainOf } from "./richText/model";
-import { getCheckpoint, setCheckpoint } from "./storage";
+import { currentSpace, getCheckpoint, setCheckpoint } from "./storage";
 import { addFont, customFonts, fontFamilyValue, fontFromGoogle, registerSceneFonts } from "./fonts";
 import { fillFiles, leanScene } from "./leanFiles";
 import { editsRunning, getPayload, keepPayload, onceForRequest } from "./agentRequests";
@@ -68,6 +69,8 @@ import { createReceiver, sendMessage } from "./online/frames";
 import { needsConversion } from "../../scenes-mcp/convert.mjs";
 import { PSEUDO_TYPES, commentsOnly } from "../../scenes-mcp/agentEdits.mjs";
 import { OUTDATED_MESSAGE, checkServerBuild } from "./online/version";
+import { IS_SERVER_TAB, SERVER_TAB_INFO, serverTabRefusal } from "./serverTabMode";
+import { serverTabOf } from "./online/serverTab";
 
 import { pairing } from "./online/pairing";
 import { serveRequest } from "./online/tabServer";
@@ -677,8 +680,40 @@ const sharedFolderStatus = async () => {
   }
 };
 
+/** app_status of a server tab: its account's own cloud scenes, as Kurviq cloud lists them now (no browser copies, no sync) */
+const serverTabStatus = async () => {
+  let scenes: Array<{ name: string; status: "synced"; localOnly: false }> = [];
+  let drive = "online";
+  try {
+    scenes = (await remoteScenes.list(true)).scenes.map((scene) => ({ name: scene.name, status: "synced" as const, localOnly: false as const }));
+  } catch (error: any) {
+    drive = `offline: ${error?.message ?? "Kurviq's server can't be reached"}`;
+  }
+  return {
+    serverTab: true,
+    current: null,
+    dirty: false,
+    autoSync: false,
+    customFonts: customFonts.list().map((font) => font.family),
+    drive,
+    home: HOME,
+    account: spaceAccount ?? connection.getState().user?.email ?? null,
+    space: "the user's own cloud scenes (not scenes others shared with them)",
+    lastCheckedAt: new Date().toISOString(),
+    busy: [...busy.values()].map(({ what, since }) => `${what} for ${Math.round((Date.now() - since) / 1000)} s`),
+    editsRunning: editsRunning(),
+    queueWatchdog: `${QUEUE_WATCHDOG_MS / 1000} s`,
+    visible: false,
+    scenes,
+    autoSyncInfo: SERVER_TAB_INFO,
+  };
+};
+
 /** app_status: right after the tab opened, wait a moment for its first Drive check */
 const statusSettled = async () => {
+  if (IS_SERVER_TAB) {
+    return serverTabStatus();
+  }
   for (let i = 0; i < 25 && !scenesController.getState().sync.lastCheckedAt && !scenesController.getState().sync.notConnected; i++) {
     await editorYield(200); // NOSONAR S9382: in order on purpose (polls Drive status with a delay between checks)
   }
@@ -936,6 +971,16 @@ const commandRender = async (command: Extract<Command, { type: "render" }>) => {
         );
  };
 
+/** an agent is about to read or edit a scene: this tab's unpushed changes go first (a server tab keeps none) */
+const flushCommand = async (name: string) => {
+  if (IS_SERVER_TAB) {
+    // nothing kept in this browser: Kurviq cloud has the newest version
+    return { status: "unknown", autoSync: true, home: HOME };
+  }
+  // where the scene is kept goes with it: the agent's answers name it (scenes-mcp/tools.mjs homeOf)
+  return { ...(await scenesController.flush(name)), home: HOME };
+};
+
 const runCommand = async (command: Command) => {
   await ensureFonts(command);
   if (Array.isArray((command as any).update)) {
@@ -949,8 +994,7 @@ const runCommand = async (command: Command) => {
   if (command.type === "upload") return uploadCommandFile(command);
   switch (command.type) {
     case "flush":
-      // where the scene is kept goes with it: the agent's answers name it (scenes-mcp/tools.mjs homeOf)
-      return { ...(await scenesController.flush(command.name)), home: HOME };
+      return flushCommand(command.name);
     case "scene-edit": {
       // comments alone: also where the user may only comment (live sync checks that)
       if (!commentsOnly(command)) {
@@ -1091,6 +1135,12 @@ const report = () => {
 
 const handleCommand = async (event: { id: string; command: Command }, reply: (payload: { ok: boolean; result?: unknown; error?: string }) => void) => {
   try {
+    // a server tab runs only what works without the user's tab (the tools and the hub refused first)
+    const refusal = IS_SERVER_TAB ? serverTabRefusal(event.command) : null;
+    if (refusal) {
+      reply({ ok: false, error: refusal });
+      return;
+    }
     await scenesController.ready;
     const type = event.command.type;
     const run = () => (EXCLUSIVE.has(type) ? exclusive(() => runCommand(event.command)) : runCommand(event.command));
@@ -1172,7 +1222,7 @@ const openSocket = () => {
         return;
       }
       handleCommand(event, answer).catch((error) => console.error("[kurviq] command reply failed", error));
-    } else if (event.type === "scene-saved" || event.type === "scene-renamed" || event.type === "scene-deleted") {
+    } else if (!IS_SERVER_TAB && (event.type === "scene-saved" || event.type === "scene-renamed" || event.type === "scene-deleted")) {
       scenesController.syncNow().catch((error) => console.error("[scenes] sync failed", error));
     }
   };
@@ -1183,14 +1233,15 @@ const openSocket = () => {
     if (socket === ws) {
       socket = null;
       // who is signed in, asked again first (the server refuses a socket whose session's account isn't the one
-      // the tab expects); a changed account opens the next socket at once (followPairing), else after the backoff
-      void pairing.refreshAccount().then(scheduleSocket);
+      // the tab expects); a changed account opens the next socket at once (followPairing), else after the backoff.
+      // A server tab asks the server whether it still is one (ended: it stays quiet for good)
+      void (serverTab ? serverTab.check() : pairing.refreshAccount()).then(scheduleSocket);
     }
   };
 };
 
 const scheduleSocket = () => {
-  if (!socketWanted || socket || socketTimer !== null || !pairing.getKey()) {
+  if (!socketWanted || socket || socketTimer !== null || !pairing.canLink()) {
     return;
   }
   const delay = Math.min(30_000, 1000 * 2 ** socketRetry++);
@@ -1210,7 +1261,7 @@ const followPairing = () => {
     clearTimeout(socketTimer);
     socketTimer = null;
   }
-  if (pairing.getKey()) {
+  if (pairing.canLink()) {
     openSocket();
   }
 };
@@ -1232,6 +1283,17 @@ const reportSceneChanges = () => {
     }
   });
 };
+
+/**
+ * A server tab (./serverTabMode.ts): its account comes from Kurviq's server,
+ * then it connects (startServerTab); null in every other tab.
+ */
+const serverTab = IS_SERVER_TAB
+  ? serverTabOf({ fetch: (...args) => fetch(...args), space: currentSpace, adopt: adoptServerTabUser, connect: () => connectLive() })
+  : null;
+
+/** start the server tab: ask the server who it works for, then connect (never connects when it isn't one) */
+export const startServerTab = () => serverTab?.start() ?? Promise.resolve();
 
 export const connectLive = () => {
   if (IS_ONLINE) {

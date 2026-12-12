@@ -19,7 +19,8 @@ import clsx from "clsx";
 import { IS_ONLINE } from "./api";
 import { isSceneName } from "../../scenes-mcp/sceneName.mjs";
 import { IDLE_PUSH_MS, scenesController } from "./controller";
-import { IS_RENDERER, connectLive } from "./live";
+import { IS_RENDERER, connectLive, startServerTab } from "./live";
+import { IS_SERVER_TAB } from "./serverTabMode";
 import { startWebMcp } from "./webmcp";
 import { connectRouter } from "./router";
 import { deck, isDeck } from "./deck";
@@ -74,6 +75,7 @@ import {
   FolderUnseen,
   KurviqFooter,
   McpButton,
+  McpDialogHost,
   ReadOnlyGuard,
   SceneSharing,
   LinkHint,
@@ -88,6 +90,7 @@ import { SettingsDialogHost, SettingsMenuEntry, settingsAvailable } from "./onli
 import { TrashDialogHost, TrashMenuEntry, trashAvailable } from "./online/trashUI";
 import { panelRouteOf, panelSearch, showPanel, subscribePanelRoute } from "./panelRoute";
 import { LaunchHost } from "./online/launchUI";
+import { AgentsDialogHost, retryRevocations } from "./online/agentsUI";
 
 import type { Activity, SceneListItem, ScenesState, SyncStatus } from "./controller";
 import type { HomeHistoryEntry } from "./homes/types";
@@ -172,6 +175,12 @@ const useAttachController = () => {
       // fonts the user added (also for the scene that is about to show)
       loadFontLibrary().catch((error) => console.error("[scenes] Font library could not be loaded", error));
       scenesController.attach(api);
+      if (IS_SERVER_TAB) {
+        // Kurviq's server tab: only the agent link, once the server said whom it works for (no Drive, sync,
+        // router, rooms, presence or WebMCP; ./serverTabMode.ts)
+        startServerTab().catch((error) => console.error("[kurviq] server tab could not start", error));
+        return () => scenesController.release(api);
+      }
       connectLive();
       if (!IS_RENDERER) {
         attachLiveSessions(api);
@@ -181,6 +190,10 @@ const useAttachController = () => {
         scenesController.startSync();
         // the scenes tools for browser agents (only where the browser has WebMCP)
         startWebMcp();
+        if (IS_ONLINE) {
+          // "Sign out all agents" the server couldn't be told about yet: told now
+          retryRevocations();
+        }
       }
       // unmounted (e.g. a crash while rendering; the editor then hands out
       // null or a destroyed API): nothing may be synced from it any more
@@ -377,7 +390,10 @@ const StatusBadge = ({ status, compact }: { status: SyncStatus; compact?: boolea
 // top-left pill: current scene name + sync status, opens the sidebar
 // -----------------------------------------------------------------------------
 
-export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => {
+/** the pill; nothing in Kurviq's server tab (nobody looks at it) */
+export const ScenesTopLeftUI = ({ isMobile }: { isMobile: boolean }) => (IS_SERVER_TAB ? null : <ScenesTopLeft isMobile={isMobile} />);
+
+const ScenesTopLeft = ({ isMobile }: { isMobile: boolean }) => {
   const pillStatus = () => {
     if (state.checking) {
       return (
@@ -537,7 +553,7 @@ const ScenesTopRightUI = ({ isMobile }: { isMobile: boolean }) => {
 export const scenesTopRight =
   (upstream: (isMobile: boolean, appState: any) => ReactNode) => (isMobile: boolean, appState: any) => (
     <>
-      <ScenesTopRightUI isMobile={isMobile} />
+      {!IS_SERVER_TAB && <ScenesTopRightUI isMobile={isMobile} />}
       {upstream(isMobile, appState)}
     </>
   );
@@ -1778,6 +1794,9 @@ const SceneFlyover = ({ onClose }: { onClose: () => void }) => {
 /** overlays of the plugin (the scene itself is managed from the pill's flyovers) */
 export const ScenesSidebar = () => {
   useAttachController();
+  if (IS_SERVER_TAB) {
+    return null; // Kurviq's server tab: no dialogs, banners or overlays
+  }
   return (
     <>
       <SlidesSidebar />
@@ -1794,6 +1813,8 @@ export const ScenesSidebar = () => {
       {IS_ONLINE && <TrashDialogHost />}
       {IS_ONLINE && <LaunchHost />}
       {IS_ONLINE && <DriveNewHost />}
+      {IS_ONLINE && <McpDialogHost />}
+      {IS_ONLINE && <AgentsDialogHost />}
       <ReadOnlyGuard />
       {!IS_RENDERER && <PenBar />}
       {IS_ONLINE && <UpdateBanner />}

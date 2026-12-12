@@ -75,7 +75,7 @@ server only with `STATS_ENABLED=on`.
 - **Server events**: relay tickets and cloud scene room joins (working
   together), agent (MCP) tool calls, public scene reads, feedback reports,
   contact messages, completed sign-ins, cloud scenes made, Drive imports,
-  Drive backup uploads.
+  Drive backup uploads, server tabs (started / busy / failed / crashed).
 - On the server (`SERVER_STATE` on) the counters are added up in memory and
   written to `stats_hourly` every minute, so **Postgres is up to ~1 minute
   behind**. (Before: one Durable Object wrote D1 every 15 minutes.)
@@ -127,6 +127,7 @@ An hour or day without any activity has no rows (read it as 0).
 | hourly | `imports` | `all` | Drive files imported as cloud scenes |
 | hourly | `backups` | `all` | backup files written to users' Drive (Drive backup) |
 | hourly | `mcp_calls` | tool name (`edit_scene`, `read_scene`, …, `other`) | agent tool calls through the remote MCP |
+| hourly | `server_tabs` | `started`, `busy`, `failed`, `crashed` | server tabs (an agent working without an open tab, `SERVER_TAB`): started, refused because all were in use, failed to start, gone without being stopped (from 2026-12-12) |
 | hourly | `feedback` | `app`, `agent` | bug reports / change requests stored |
 | hourly | `contact` | `all` | contact form messages stored |
 | hourly | `sign_ins` | `drive`, `nodrive` | completed Google sign-ins on kurviq.com (with / without Drive access) |
@@ -164,7 +165,7 @@ q "SELECT dim AS country, SUM(value) AS views FROM stats_hourly WHERE metric='vi
 q "SELECT dim AS device, SUM(value) AS views FROM stats_hourly WHERE metric='views_device' AND hour >= $D30 GROUP BY dim ORDER BY views DESC"
 
 # feature usage (everything that is not a page load), last 30 days
-q "SELECT metric, dim, SUM(value) AS n FROM stats_hourly WHERE metric IN ('public_reads','live_sessions','live_minutes','feedback','contact','sign_ins','scenes_created','imports','backups') AND hour >= $D30 GROUP BY metric, dim ORDER BY metric, n DESC"
+q "SELECT metric, dim, SUM(value) AS n FROM stats_hourly WHERE metric IN ('public_reads','live_sessions','live_minutes','feedback','contact','sign_ins','scenes_created','imports','backups','server_tabs') AND hour >= $D30 GROUP BY metric, dim ORDER BY metric, n DESC"
 
 # agent tool calls by tool, last 30 days
 q "SELECT dim AS tool, SUM(value) AS calls FROM stats_hourly WHERE metric='mcp_calls' AND hour >= $D30 GROUP BY dim ORDER BY calls DESC"

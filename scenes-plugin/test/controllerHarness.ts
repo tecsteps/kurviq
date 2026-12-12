@@ -251,8 +251,10 @@ const mergeModule = runModule(new URL("../src/merge.ts", import.meta.url), {
 export type Harness = Awaited<ReturnType<typeof controllerHarness>>;
 
 /** a controller on a fresh editor, storage and Drive; `setup` fills them before it starts */
-export const controllerHarness = async ({ online = false, setup, attached }: {
+export const controllerHarness = async ({ online = false, serverTab = false, setup, attached }: {
   online?: boolean;
+  /** Kurviq's server tab (src/serverTabMode.ts): no sync at all */
+  serverTab?: boolean;
   setup?: (parts: { drive: FakeDrive; storage: FakeStorage; editor: FakeEditor }) => void;
   /** right after the controller attached the editor, before its initial scene is ready */
   attached?: (controller: any, editor: FakeEditor, storage: FakeStorage) => void;
@@ -290,6 +292,7 @@ export const controllerHarness = async ({ online = false, setup, attached }: {
     "./comments/store": { commentStore: { setWriter: () => {}, load: () => {}, editorKey: () => "", editorList: () => [] } },
     "../../scenes-mcp/sceneComments.mjs": sceneComments,
     "./api": { IS_ONLINE: online },
+    "./serverTabMode": { IS_SERVER_TAB: serverTab },
     "./online/drive": { sharedFileId: null },
     "../../scenes-mcp/sceneName.mjs": sceneName,
     "./editDiff": { randomNonce },

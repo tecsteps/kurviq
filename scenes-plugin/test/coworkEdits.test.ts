@@ -49,6 +49,7 @@ const dependencies: Record<string, any> = {
   "./fonts": { registerSceneFonts: vi.fn(), withFonts: vi.fn((json: string) => json) },
   "./online/drive": { connection: { getState: () => ({ user: { email: "me@example.test", name: "Me" } }) } },
   "./online/cloudScenes": { remoteScenes: {}, inCloud: false },
+  "./homes/cloud": { agentBatchOf: (await import("../src/homes/cloud")).agentBatchOf },
   "./online/liveRole": await import("../src/online/liveRole"),
   "./comments/store": { commentStore: { editorList: vi.fn(() => []), change: vi.fn(() => true) } },
   "../../scenes-mcp/sceneComments.mjs": await import("../../scenes-mcp/sceneComments.mjs"),
@@ -540,5 +541,21 @@ describe("local-only scenes: comments", () => {
     const stored = JSON.parse(vi.mocked(controller.createLocalOnly).mock.calls[0][1]);
     expect(stored.kurviqComments.map((c: any) => c.id)).toEqual(["comment1"]);
     expect(controller.createLocalOnly).toHaveBeenCalledWith("Local", expect.any(String), { replace: true });
+  });
+});
+
+describe("an agent's edit by name over the REST API (editSceneOnDrive)", () => {
+  it("is saved to the scene id it read, under the batch id of its request (a retry lands once)", async () => {
+    const remote = dependencies["./online/cloudScenes"].remoteScenes;
+    const scene = JSON.stringify({ type: "excalidraw", elements: [el("a")], appState: { name: "Plan" }, files: {} });
+    remote.load = vi.fn(async () => ({ json: scene, md5: "4", id: "id-plan" }));
+    remote.save = vi.fn(async () => ({ md5: "5", driveRevision: null, changed: true }));
+    const editSceneOnDrive: typeof import("../src/cowork").editSceneOnDrive = loaded.editSceneOnDrive;
+    const result = await editSceneOnDrive({ type: "scene-edit", name: "Plan", requestId: "edit-42", update: [{ id: "a", x: 10 }] }, convert);
+    expect(result.changed).toBe(true);
+    expect(remote.save).toHaveBeenCalledWith("Plan", expect.any(String), "4", "agent", { id: "id-plan", batch: "agent:edit-42" });
+    // no usable request id: no batch of its own
+    await editSceneOnDrive({ type: "scene-edit", name: "Plan", update: [{ id: "a", x: 20 }] }, convert);
+    expect(remote.save).toHaveBeenLastCalledWith("Plan", expect.any(String), "4", "agent", { id: "id-plan", batch: null });
   });
 });

@@ -12,8 +12,10 @@
  *   "sign out everywhere" or its deletion is refused (./store.ts userOf, the rooms' access check)
  * - sid: the session's id (SERVER_STATE on: the hex SHA-256 of its token, never the token, ./sessions.ts sidOf): the
  *   sockets opened with it close when that session ends (signed out on that device, run out)
+ * - kind "server": a server tab (its own cookie __Host-kqs, ./serverTabSessions.ts): only the routes of
+ *   ./serverTabRoutes.ts, only the account's own scenes, every write the agent's
  */
-export type EdgeUser = { sub: string; email: string; name: string | null; avatar: string | null; verified?: boolean; signedInAt?: number; sid?: string };
+export type EdgeUser = { sub: string; email: string; name: string | null; avatar: string | null; verified?: boolean; signedInAt?: number; sid?: string; kind?: "server" };
 
 export type EdgeIdentity = {
   /** null: signed out (public reads only) */
@@ -74,6 +76,7 @@ const decodeUser = (value: string): EdgeUser | null => {
     verified: raw.verified === true,
     ...(Number.isSafeInteger(raw.signedInAt) ? { signedInAt: raw.signedInAt } : {}),
     ...(typeof raw.sid === "string" && /^[0-9a-f]{64}$/.test(raw.sid) ? { sid: raw.sid } : {}),
+    ...(raw.kind === "server" ? { kind: "server" as const } : {}),
   };
 };
 

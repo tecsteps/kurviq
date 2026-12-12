@@ -4,6 +4,8 @@
 // instead of half-working with old code, and reloads itself into the new
 // version as soon as that doesn't get in the user's way (the agent retries).
 
+import { IS_SERVER_TAB } from "../serverTabMode";
+
 export const BUILD: string = import.meta.env.VITE_APP_KURVIQ_BUILD || "";
 
 let outdated = false;
@@ -27,6 +29,9 @@ export const checkServerBuild = (serverBuild: unknown) => {
   if (!outdated) {
     outdated = true;
     listeners.forEach((listener) => listener());
+    if (IS_SERVER_TAB) {
+      return true; // Kurviq's server starts a new server tab with the new version (no service worker, no reload here)
+    }
     // fetch the new version now, so a reload gets it
     navigator.serviceWorker?.getRegistration().then((registration) => registration?.update()).catch(() => {});
     autoReload(serverBuild);

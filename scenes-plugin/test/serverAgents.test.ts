@@ -331,7 +331,8 @@ describe("agent sign-in on the server", () => {
     users.set(user, { epoch: 3 });
     const grant = await seal(KEYS, { p: "pair", c: "client", e: now() + 60, u: user, ae: 3 }, "oauth-access");
     const ask = () => bearerAccess(new Request(`${ORIGIN}/mcp`, { headers: { Authorization: `Bearer ${grant}` } }), ctx, KEYS);
-    expect(await ask()).toEqual({ pairing: "pair", user, epoch: 3 });
+    // a bound token from before grants (no g): still served, as legacy (never without a tab)
+    expect(await ask()).toEqual({ pairing: "pair", user, epoch: 3, legacy: true });
     users.set(user, { epoch: 4 });
     expect(await ask()).toBe("invalid");
     users.set(user, { epoch: 3, deleted: true });
@@ -341,20 +342,7 @@ describe("agent sign-in on the server", () => {
     expect(await boundValid(sql, { u: "not-a-uuid", ae: 1 })).toBe(false);
   });
 
-  it("refreshes keeping the account, and refuses the refresh after sign out everywhere", async () => {
-    const { sql, users } = fakeSql();
-    const ctx = ctxOf(sql);
-    const user = randomUUID();
-    users.set(user, { epoch: 0 });
-    const { clientId } = await signIn(ctx);
-    const clientTag = createHash("sha256").update(`kurviq-client:${clientId}`).digest("hex").slice(0, 32);
-    const refreshToken = await seal(KEYS, { p: "pair", c: clientTag, e: now() + 60, u: user, ae: 0 }, "oauth-refresh");
-    const refresh = () => handleOAuth(post("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId }), ctx).then((res) => res!.json());
-    const fresh = await refresh();
-    expect(await unseal(KEYS, fresh.access_token, "oauth-access")).toMatchObject({ p: "pair", u: user, ae: 0 });
-    users.set(user, { epoch: 1 });
-    expect((await refresh()).error).toBe("invalid_grant");
-  });
+  // refreshes of bound tokens make grants (Postgres): serverGrants.test.ts
 
   it("upload addresses carry the account too", async () => {
     const { sql, users } = fakeSql();
@@ -362,10 +350,11 @@ describe("agent sign-in on the server", () => {
     const user = randomUUID();
     users.set(user, { epoch: 2 });
     const token = await uploadToken(KEYS, { pairing: "pair", user, epoch: 2 });
-    expect(await uploadAccess(ctx, KEYS, token)).toEqual({ pairing: "pair", user, epoch: 2 });
+    // without a grant (g) an upload never starts a server tab
+    expect(await uploadAccess(ctx, KEYS, token)).toEqual({ pairing: "pair", user, epoch: 2, legacy: true, withoutTab: false });
     users.set(user, { epoch: 3 });
     expect(await uploadAccess(ctx, KEYS, token)).toBeNull();
-    expect(await uploadAccess(ctx, KEYS, await uploadToken(KEYS, { pairing: "free" }))).toEqual({ pairing: "free" });
+    expect(await uploadAccess(ctx, KEYS, await uploadToken(KEYS, { pairing: "free" }))).toEqual({ pairing: "free", withoutTab: false });
   });
 
   it("matches return addresses like the Worker", () => {

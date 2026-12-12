@@ -8,21 +8,27 @@
 //   /mcp/upload/<token>   images and big edits of a signed-in agent (curl)
 //
 // Stateless per request: a new MCP server for each, nothing kept between them.
+// One request stays with the tab its first call picked (./pairing.ts RequestPin).
+// An agent allowed to work without an open tab, with no user tab there, gets
+// the account's server tab (./serverTabs.ts): started on initialize /
+// tools/list, waited for (at most START_WAIT_MS) by tool calls and uploads.
 
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 import { createScenesMcp } from "../../../../scenes-mcp/tools.mjs";
 import { feedbackSender, saveFeedback } from "../feedback";
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, sniffMatches } from "../scenesJson";
 import { countStat } from "../stats";
 import { readLimitedBytes } from "./bytes";
 import { mcpToolOf } from "./mcpTools";
 import { AGENT_KEY_RE, bearerAccess, sealKeysOf, unauthorized, uploadAccess, uploadToken } from "./oauth";
-import { otherAccountMessage } from "./pairing";
+import { otherAccountMessage, WITHOUT_TAB_HINT } from "./pairing";
 import { kurviqReference, kurviqSkill, registerTools } from "./upstream.mjs";
 
 import type { StateCtx } from "../serverState";
 import type { AgentAccess } from "./oauth";
-import type { PairingHub } from "./pairing";
+import type { PairingHub, RequestPin } from "./pairing";
+import type { EnsureResult, ServerTabs } from "./serverTabs";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -91,6 +97,44 @@ const tooLarge = () => jsonAnswer(413, { error: `Too large: an MCP message may h
 /** tools that work without the user's tab (everything else runs there) */
 const WITHOUT_TAB = new Set(["read_me"]);
 
+/**
+ * The tools this agent may call without a tab: read_me; send_feedback too
+ * for an agent with a grant or bound to an account (it can be signed out;
+ * one allowed signed out only through its open tab, as before).
+ */
+export const withoutTabTools = (access: AgentAccess) => (access.grant || access.user ? new Set([...WITHOUT_TAB, "send_feedback"]) : WITHOUT_TAB);
+
+/** how long a tool call or an upload waits for a server tab that starts */
+export const START_WAIT_MS = 10_000;
+
+/** what an agent hears when its server tab isn't ready (concept §3; never a 5xx) */
+export const serverTabText = (result: EnsureResult, app: string) => {
+  switch (result) {
+    case "starting":
+      return "Kurviq's server is opening your scenes, try again in a few seconds.";
+    case "busy":
+      return `Kurviq's server is busy right now (too many agents work without an open tab): try again in a minute, or ask the user to open ${app}.`;
+    default:
+      return `Kurviq's server could not open the user's scenes right now: try again in a minute, or ask the user to open ${app}.`;
+  }
+};
+
+/** the agent may use a server tab and has none yet (and no user tab that pinged): it is to be started */
+const needsServerTab = (hub: PairingHub, access: AgentAccess) => !!access.withoutTab && !!access.user && !hub.hasFreshUserTab(access) && !hub.hasServerTab(access.user);
+
+/** JSON-RPC methods in a request (initialize, tools/list, …) */
+const rpcMethods = async (request: Request): Promise<string[]> => {
+  if (request.method !== "POST") {
+    return [];
+  }
+  try {
+    const body = await request.clone().json();
+    return (Array.isArray(body) ? body : [body]).map((message) => String(message?.method ?? ""));
+  } catch {
+    return [];
+  }
+};
+
 /** JSON-RPC tool calls in a request (single or batch), if any */
 export const toolCalls = async (request: Request): Promise<Array<{ id: unknown; name: string }>> => {
   if (request.method !== "POST") {
@@ -112,17 +156,17 @@ const toolErrors = (calls: Array<{ id: unknown }>, text: string) => {
   return withCors(new Response(JSON.stringify(answers.length === 1 ? answers[0] : answers), { status: 200, headers: { "Content-Type": "application/json" } }));
 };
 
-/** a command to the user's tab through the pairing (an upload) */
-const tabCommand = async (hub: PairingHub, access: AgentAccess, command: unknown) => {
-  const res = await hub.fetch(access, "/api/app/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) });
+/** a command to the user's tab (or the server tab) through the pairing (an upload) */
+const tabCommand = async (hub: PairingHub, access: AgentAccess, command: unknown, pin?: RequestPin) => {
+  const res = await hub.fetch(access, "/api/app/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) }, pin);
   return { res, body: (await res.json().catch(() => ({}))) as { result?: any; error?: string } };
 };
 
-const uploadPayload = async (hub: PairingHub, access: AgentAccess, id: string, bytes: Uint8Array) => {
+const uploadPayload = async (hub: PairingHub, access: AgentAccess, id: string, bytes: Uint8Array, pin?: RequestPin) => {
   if (bytes.length > MAX_PAYLOAD_BYTES) {
     return jsonAnswer(413, { error: `An edit payload may be at most ${MAX_PAYLOAD_BYTES / 1_000_000} MB: split it into several edits` });
   }
-  const { res, body } = await tabCommand(hub, access, { type: "upload-payload", payload: { id, json: new TextDecoder().decode(bytes) } });
+  const { res, body } = await tabCommand(hub, access, { type: "upload-payload", payload: { id, json: new TextDecoder().decode(bytes) } }, pin);
   if (!res.ok || !body.result) {
     return jsonAnswer(res.status >= 400 ? res.status : 502, {
       error: body.error || "The Kurviq tab did not take the edit. Is Kurviq open in the browser where the user allowed this agent?",
@@ -139,7 +183,18 @@ const uploadPayload = async (hub: PairingHub, access: AgentAccess, id: string, b
  * it goes straight to the user's Kurviq tab (nothing is stored here). The
  * image's bytes never pass through the model.
  */
-export const handleUpload = async (request: Request, hub: PairingHub, access: AgentAccess | null) => {
+/** an image a server tab takes: what the cloud stores (5 MiB, a type it keeps, bytes that match it); null: fine */
+const cloudImageRefusal = (mimeType: string, bytes: Uint8Array) => {
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return jsonAnswer(413, { error: `At most ${MAX_IMAGE_BYTES / 1024 / 1024} MB per image for cloud scenes (use JPEG or WebP for photos)` });
+  }
+  if (!IMAGE_TYPES.has(mimeType) || !sniffMatches(mimeType, bytes)) {
+    return jsonAnswer(415, { error: "Not an image Kurviq's cloud scenes keep (PNG, JPEG, WebP, GIF, SVG)" });
+  }
+  return null;
+};
+
+export const handleUpload = async (request: Request, hub: PairingHub, access: AgentAccess | null, tabs?: ServerTabs, app = "Kurviq") => {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
   }
@@ -149,6 +204,15 @@ export const handleUpload = async (request: Request, hub: PairingHub, access: Ag
   if (request.method !== "POST") {
     return jsonAnswer(405, { error: "POST the image file as the request body: curl --data-binary @image.png <this URL>" });
   }
+  // the server tab, if this agent works without an open tab (an upload is often its first call after read_me)
+  if (tabs && needsServerTab(hub, access)) {
+    const started = await tabs.ensure(access, START_WAIT_MS);
+    if (started !== "ready" && started !== "unavailable") {
+      return jsonAnswer(503, { error: serverTabText(started, app), retry: true });
+    }
+  }
+  // the upload and the command it makes go to one tab
+  const pin: RequestPin = {};
   if (Number(request.headers.get("Content-Length") || 0) > MAX_UPLOAD_BYTES) {
     return jsonAnswer(413, { error: `At most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB per image (use JPEG or WebP for photos)` });
   }
@@ -163,13 +227,18 @@ export const handleUpload = async (request: Request, hub: PairingHub, access: Ag
   const id = Buffer.from(await crypto.subtle.digest("SHA-1", bytes as unknown as ArrayBuffer)).toString("hex"); // NOSONAR S4790: Excalidraw content identifier only, not authentication or integrity verification
   const first = bytes.find((byte) => byte !== 0x20 && byte !== 0x0a && byte !== 0x0d && byte !== 0x09);
   if (first === 0x7b || first === 0x5b) {
-    return uploadPayload(hub, access, id, bytes);
+    return uploadPayload(hub, access, id, bytes, pin);
   }
   const mimeType = imageType(bytes);
   if (!mimeType) {
     return jsonAnswer(415, { error: "Not an image (PNG, JPEG, GIF, WebP or SVG) and not an edit (JSON)" });
   }
-  const { res, body } = await tabCommand(hub, access, { type: "upload", file: { id, mimeType, dataURL: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}` } });
+  // to a server tab: only what the cloud stores (a user tab may keep it in a Drive scene)
+  const refusal = hub.servedByServerTab(access, pin) ? cloudImageRefusal(mimeType, bytes) : null;
+  if (refusal) {
+    return refusal;
+  }
+  const { res, body } = await tabCommand(hub, access, { type: "upload", file: { id, mimeType, dataURL: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}` } }, pin);
   if (!res.ok || !body.result) {
     return jsonAnswer(res.status >= 400 ? res.status : 502, {
       error: body.error || "The Kurviq tab did not take the image. Is Kurviq open in the browser where the user allowed this agent?",
@@ -192,17 +261,45 @@ const countCalls = (names: string[]) => {
   }
 };
 
-const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, access: AgentAccess) => {
+/**
+ * The server tab, when this agent may use one and has none: started (in the
+ * background on initialize / tools/list), waited for by tool calls. A tool
+ * error text when it isn't ready (null: go on).
+ */
+const serverTabFirst = async (request: Request, hub: PairingHub, access: AgentAccess, tabs: ServerTabs | undefined, calls: unknown[], app: string) => {
+  if (!tabs || !needsServerTab(hub, access)) {
+    return null;
+  }
+  if (!calls.length) {
+    const methods = await rpcMethods(request);
+    if (methods.includes("initialize") || methods.includes("tools/list")) {
+      void tabs.ensure(access, 0);
+    }
+    return null;
+  }
+  const started = await tabs.ensure(access, START_WAIT_MS);
+  return started === "ready" || started === "unavailable" ? null : serverTabText(started, app);
+};
+
+const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, access: AgentAccess, tabs?: ServerTabs) => {
   // the commands this request sends carry the app's build, as the Worker passing it on knows it
   hub.noteAppBuild(request.headers.get("x-kurviq-app-build"));
   const app = ctx.config.publicOrigin;
-  const notReached = `Kurviq could not reach the user's browser: no Kurviq tab is open in the browser where the user allowed this agent, or the user signed out all agents since (then sign in again: in Claude Code /mcp → kurviq → Re-authenticate). Ask the user to open ${app} there.`;
+  const hint = access.user && !access.withoutTab ? ` ${WITHOUT_TAB_HINT}` : "";
+  const notReached = `Kurviq could not reach the user's browser: no Kurviq tab is open in the browser where the user allowed this agent, or the user signed out all agents since (then sign in again: in Claude Code /mcp → kurviq → Re-authenticate). Ask the user to open ${app} there.${hint}`;
   // no tab behind this link: nothing runs (and nothing is fetched on its behalf)
   const allCalls = await toolCalls(request);
   countCalls(allCalls.map((call) => call.name));
-  const calls = allCalls.filter((call) => !WITHOUT_TAB.has(call.name));
+  const free = withoutTabTools(access);
+  const calls = allCalls.filter((call) => !free.has(call.name));
+  const waiting = await serverTabFirst(request, hub, access, tabs, calls, app);
+  if (waiting) {
+    return toolErrors(calls, waiting);
+  }
+  // every call of this request goes to the tab its first one picks
+  const pin: RequestPin = {};
   if (calls.length) {
-    const state = (await (await hub.fetch(access, "/api/app/state")).json()) as { connected?: boolean; otherAccountTabs?: number };
+    const state = (await (await hub.fetch(access, "/api/app/state", {}, pin)).json()) as { connected?: boolean; otherAccountTabs?: number };
     if (!state.connected) {
       return toolErrors(calls, state.otherAccountTabs ? otherAccountMessage(app) : notReached);
     }
@@ -221,7 +318,7 @@ const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, acces
     skill: kurviqSkill(app),
     reference: kurviqReference(uploadUrl),
     unreachable: notReached,
-    serverFetch: (pathname: string, init: RequestInit = {}) => hub.fetch(access, pathname, init),
+    serverFetch: (pathname: string, init: RequestInit = {}) => hub.fetch(access, pathname, init, pin),
     registerUpstream: (mcp: unknown, store: unknown) => registerTools(mcp, "/bundle", store),
     // bug reports / change requests from the agent (counted per agent pairing; ../feedback.ts counts them)
     sendFeedback: async (report: unknown) => saveFeedback(ctx.sql, report, { source: "agent", sender: await feedbackSender(ctx.config, `pairing:${access.pairing}`) }),
@@ -251,7 +348,7 @@ const legacy = async (request: Request, app: string) => {
 };
 
 /** /mcp, /mcp/<key>, /mcp/upload/<token>, /mcp/<key>/upload: null for other paths */
-export const handleMcpRoute = async (request: Request, ctx: StateCtx, hub: PairingHub): Promise<Response | null> => {
+export const handleMcpRoute = async (request: Request, ctx: StateCtx, hub: PairingHub, tabs?: ServerTabs): Promise<Response | null> => {
   const url = new URL(request.url);
   const app = ctx.config.publicOrigin;
   const keys = sealKeysOf(ctx);
@@ -261,7 +358,7 @@ export const handleMcpRoute = async (request: Request, ctx: StateCtx, hub: Pairi
     if (!keys) {
       return jsonAnswer(503, { error: "Agents are not configured on this Kurviq server" });
     }
-    return handleUpload(request, hub, await uploadAccess(ctx, keys, signedUpload[1]));
+    return handleUpload(request, hub, await uploadAccess(ctx, keys, signedUpload[1]), tabs, app);
   }
   // the old link: /mcp/<key>/upload (refused without reading the body)
   if (/^\/mcp\/[^/]+\/upload\/?$/.test(url.pathname)) {
@@ -297,5 +394,5 @@ export const handleMcpRoute = async (request: Request, ctx: StateCtx, hub: Pairi
   if (!access || access === "invalid") {
     return unauthorized(app, access === "invalid");
   }
-  return handleMcp(bounded, ctx, hub, access);
+  return handleMcp(bounded, ctx, hub, access, tabs);
 };

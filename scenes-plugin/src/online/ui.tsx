@@ -58,6 +58,8 @@ import {
   userOrganization,
 } from "./drive";
 import { pairing } from "./pairing";
+import { AgentKeyActions, PendingRevocation, showAgents } from "./agentsUI";
+import { searchWithDialog } from "./account";
 import { PUB_MAX, PUB_MIN, pubNameProblem, slugify, toPubName } from "./pubName";
 import {
   canHaveEndDate,
@@ -1656,7 +1658,7 @@ ${url}
 - Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → this URL
 - Other clients: add a remote MCP server with this URL
 
-On first use my browser opens a Kurviq page where I allow you. Then read ${window.location.origin}/llms.txt to learn how to work with my drawings. The tools work while my Kurviq tab is open.`;
+On first use my browser opens a Kurviq page where I allow you. Then read ${window.location.origin}/llms.txt to learn how to work with my drawings. The tools work while my Kurviq tab is open, or on my cloud scenes without one if I allow it (Kurviq → MCP → Agents).`;
 
 const CopyButton = ({ text, label }: { text: string; label: string }) => {
   const [copied, copy] = useCopy();
@@ -1667,15 +1669,55 @@ const CopyButton = ({ text, label }: { text: string; label: string }) => {
   );
 };
 
+const MCP_DIALOG = "mcp";
+const MCP_VIEW_EVENT = "kurviq-mcp-view";
+
+const subscribeMcpView = (listener: () => void) => {
+  window.addEventListener("popstate", listener);
+  window.addEventListener(MCP_VIEW_EVENT, listener);
+  return () => {
+    window.removeEventListener("popstate", listener);
+    window.removeEventListener(MCP_VIEW_EVENT, listener);
+  };
+};
+
+/** the MCP dialog's address: ?dialog=mcp (RESTful: reload, Back and links work) */
+const showMcp = (open: boolean) => {
+  if (open) {
+    // the approval page reads this browser's key: made when the dialog opens if there is none yet
+    pairing.ensureKey();
+  }
+  const search = searchWithDialog(window.location.search, open ? MCP_DIALOG : null);
+  if (search !== window.location.search) {
+    window.history.pushState(window.history.state, "", `${window.location.pathname}${search}${window.location.hash}`);
+    window.dispatchEvent(new Event(MCP_VIEW_EVENT));
+  }
+};
+
+const closeMcp = () => showMcp(false);
+
+/** the MCP dialog, where its address says so */
+export const McpDialogHost = () => {
+  const search = useSyncExternalStore(subscribeMcpView, () => window.location.search);
+  const open = new URLSearchParams(search).get("dialog") === MCP_DIALOG;
+  useEffect(() => {
+    if (open) {
+      pairing.ensureKey(); // opened by its address (a reload, a link)
+    }
+  }, [open]);
+  return open ? <McpDialog onClose={closeMcp} /> : null;
+};
+
 const McpDialog = ({ onClose }: { onClose: () => void }) => {
   const url = pairing.mcpUrl();
   const prompt = agentPrompt(url);
   const dialog = useRef<HTMLDialogElement>(null);
   useDialogFocus(dialog, onClose);
+  const signedIn = !!useSyncExternalStore(connection.subscribe, connection.getState).user;
 
   return (
     <div className="kq-overlay" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
-      <dialog open className="kq-dialog" aria-modal="true" aria-labelledby="kq-mcp-title" ref={dialog}>
+      <dialog open className="kq-dialog kq-settings" aria-modal="true" aria-labelledby="kq-mcp-title" ref={dialog} data-mcp-dialog>
         <div className="kq-dialog__head">
           <h2 id="kq-mcp-title">Let an AI agent draw with you</h2>
           <button type="button" className="kq-close" aria-label="Close" onClick={onClose}>
@@ -1692,32 +1734,17 @@ const McpDialog = ({ onClose }: { onClose: () => void }) => {
           <CopyButton text={prompt} label="Copy prompt" />
           <CopyButton text={url} label="Copy MCP address only" />
         </div>
-        <p className="kq-muted kq-small">
-          The address holds no secret: an agent only gets in after you allowed it here, in this browser. Cut every agent
-          off:{" "}
-          <button
-            type="button"
-            className="scenes-link"
-            onClick={() =>
-              window.confirm("Sign out every agent? Each one asks you to allow it again on its next use.") && pairing.reset()
-            }
-          >
-            Sign out all agents
-          </button>{" "}
-          ·{" "}
-          <button
-            type="button"
-            className="scenes-link scenes-link--danger"
-            onClick={() => {
-              if (window.confirm("Turn agent access off in this browser? Every agent is signed out.")) {
-                pairing.remove();
-                onClose();
-              }
-            }}
-          >
-            Turn agent access off
-          </button>
-        </p>
+        <PendingRevocation />
+        {signedIn && (
+          <p className="kq-muted kq-small">
+            See and sign out the agents you allowed, or let one work on your cloud scenes without an open tab:{" "}
+            <button type="button" className="scenes-link" onClick={() => showAgents(true)} data-mcp-agents>
+              Agents…
+            </button>
+          </p>
+        )}
+        <p className="kq-muted kq-small">The address holds no secret: an agent only gets in after you allowed it, in this browser.</p>
+        <AgentKeyActions onOff={onClose} />
         <p className="kq-muted kq-small">
           How agents work with Kurviq:{" "}
           <a href="/llms.txt" target="_blank" rel="noopener">
@@ -1731,30 +1758,17 @@ const McpDialog = ({ onClose }: { onClose: () => void }) => {
 
 /** top left, next to "Slides" */
 export const McpButton = () => {
-  const [open, setOpen] = useState(false);
   const key = usePairingKey();
-  const close = useCallback(() => setOpen(false), []);
   return (
-    <>
-      <QuickTip tip={key ? "Connect an AI agent (MCP). Agent access is on in this browser." : "Connect an AI agent (MCP)"} label={false}>
-        <button
-          type="button"
-          className="scenes-pill scenes-slides-btn"
-          onClick={() => {
-            // the approval page reads this browser's key: made when the dialog opens if there is none yet
-            pairing.ensureKey();
-            setOpen(true);
-          }}
-        >
-          <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden>
-            <path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0V7zM10 15v3" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          MCP
-          {key && <span className="kq-dot" />}
-        </button>
-      </QuickTip>
-      {open && <McpDialog onClose={close} />}
-    </>
+    <QuickTip tip={key ? "Connect an AI agent (MCP). Agent access is on in this browser." : "Connect an AI agent (MCP)"} label={false}>
+      <button type="button" className="scenes-pill scenes-slides-btn" onClick={() => showMcp(true)}>
+        <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden>
+          <path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0V7zM10 15v3" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        MCP
+        {key && <span className="kq-dot" />}
+      </button>
+    </QuickTip>
   );
 };
 

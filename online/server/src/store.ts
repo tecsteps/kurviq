@@ -4,6 +4,7 @@
 
 import { HttpError } from "./http";
 import { BatchRefused } from "./room/core";
+import { serverSidAlive } from "./serverTabSessions";
 
 import type { Sql } from "./db";
 import type { EdgeUser } from "./edge";
@@ -169,7 +170,11 @@ export const stillSignedIn = async (sql: Sql, id: { user: EdgeUser | null }): Pr
   if (!id.user) {
     return true;
   }
-  const sid = id.user.sid ?? null;
+  // a server tab: its session lives in memory (./serverTabSessions.ts), never in the sessions table
+  if (id.user.kind === "server" && !serverSidAlive(id.user.sid, { sub: id.user.sub })) {
+    return false;
+  }
+  const sid = id.user.kind === "server" ? null : (id.user.sid ?? null);
   const [row] = await sql<{ signed_out_at: Date | null; deleted_at: Date | null; present: boolean; session: boolean }[]>`
     select (select signed_out_at from users where google_sub = ${id.user.sub}) as signed_out_at,
            (select deleted_at from account_deletions where google_sub = ${id.user.sub}) as deleted_at,

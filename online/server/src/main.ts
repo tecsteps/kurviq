@@ -28,7 +28,10 @@ import { PublicSnapshots } from "./publicSnapshot";
 import { handleSharing } from "./sharing";
 import { driveBackupCheckCli, driveBackupJobs, driveBackupRoute } from "./driveBackupMain";
 
-import { agentSessionIds, agentUpgrade, closeAgentTabs } from "./agents/routes";
+import { agentSessionIds, agentUpgrade, closeAgentTabs, hubOf, recheckServerTabs, serverTabsOf, stopServerTab } from "./agents/routes";
+import { handleAgentsApi } from "./agents/agentsApi";
+import { revokeAllOf } from "./agents/grants";
+import { checkServerTabRequest, isServerTab } from "./serverTabSessions";
 import { handleServerState } from "./serverState";
 import { grantRevokerOf, revokeSealedGrant } from "./signIn";
 import { ACCOUNT_CLEANUP_JOB } from "./accountStore";
@@ -125,6 +128,8 @@ if (process.argv.includes("--backup")) {
   const closeSession = (sid: string) => {
     rooms.closeSession(sid, SIGNED_OUT_CLOSE, "Signed out");
     closeAgentTabs({ sid });
+    // maybe an account's last live sign-in: its server tab stops then
+    recheckServerTabs().catch((error) => console.error(`[server] server tabs: ${logSafe((error as Error).message)}`));
   };
   const stateCtx: StateCtx = {
     sql,
@@ -132,9 +137,15 @@ if (process.argv.includes("--backup")) {
     signedOutEverywhere: (userId) => {
       rooms.closeUser(userId, SIGNED_OUT_CLOSE, "Signed out");
       closeAgentTabs({ account: userId });
+      // every agent of the account is signed out too, its server tab stops
+      stopServerTab(userId, "signed out everywhere");
+      revokeAllOf(sql, userId).catch((error) => console.error(`[server] revoking agents: ${logSafe((error as Error).message)}`));
     },
     sessionEnded: closeSession,
   };
+  // a restart: no server tab of the process before is valid any more (their sessions were in memory): the tabs service drops them
+  void serverTabsOf(stateCtx).reset();
+  const agentsCtx = { ...ctx, config, recheck: (userId: string) => serverTabsOf(stateCtx).recheck(userId), closePairing: (pairing: string) => hubOf(stateCtx).closePairing(pairing) };
   /** the session a socket would be opened with ended (a Worker isolate still had it cached); false without a sid */
   const sessionGone = async (sid: string | undefined) => !!sid && (await endedSessions(sql, [sid])).length > 0;
   // and every hour those whose session ran out or went another way (an expired grant, the account deleted)
@@ -143,7 +154,7 @@ if (process.argv.includes("--backup")) {
   }, SESSION_SWEEP_MS);
   sessionSweep.unref();
   // deleting an account also ends its sessions: Kurviq's grant at Google they hold is revoked by the deletion
-  const accountCtx: AccountCtx = { ...ctx, revokeGrant: (userId) => grantRevokerOf(stateCtx, userId) };
+  const accountCtx: AccountCtx = { ...ctx, revokeGrant: (userId) => grantRevokerOf(stateCtx, userId), accountDeleted: (userId) => stopServerTab(userId, "account deleted") };
   const stopStats = initStats(sql, config.statsEnabled);
 
   const identityOf = async (req: import("node:http").IncomingMessage) =>
@@ -168,10 +179,25 @@ if (process.argv.includes("--backup")) {
       if (!id) {
         throw new HttpError(401, "Requests come through kurviq.com only");
       }
+      if (isServerTab(id.user)) {
+        // a server tab: only the routes of its table, its session alive now, only the scene API
+        checkServerTabRequest(id, { method: req.method ?? "GET", url });
+        if (!(await handleApi(ctx, id, req, res, url))) {
+          throw new HttpError(404, "Not found");
+        }
+        return;
+      }
       if (await handleServerState(stateCtx, id, req, res, url)) {
         return;
       }
-      if (!(await backupRoute(id, req, res, url)) && !(await handleAccount(accountCtx, id, req, res, url)) && !(await handleImport(ctx, id, req, res, url)) && !(await handleSharing(ctx, id, req, res, url)) && !(await handleApi(ctx, id, req, res, url))) {
+      if (
+        !(await backupRoute(id, req, res, url)) &&
+        !(await handleAccount(accountCtx, id, req, res, url)) &&
+        !(await handleAgentsApi(agentsCtx, id, req, res, url)) &&
+        !(await handleImport(ctx, id, req, res, url)) &&
+        !(await handleSharing(ctx, id, req, res, url)) &&
+        !(await handleApi(ctx, id, req, res, url))
+      ) {
         throw new HttpError(404, "Not found");
       }
     } catch (error) {
@@ -207,6 +233,10 @@ if (process.argv.includes("--backup")) {
         refuse(401, "Unauthorized");
         return;
       }
+      if (isServerTab(id.user)) {
+        refuse(403, "Forbidden"); // a server tab joins no room (./serverTabRoutes.ts)
+        return;
+      }
       const user = id.user ? await userOf(sql, id.user) : null;
       if (await sessionGone(id.user?.sid)) {
         refuse(401, "Unauthorized"); // its session ended (a Worker isolate still had it cached): no socket that outlives it
@@ -238,6 +268,7 @@ if (process.argv.includes("--backup")) {
     console.log("[server] stopping: closing sockets (1012), finishing requests");
     server.close();
     clearInterval(sessionSweep);
+    serverTabsOf(stateCtx).stopAll();
     rooms.closeAll();
     snapshots?.stop();
     setTimeout(async () => {

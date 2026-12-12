@@ -69,9 +69,32 @@ vi.mock("../src/storage", () => ({
 let pairing: typeof import("../src/online/pairing").pairing;
 let linkAccount: typeof import("../src/online/pairing").linkAccount;
 let canvasOf: typeof import("../src/online/pairing").canvasOf;
+let liveUrlOf: typeof import("../src/online/pairing").liveUrlOf;
 
 beforeAll(async () => {
-  ({ pairing, linkAccount, canvasOf } = await import("../src/online/pairing"));
+  ({ pairing, linkAccount, canvasOf, liveUrlOf } = await import("../src/online/pairing"));
+});
+
+describe("the agent socket's address", () => {
+  it("a user's tab: /live/<key> with its tab and the account it expects", () => {
+    expect(liveUrlOf("https://kurviq.example", "tab 1", "k".repeat(32), "sub-a", false)).toBe(`wss://kurviq.example/live/${"k".repeat(32)}?tab=tab%201&expect=sub-a`);
+    expect(liveUrlOf("http://localhost:8790", "t", "key", "", false)).toBe("ws://localhost:8790/live/key?tab=t&expect=signed-out");
+    expect(liveUrlOf("https://kurviq.example", "t", null, "sub-a", false)).toBeNull();
+    expect(liveUrlOf("https://kurviq.example", "t", "key", null, false)).toBeNull();
+  });
+
+  it("a server tab: /live/server (no key, no expect: its cookie says who it is), once its account is known", () => {
+    expect(liveUrlOf("https://kurviq.example", "t", null, "a@example.com", true)).toBe("wss://kurviq.example/live/server");
+    expect(liveUrlOf("https://kurviq.example", "t", "key", "a@example.com", true)).toBe("wss://kurviq.example/live/server");
+    expect(liveUrlOf("https://kurviq.example", "t", null, null, true)).toBeNull();
+  });
+
+  it("a user's tab wants a socket only with a key", () => {
+    pairing.remove();
+    expect(pairing.canLink()).toBe(false);
+    pairing.ensureKey();
+    expect(pairing.canLink()).toBe(true);
+  });
 });
 
 /** the account the socket's URL says the tab expects */
