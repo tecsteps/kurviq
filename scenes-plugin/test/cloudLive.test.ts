@@ -308,7 +308,7 @@ describe("LiveDoc", () => {
     expect(new Set(["box", "label", "target", "arrow"].map(batchOf)).size).toBe(1);
     expect(batchOf("child")).toBe(batchOf("frame"));
     expect(batches.every((batch) => batch.elements.length <= 2_000)).toBe(true);
-    expect(batches.flatMap((batch) => batch.elements).length).toBe(2_506);
+    expect(batches.flatMap((batch) => batch.elements)).toHaveLength(2_506);
     // through the room batch by batch: the box still has its text and arrow, the arrow its ends, the text its box
     const state: SceneState = { seq: 1, elements: new Map(), doc: {} };
     for (const batch of batches) {

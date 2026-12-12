@@ -69,7 +69,7 @@ describe("batches as the room takes them", () => {
     // unrelated edits never share the group's batch (A3#9)
     expect(batches.filter((batch) => !batch.group).flatMap((batch) => batch.elements.map((change) => change.el.id))).toEqual(["other", "later"]);
     const updates = updateMessages(group, live.outgoing(group));
-    expect(updates.length).toBe(2);
+    expect(updates).toHaveLength(2);
     expect(updates.map((update) => (update as { part?: unknown }).part)).toEqual([
       { group: group.id, n: 1, of: 2 },
       { group: group.id, n: 2, of: 2 },

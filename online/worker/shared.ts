@@ -20,14 +20,13 @@
 // Drive for the name, uncached, so a link preview shows the scene's title.
 
 import { BYLINE_PROPERTY, SCENE_MIME, cleanByline } from "../../scenes-plugin/src/online/driveNames";
-import { pubNameFromPath } from "../../scenes-plugin/src/online/pubName";
+import { PRIVATE_PUB, pubNameFromPath } from "../../scenes-plugin/src/online/pubName";
 
 import { cloudSceneOfDriveFile, importedSceneFor } from "./cloud";
 import type { CloudEnv } from "./cloud";
 import { googleUrls } from "./google";
 import type { GoogleEnv } from "./google";
 import { CLOUD_ID_RE, pubFile } from "./pubLinks";
-import { PRIVATE_PUB } from "../../scenes-plugin/src/online/pubName";
 import type { PubEnv } from "./pubLinks";
 
 export type SharedEnv = GoogleEnv & {

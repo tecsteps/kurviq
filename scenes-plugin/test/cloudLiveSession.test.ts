@@ -541,7 +541,7 @@ describe("the live session", () => {
       { group, n: 1, of: 2 },
       { group, n: 2, of: 2 },
     ]);
-    expect(parts.flatMap((message) => message.batch.elements).length).toBe(5_501);
+    expect(parts.flatMap((message) => message.batch.elements)).toHaveLength(5_501);
     t.socket().receive({ t: "staged", batch: parts[0].batch.id });
     t.socket().receive({ t: "refused", batch: group, reason: "This scene is at its limit", retry: false });
     await vi.advanceTimersByTimeAsync(600);
@@ -569,7 +569,7 @@ describe("the live session", () => {
     again.change(again.canvas().map((el) => (el.id === "c7" ? { ...el, x: 70, version: el.version + 1, versionNonce: 99 } : el)));
     await vi.advanceTimersByTimeAsync(600);
     const regrouped = again.socket().sent.filter((message) => message.t === "update" && message.part);
-    expect(regrouped.flatMap((message) => message.batch.elements).length).toBe(5_501);
+    expect(regrouped.flatMap((message) => message.batch.elements)).toHaveLength(5_501);
     expect(regrouped[0].part.group).not.toBe(group);
   });
 

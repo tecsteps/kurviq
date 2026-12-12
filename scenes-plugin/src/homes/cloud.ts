@@ -132,7 +132,7 @@ export const cloudHomeOf = (fetchImpl: Fetch = (...args) => fetch(...args), acco
   /** the scene with this id goes from the listing (under whatever name it is listed now); its entry, if it had one */
   const dropId = (id: string) => {
     let entry: CloudScene | undefined;
-    for (const [name, known] of [...ids]) {
+    for (const [name, known] of [...ids]) { // NOSONAR S7747: a copy, the loop deletes from this map
       if (known === id) {
         entry ??= scenes.get(name);
         ids.delete(name);

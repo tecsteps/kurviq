@@ -223,9 +223,12 @@ const authFetch = async (path: string, body?: Record<string, unknown>): Promise<
   }
 };
 
-/** the local install's sealed session, renewed by the Worker on use */
+/** a sealed session as the Worker writes it (online/worker/auth.ts `seal`): base64url iv (12 bytes) "." base64url ciphertext */
+const SEALED_RE = /^[\w-]{16}\.[\w-]{24,16384}$/;
+
+/** the local install's sealed session, renewed by the Worker on use (anything else is never stored) */
 const keepLocalSession = (session: unknown) => {
-  if (IS_LOCAL_INSTALL && typeof session === "string") {
+  if (IS_LOCAL_INSTALL && typeof session === "string" && SEALED_RE.test(session)) {
     try {
       localStorage.setItem(LOCAL_SESSION_KEY, session);
     } catch {}

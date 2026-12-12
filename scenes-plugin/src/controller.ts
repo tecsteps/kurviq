@@ -2777,9 +2777,9 @@ class ScenesController implements LiveHost {
    * merged into that one. The changes made here are kept as a scene of their
    * own ("<name> (from this device)"), the name shows the home's scene.
    */
-  private async splitIdentity(name: string, mineJson: string, theirs: { json: string; version: string }) {
+  private async splitIdentity(name: string, mineJson: string, theirs: { json: string; version: string }): Promise<void> {
     if ((await this.localJson(name)) !== mineJson) {
-      return null; // changed meanwhile: the next sync
+      return; // changed meanwhile: the next sync
     }
     let copyTo: string | null = null;
     if (this.isDirty(name)) {
@@ -2796,7 +2796,6 @@ class ScenesController implements LiveHost {
       this.log("conflict", `"${name}" in ${REMOTE.short} is another scene now: your changes were kept as "${copyTo}"`);
     }
     this.refresh();
-    return null;
   }
 
   private mergeWithPolicy(base: any, mine: any, theirsData: any, choices: Record<string, ClashChoice>) {
@@ -2841,7 +2840,8 @@ class ScenesController implements LiveHost {
       return this.pullScene(name);
     }
     if (this.identityChanged(name)) {
-      return this.splitIdentity(name, mineJson, theirs);
+      await this.splitIdentity(name, mineJson, theirs);
+      return null;
     }
     const base = await this.mergeBase(name, this.baseOf(name));
     const mine = JSON.parse(mineJson);

@@ -1820,7 +1820,7 @@ class CloudLive implements HomeLive {
     s.lastUploadTry = Date.now();
     void (async () => {
       const used = new Set(missingFiles((this.api?.getSceneElementsIncludingDeleted() ?? []) as unknown as LiveEl[], () => false));
-      for (const fileId of [...s.missingUploads]) {
+      for (const fileId of [...s.missingUploads]) { // NOSONAR S7747: a copy, the loop deletes from this set (and awaits)
         if (used.has(fileId)) {
           await this.uploadFile(s, fileId); // NOSONAR S9382: one image at a time on purpose
         } else {

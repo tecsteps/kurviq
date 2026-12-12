@@ -634,11 +634,13 @@ export class LiveDoc {
   private keptIds(canvas: readonly LiveEl[]) {
     const versions = new Map(canvas.map((el) => [el.id, el.version]));
     const ids = new Set<string>();
-    for (const group of [...this.kept]) {
-      if (group.ids.every((id, at) => versions.get(id) === group.versions[at])) {
+    // from the end: a changed group leaves the list without moving the ones still to look at
+    for (let at = this.kept.length - 1; at >= 0; at--) {
+      const group = this.kept[at];
+      if (group.ids.every((id, i) => versions.get(id) === group.versions[i])) {
         group.ids.forEach((id) => ids.add(id));
       } else {
-        this.kept.splice(this.kept.indexOf(group), 1);
+        this.kept.splice(at, 1);
       }
     }
     return ids;
