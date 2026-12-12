@@ -40,6 +40,26 @@ const MAX_SELECTED = 150;
 const MAX_CHANGE_DETAILS = 25;
 
 /**
+ * An edit in the user's app: saved (confirmed), or (notSaved) what the app
+ * couldn't save and why: refused for good (saveState "refused"; rolledBack:
+ * the app took the refused part back off the canvas, else it stays there
+ * unsaved) or still on its way.
+ */
+const savedNote = (edited) => {
+  const home = edited.home ?? "Google Drive";
+  if (edited.saveState === "refused" && edited.rolledBack) {
+    return `${home} refused part of your edit: ${edited.notSaved}. The user's app took that part back (it is not on their canvas any more): tell the user.`;
+  }
+  if (edited.saveState === "refused") {
+    return `Merged into the user's app, but ${home} refused part of it: ${edited.notSaved}. That part stays unsaved in their app: tell the user.`;
+  }
+  if (edited.notSaved) {
+    return `Merged into the user's app, but not saved to ${home} yet: ${edited.notSaved}. Tell the user.`;
+  }
+  return `Saved to ${home} and merged into the user's app; nothing else to do.`;
+};
+
+/**
  * @param {object} options
  * @param {(pathname: string, init?: RequestInit) => Promise<Response>} options.serverFetch the scenes server's API
  * @param {string} options.unreachable error message when serverFetch fails
@@ -1336,6 +1356,10 @@ export const createScenesMcp = ({
       if (!flushed?.tabs) {
         return "The user's app is not open: you see the Google Drive version.";
       }
+      const unsaved = results.find((r) => r.notSaved);
+      if (unsaved) {
+        return `The user's app could not save all its changes of this scene yet (${unsaved.notSaved}): you see the saved version, without them.`;
+      }
       if (results.some((r) => r.status === "conflict")) {
         return "The user's app has a merge CONFLICT on this scene: their newest edits are not in Google Drive until it is resolved (get_conflict / resolve_conflict, or the user in the scene's panel).";
       }
@@ -1583,7 +1607,7 @@ ${EDIT_HELP}
               revision: local ? edited.revision : edited.md5 ?? edited.sha,
               ...(local
                 ? { note: `${LOCAL_NOTE} Your edit is in their app now; nothing else to do.` }
-                : { driveRevision: edited.driveRevision ?? edited.commit, note: `Saved to ${edited.home ?? "Google Drive"} and merged into the user's app; nothing else to do.` }),
+                : { driveRevision: edited.driveRevision ?? edited.commit, note: savedNote(edited) }),
             },
           });
           await appendDetachedEditImages(view, result, after, edited, userChanges, before);

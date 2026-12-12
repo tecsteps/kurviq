@@ -6,6 +6,7 @@ import {
   pubNameFromPath,
   pubNameProblem,
   toPubName,
+  viewerKind,
 } from "../src/online/pubName";
 import { handlePubApi } from "../../online/worker/pubLinks";
 
@@ -291,7 +292,7 @@ describe("short link failure boundaries", () => {
         })
       )
     );
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 409]);
     const loser = results[0].status === 409 ? FILE_A : FILE_B;
     expect((await call(env, "GET", `/api/pub?file=${loser}`)).body).toEqual({
       name: loser === FILE_A ? "first-name" : "second-name",
@@ -314,5 +315,21 @@ describe("repeated claim authorization", () => {
     drive.mockResolvedValue(new Response("{}", { status: 429 }));
     expect((await call(env, "POST", "/api/pub", { token: "token-edit-a", body })).status).toBe(503);
     expect((await call(env, "GET", "/api/pub/oredev")).body).toEqual({ fileId: FILE_A });
+  });
+});
+
+describe("the viewer's kind of scene", () => {
+  const bundledScenes = { features: { title: "What Kurviq adds to Excalidraw" } };
+
+  it("a private short link (no file id) is no bundled scene: its name is the title, nothing is looked up (it threw before)", () => {
+    expect(viewerKind({ name: "team talk", privateLink: true }, bundledScenes)).toEqual({ bundled: false, title: "team talk" });
+    expect(viewerKind({ name: "", privateLink: true }, bundledScenes)).toEqual({ bundled: false, title: "A shared scene" });
+  });
+
+  it("a bundled scene by name, a shared one by its file", () => {
+    expect(viewerKind({ name: "features" }, bundledScenes)).toEqual({ bundled: true, title: "What Kurviq adds to Excalidraw" });
+    expect(viewerKind({ name: "Plan", fileId: "file0123456789" }, bundledScenes)).toEqual({ bundled: false, title: "Plan" });
+    // a name that is no bundled scene, without a file: never read from the bundled list
+    expect(viewerKind({ name: "toString" }, bundledScenes)).toEqual({ bundled: false, title: "toString" });
   });
 });

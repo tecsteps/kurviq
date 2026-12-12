@@ -3,20 +3,47 @@
 // after it went quiet, so memory holds only the scenes in use.
 
 import { accessOf } from "../access";
-import { loadState, commitBatch, sceneById, seqOfBatch, opsSince } from "../store";
+import { loadState, commitBatch, sceneById, seqOfBatch, landedBatches, opsSince } from "../store";
+import { endedSince } from "../sessions";
+import { BatchRefused } from "./core";
 import { writeBudget } from "./queueLimits";
 import { Room } from "./room";
 
 import type { Sql } from "../db";
-import type { RoomStore } from "./room";
+import type { Conn, RoomStore } from "./room";
 
 export const UNLOAD_AFTER_MS = 60_000;
 
+export { SIGNED_OUT_CLOSE } from "./room";
+
+/**
+ * A value Postgres refused as data (class 22, e.g. a string jsonb can't
+ * hold): the transaction rolled back, nothing was stored, and the same change
+ * would fail again. Refused, not "answer lost".
+ */
+export const isDataError = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && code.startsWith("22");
+};
+
 export const roomStoreOf = (sql: Sql, sceneId: string): RoomStore => ({
   load: () => loadState(sql, sceneId),
-  commit: (args) => commitBatch(sql, { sceneId, ...args }),
+  commit: async (args) => {
+    try {
+      return await commitBatch(sql, { sceneId, ...args });
+    } catch (error) {
+      if (isDataError(error)) {
+        throw new BatchRefused("This change holds something the database can't store");
+      }
+      throw error;
+    }
+  },
   seqOfBatch: (batchId) => seqOfBatch(sql, sceneId, batchId),
-  access: async (userId) => {
+  landed: (batchIds) => landedBatches(sql, sceneId, batchIds),
+  access: async (userId, signedInAt, sid) => {
+    if ((signedInAt !== undefined || sid !== undefined) && (await endedSince(sql, userId, signedInAt, sid))) {
+      return { role: null, trashed: false, signedOut: true };
+    }
     const scene = await sceneById(sql, sceneId);
     if (!scene) {
       return { role: null, trashed: true }; // deleted
@@ -41,6 +68,8 @@ export const roomStoreOf = (sql: Sql, sceneId: string): RoomStore => ({
 
 export class Rooms {
   private readonly rooms = new Map<string, Room>();
+  /** every scene socket from its upgrade on (before its hello too), so closeUser reaches it wherever it is; with the session it was opened with (sid) */
+  private readonly sockets = new Map<Conn, string | undefined>();
   private readonly sweeper: ReturnType<typeof setInterval>;
 
   constructor(private readonly storeOf: (sceneId: string) => RoomStore) {
@@ -55,6 +84,52 @@ export class Rooms {
       this.rooms.set(sceneId, room);
     }
     return room;
+  }
+
+  /** a socket from its upgrade until it closes (../live.ts attachSocket), opened with session `sid`: forgotten by the function returned */
+  track(conn: Conn, sid?: string) {
+    this.sockets.set(conn, sid);
+    return () => {
+      this.sockets.delete(conn);
+    };
+  }
+
+  /** an account's sockets closed (signed out everywhere, account deleted): in every room, and those not in one yet */
+  closeUser(userId: string, code: number, reason: string) {
+    for (const room of this.rooms.values()) {
+      room.closeUser(userId, code, reason);
+    }
+    for (const conn of [...this.sockets.keys()]) {
+      if (conn.person.userId === userId) {
+        this.sockets.delete(conn);
+        if (conn.isOpen()) {
+          conn.close(code, reason); // (one in a room was closed there already)
+        }
+      }
+    }
+  }
+
+  /** the sockets opened with one session closed (signed out on that device, the session ran out) */
+  closeSession(sid: string, code: number, reason: string) {
+    for (const [conn, of] of [...this.sockets]) {
+      if (of === sid) {
+        this.sockets.delete(conn);
+        if (conn.isOpen()) {
+          conn.close(code, reason); // the room lets it go as its socket closes
+        }
+      }
+    }
+  }
+
+  /** the sessions the open sockets were opened with (the hourly sweep asks which of them ended) */
+  sessionIds() {
+    const sids = new Set<string>();
+    for (const sid of this.sockets.values()) {
+      if (sid) {
+        sids.add(sid);
+      }
+    }
+    return sids;
   }
 
   /** the room if it is open (no load) */

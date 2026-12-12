@@ -22,6 +22,7 @@
 import google from "../../google.json";
 import { tokenUrlOf } from "./driveClient";
 import { tokenKeysOf } from "./driveToken";
+import { HttpError } from "./http";
 import { isDevOrigin, isLocalInstall } from "./origins";
 import { b64url, sha256, hex, seal, unseal } from "./sealCompat";
 import {
@@ -37,11 +38,12 @@ import {
   sessionCookie,
   sessionOfRequest,
   takeOverRow,
+  sidOf,
   SLIDING_MS,
   touchSession,
 } from "./sessions";
 import { countStat } from "./stats";
-import { userOf } from "./store";
+import { forgetUser, userOf } from "./store";
 import { jsonResponse, readCookie, readLimitedText } from "./web";
 
 import type { Config } from "./config";
@@ -229,6 +231,7 @@ export const freshAccess = async (ctx: StateCtx, settings: SignInSettings, sessi
   const access = await accessFromRefresh(ctx, settings, refreshToken);
   if (access === "expired") {
     await deleteSession(ctx.sql, session.idHash);
+    ctx.sessionEnded?.(sidOf(session.idHash));
     return "expired";
   }
   if (access === "unreachable") {
@@ -240,7 +243,7 @@ export const freshAccess = async (ctx: StateCtx, settings: SignInSettings, sessi
   // the address' verification can change (the ID token of a refresh says)
   const claims = userOfIdToken(access.idToken);
   if (claims?.email.toLowerCase() === session.user.email.toLowerCase() && claims.verified !== session.user.verified) {
-    await userOf(ctx.sql, { sub: session.user.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatar, verified: claims.verified === true });
+    await userOf(ctx.sql, { sub: session.user.sub, email: session.user.email, name: session.user.name, avatar: session.user.avatar, verified: claims.verified === true, signedInAt: session.createdAt });
     session.user.verified = claims.verified === true;
   }
   remember(session, access.token, access.expiresAt);
@@ -257,6 +260,14 @@ const migrated = new Map<string, { token: string; at: number }>();
 /** for tests */
 export const forgetTakeovers = () => migrated.clear();
 const MIGRATED_KEPT_MS = 10 * 60_000;
+
+/** an account deleted a moment ago (./store.ts userOf answers 401): signed out */
+const signedOutIfDeleted = (error: unknown): null => {
+  if (error instanceof HttpError && error.status === 401) {
+    return null;
+  }
+  throw error;
+};
 
 /**
  * The account signed out everywhere on the server after this sealed sign-in
@@ -300,7 +311,10 @@ const takeOver = async (ctx: StateCtx, settings: SignInSettings, legacy: LegacyS
   }
   const sameAddress = claims?.email.toLowerCase() === legacy.user.email.toLowerCase();
   const verified = sameAddress ? claims.verified === true : legacy.user.verified === true;
-  const row = await userOf(ctx.sql, { sub, email: legacy.user.email, name: legacy.user.name, avatar: legacy.user.avatarUrl, verified });
+  const row = await userOf(ctx.sql, { sub, email: legacy.user.email, name: legacy.user.name, avatar: legacy.user.avatarUrl, verified, ...(legacy.iat ? { signedInAt: legacy.iat } : {}) }).catch(signedOutIfDeleted);
+  if (!row) {
+    return null; // the account was deleted a moment ago: an old sign-in doesn't make it again
+  }
   const drive = access.scope ? grantsDrive(access.scope) : legacy.drive;
   // one row per sealed sign-in: taken over before (its token lost meanwhile), the row gets a new token
   const legacyHash = Buffer.from(memo, "hex");
@@ -559,7 +573,8 @@ const authCallback = async (ctx: StateCtx, settings: SignInSettings, request: Re
     return finish(ctx, flow, "failed");
   }
   const drive = grantsDrive(answer.scope);
-  const row = await userOf(ctx.sql, { sub: user.sub, email: user.email, name: user.name, avatar: user.avatarUrl, verified: user.verified === true });
+  // a completed sign-in: makes the account again, also one deleted a moment ago (./store.ts userOf)
+  const row = await userOf(ctx.sql, { sub: user.sub, email: user.email, name: user.name, avatar: user.avatarUrl, verified: user.verified === true }, { signIn: true });
   const kind: SessionKind = flow.local ? "install" : "web";
   const origin = flow.local ? new URL(flow.back).origin : null;
   const token = await createSession(ctx.sql, settings.tokenKeys, { userId: row.id, kind, origin, refreshToken: answer.refresh_token, drive });
@@ -662,8 +677,9 @@ const authLogout = async (route: RouteCtx) => {
   const pageOrigin = ctx.config.publicOrigin;
   const found = await sessionOfRoute(route).catch(() => null);
   if (found) {
-    // only this browser's session: Kurviq's access at Google stays (sign out everywhere ends that)
+    // only this browser's session: Kurviq's access at Google stays (sign out everywhere ends that); its open sockets close now
     await deleteSession(ctx.sql, found.session.idHash);
+    ctx.sessionEnded?.(sidOf(found.session.idHash));
   }
   return json(200, { ok: true }, local ? [] : [sessionCookie(pageOrigin, "", 0), plainCookie(pageOrigin, LEGACY_COOKIE, "", 0)], local ? origin! : undefined);
 };
@@ -781,6 +797,8 @@ const internalLogoutAll = async (request: Request, ctx: StateCtx, settings: Sign
   }
   const refreshToken = openSessionToken(settings.tokenKeys, found.session);
   const sessions = await endAllSessions(ctx.sql, found.session.user.id);
+  forgetUser(found.session.user.sub); // its next request reads the new boundary (a session the Worker still has cached is refused)
+  ctx.signedOutEverywhere?.(found.session.user.id);
   const revoked = refreshToken ? await revokeAtGoogle(ctx, settings, refreshToken) : false;
   return jsonResponse(200, { sub: found.session.user.sub, sessions, revoked });
 };
@@ -805,6 +823,27 @@ export const grantRevokerOf = async (ctx: StateCtx, userId: string): Promise<() 
     }
   }
   return async () => (await Promise.all([...tokens].map((token) => revokeAtGoogle(ctx, settings, token)))).some(Boolean);
+};
+
+/**
+ * A grant queued for revocation by an account's deletion (../accountStore.ts
+ * CleanupPayload: the session's id and its sealed refresh token): true when
+ * done (revoked, or already gone at Google), false when Google didn't take it.
+ * Sign-in not configured, or sealed with a key the server doesn't have (a
+ * rotation without DRIVE_TOKEN_KEY_PREVIOUS): an error, the server's setup is
+ * to be fixed. Either way the job stays queued, tried again later, and shows
+ * in /api/health once it keeps failing (./health.ts; RUNBOOK).
+ */
+export const revokeSealedGrant = async (ctx: StateCtx, grant: { id: string; sealed: string }) => {
+  const settings = signInSettings(ctx.config);
+  if (!settings) {
+    throw new Error("setup: sign-in is not configured on this server (COOKIE_KEY, DRIVE_TOKEN_KEY, GOOGLE_CLIENT_SECRET): not revoked");
+  }
+  const token = openSessionToken(settings.tokenKeys, { idHash: Buffer.from(grant.id, "hex"), sealedRefreshToken: grant.sealed });
+  if (!token) {
+    throw new Error("setup: a deleted account's refresh token doesn't open with DRIVE_TOKEN_KEY(_PREVIOUS): not revoked");
+  }
+  return revokeAtGoogle(ctx, settings, token);
 };
 
 /** the sign-in routes; null for any other request */

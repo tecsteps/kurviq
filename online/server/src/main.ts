@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocketServer } from "ws";
 
-import { handleAccount } from "./account";
+import { accountCleanupJob, handleAccount } from "./account";
 import { handleApi, sceneFor } from "./api";
 import { handleImport } from "./importApi";
 import { backupOnce, runBackups } from "./backup";
@@ -17,29 +17,35 @@ import { loadConfig } from "./config";
 import { connect, ensureAppRole, migrate } from "./db";
 import { verifyEdge } from "./edge";
 import { health } from "./health";
-import { HttpError, json, logSafe } from "./http";
+import { HttpError, json, logSafe, redactCredentials } from "./http";
 import { attachSocket, MAX_MESSAGE_BYTES } from "./live";
 import { blobsOf } from "./r2";
-import { Rooms, roomStoreOf } from "./room/rooms";
+import { Rooms, roomStoreOf, SIGNED_OUT_CLOSE } from "./room/rooms";
 import { startFilesGc } from "./filesGc";
-import { runJobs } from "./jobs";
+import { registerJob, runJobs } from "./jobs";
 import { userOf } from "./store";
 import { PublicSnapshots } from "./publicSnapshot";
 import { handleSharing } from "./sharing";
 import { driveBackupCheckCli, driveBackupJobs, driveBackupRoute } from "./driveBackupMain";
 
-import { agentUpgrade } from "./agents/routes";
+import { agentSessionIds, agentUpgrade, closeAgentTabs } from "./agents/routes";
 import { handleServerState } from "./serverState";
-import { grantRevokerOf } from "./signIn";
+import { grantRevokerOf, revokeSealedGrant } from "./signIn";
+import { ACCOUNT_CLEANUP_JOB } from "./accountStore";
+import { endedSessions, sweepEndedSessions } from "./sessions";
 import { initStats } from "./stats";
 import { importD1Cli } from "./d1Import";
 import { startRetention } from "./retention";
 
 import type { AccountCtx } from "./account";
+import type { Conn } from "./room/room";
 import type { SharingCtx } from "./sharing";
 import type { StateCtx } from "./serverState";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+/** how often the sockets of sessions that ended are looked for */
+const SESSION_SWEEP_MS = 3_600_000;
 
 const config = loadConfig();
 const sql = connect(config.databaseUrl, config.role === "jobs" ? 4 : 10);
@@ -94,6 +100,8 @@ if (process.argv.includes("--backup")) {
   await startFilesGc(sql);
   await startRetention(sql);
   await driveBackupJobs(sql, config);
+  // what an account's deletion queued (its grant at Google, its public snapshots): done here, tried again until done
+  registerJob(ACCOUNT_CLEANUP_JOB, accountCleanupJob((grant) => revokeSealedGrant({ sql, config }, grant)));
   const stop = runJobs({ sql, blobs });
   const shutdown = async () => {
     // the running job may finish (10 s at most: a hung one must not keep the container up)
@@ -113,7 +121,27 @@ if (process.argv.includes("--backup")) {
   const backupRoute = driveBackupRoute(ctx, config);
   const startedAt = Date.now();
   // phase 6: sign-in, agents, feedback, short links, statistics (./serverState.ts)
-  const stateCtx: StateCtx = { sql, config };
+  // sockets close when their sign-in ends: the whole account's (sign out everywhere), or one session's (signed out on that device)
+  const closeSession = (sid: string) => {
+    rooms.closeSession(sid, SIGNED_OUT_CLOSE, "Signed out");
+    closeAgentTabs({ sid });
+  };
+  const stateCtx: StateCtx = {
+    sql,
+    config,
+    signedOutEverywhere: (userId) => {
+      rooms.closeUser(userId, SIGNED_OUT_CLOSE, "Signed out");
+      closeAgentTabs({ account: userId });
+    },
+    sessionEnded: closeSession,
+  };
+  /** the session a socket would be opened with ended (a Worker isolate still had it cached); false without a sid */
+  const sessionGone = async (sid: string | undefined) => !!sid && (await endedSessions(sql, [sid])).length > 0;
+  // and every hour those whose session ran out or went another way (an expired grant, the account deleted)
+  const sessionSweep = setInterval(() => {
+    sweepEndedSessions(sql, [...rooms.sessionIds(), ...agentSessionIds()], closeSession).catch((error) => console.error(`[server] session sweep: ${logSafe((error as Error).message)}`));
+  }, SESSION_SWEEP_MS);
+  sessionSweep.unref();
   // deleting an account also ends its sessions: Kurviq's grant at Google they hold is revoked by the deletion
   const accountCtx: AccountCtx = { ...ctx, revokeGrant: (userId) => grantRevokerOf(stateCtx, userId) };
   const stopStats = initStats(sql, config.statsEnabled);
@@ -150,7 +178,7 @@ if (process.argv.includes("--backup")) {
       if (error instanceof HttpError) {
         json(res, error.status, { error: error.message, ...error.extra });
       } else {
-        console.error(`[server] ${logSafe(req.method, 10)} ${logSafe(url.pathname, 300)}: ${logSafe((error as Error).stack ?? error)}`);
+        console.error(`[server] ${logSafe(req.method, 10)} ${logSafe(redactCredentials(url.pathname), 300)}: ${logSafe(redactCredentials(String((error as Error).stack ?? error)))}`);
         if (!res.headersSent) {
           json(res, 500, { error: "Something went wrong on Kurviq's server" });
         } else {
@@ -180,6 +208,10 @@ if (process.argv.includes("--backup")) {
         return;
       }
       const user = id.user ? await userOf(sql, id.user) : null;
+      if (await sessionGone(id.user?.sid)) {
+        refuse(401, "Unauthorized"); // its session ended (a Worker isolate still had it cached): no socket that outlives it
+        return;
+      }
       const { role } = await sceneFor(ctx, match[1], user, user ? "live.join" : "scene.read");
       if (!user) {
         refuse(403, "Sign in to join live"); // guests get the public snapshot, not a socket
@@ -187,7 +219,11 @@ if (process.argv.includes("--backup")) {
       }
       const sceneId = match[1];
       // the room is looked up at the tab's hello (the one open then), which reads its access again
-      wss.handleUpgrade(req, socket, head, (ws) => attachSocket(() => rooms.get(sceneId), ws, user, role));
+      // the socket is the account's from here on (closed with its other sockets at "sign out everywhere"); its sign-in is checked again as it joins and before each change commits
+      const sid = id.user?.sid;
+      // the session is read again as the tab joins (after the socket is tracked): a logout on that device while this upgrade waited is seen there
+      const live = { signedInAt: id.user?.signedInAt ?? 0, sid, track: (conn: Conn) => rooms.track(conn, sid) };
+      wss.handleUpgrade(req, socket, head, (ws) => attachSocket(() => rooms.get(sceneId), ws, user, role, undefined, live));
     } catch (error) {
       refuse(error instanceof HttpError ? error.status : 500, error instanceof HttpError ? "Refused" : "Error");
     }
@@ -201,6 +237,7 @@ if (process.argv.includes("--backup")) {
     stopping = true;
     console.log("[server] stopping: closing sockets (1012), finishing requests");
     server.close();
+    clearInterval(sessionSweep);
     rooms.closeAll();
     snapshots?.stop();
     setTimeout(async () => {

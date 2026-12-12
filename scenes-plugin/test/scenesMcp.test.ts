@@ -198,6 +198,24 @@ describe("edit_scene: retries and conflicts", () => {
     expect(data.userChanges).toBeUndefined();
   });
 
+  it("an edit the app couldn't save: refused for good or still on its way, never reported as saved", async () => {
+    for (const [state, rolledBack, wording] of [
+      ["refused", false, /refused part of it: Not saved: too large\. That part stays unsaved/],
+      // taken back off the canvas: never "stays unsaved in their app" (round 4, II-14)
+      ["refused", true, /refused part of your edit: Not saved: too large\. The user's app took that part back \(it is not on their canvas any more\)/],
+      ["pending", false, /not saved to Kurviq cloud yet: Not saved: too large/],
+    ] as const) {
+      const { call } = setup({
+        scenes: { Plan: sceneFile([mine]) },
+        versions: { m0: sceneFile([base]) },
+        commands: { "scene-edit": (command: any) => ({ ...edited(command), home: "Kurviq cloud", notSaved: "Not saved: too large", saveState: state, ...(rolledBack ? { rolledBack } : {}) }) },
+      });
+      const { data } = await call("edit_scene", { name: "Plan", basedOn: "m0", update: [{ id: "a", x: 5 }], view: false });
+      expect(data.note).toMatch(wording);
+      expect(data.note).not.toMatch(/^Saved to/);
+    }
+  });
+
   it("an upsert that replaces an element the user changed is a conflict", async () => {
     const theirs = { ...base, strokeColor: "#e03131", version: 2, versionNonce: stamp++ };
     const { call, sent } = setup({
@@ -236,6 +254,13 @@ describe("a flush the user's app did not answer", () => {
     const { call } = setup({ scenes, flush: { tabs: 2, results: [{ error: "Timed out" }, { status: "synced" }] } });
     const { data } = await call("read_scene", { name: "Plan", changesOnly: true });
     expect(data.sync).toMatch(/Up to date/);
+  });
+
+  it("a tab that couldn't save its changes (an image refused, the room not answering) says so: never 'up to date'", async () => {
+    const { call } = setup({ scenes, flush: { tabs: 1, results: [{ status: "synced", autoSync: true, notSaved: "Image not saved: over the quota", saveState: "refused" }] } });
+    const { data } = await call("read_scene", { name: "Plan", changesOnly: true });
+    expect(data.sync).toMatch(/could not save all its changes.*over the quota/);
+    expect(data.sync).not.toMatch(/Up to date/);
   });
 });
 

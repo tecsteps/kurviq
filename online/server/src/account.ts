@@ -8,16 +8,20 @@
 //
 // Deleting removes at once: the account's rows, the scenes it owns (with
 // everyone's access to them), their public snapshots, the sealed Drive token
-// and the account's waiting jobs; images no scene uses any more go from R2 a
+// and the account's waiting jobs; what lies outside the database (the grant
+// at Google, the public snapshots) is tried at once and queued as a job in the
+// deletion's transaction, which does it again until it is done (a failure, a
+// restart, a snapshot write under way); images no scene uses any more go from R2 a
 // day later (files-gc, like any other). Encrypted database
 // backups keep it until they expire (15 days). Google Drive files are never
 // touched (imported originals and the "Kurviq backup" folder stay). Comments
 // it wrote in others' scenes stay there.
 
 
-import { inlineFiles, QUOTA, refreshRoles, requireUser } from "./api";
+import { QUOTA, refreshRoles, requireUser } from "./api";
 import {
   accountRow,
+  cleanupSteps,
   consentOf,
   deleteAccountRows,
   deletionPlan,
@@ -26,15 +30,20 @@ import {
   isLockTimeout,
   ownedScenes,
   peopleOfOwnScenes,
+  queueCleanupSteps,
   setConsent,
   sharedWithAccount,
 } from "./accountStore";
-import { HttpError, json, readJson } from "./http";
-import { MAX_IMAGE_BYTES, sceneJsonOf } from "./scenesJson";
+import { HttpError, json, logSafe, readJson } from "./http";
+import { MAX_IMAGE_BYTES } from "./scenesJson";
+import { servedSceneFile } from "./sceneFile";
 import { publicKey } from "./publicSnapshot";
 import { accountLimits } from "./rateLimit";
 import { LIMITS } from "./room/core";
 import { forgetUser, loadState, usageOf } from "./store";
+
+import type { CleanupPayload } from "./accountStore";
+import type { JobHandler } from "./jobs";
 import { ZipNames, ZipWriter } from "./zip";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -169,7 +178,7 @@ const writeExport = async (ctx: Ctx, me: UserRow, res: ServerResponse, scenes: A
     }
     // one scene at a time (memory): its newest committed state, images embedded, comments in kurviqComments
     const state = await loadState(ctx.sql, scene.id); // NOSONAR S9382: one scene at a time (memory)
-    const text = sceneJsonOf(state, scene.name, await inlineFiles(ctx, scene.id)); // NOSONAR S9382: one scene at a time
+    const text = await servedSceneFile(ctx, scene.id, state, scene.name); // NOSONAR S9382: one scene at a time
     const file = names.take(scene.trashed_at ? "trash" : "scenes", scene.name, ".excalidraw");
     await zip.add(file, Buffer.from(text), scene.updated_at); // NOSONAR S9382: the archive's entries in order
     listed.push({ id: scene.id, name: scene.name, file, createdAt: iso(scene.created_at), updatedAt: iso(scene.updated_at), trashedAt: iso(scene.trashed_at), linkAccess: scene.link_access, version: scene.seq });
@@ -196,7 +205,63 @@ const writeExport = async (ctx: Ctx, me: UserRow, res: ServerResponse, scenes: A
 export const confirmsAccount = (typed: unknown, email: string) => typeof typed === "string" && typed.trim().toLowerCase() === email.trim().toLowerCase();
 
 /** the account routes' context: `revokeGrant` reads the account's grant at Google before a deletion, its answer revokes it after (./signIn.ts grantRevokerOf) */
-export type AccountCtx = Ctx & { revokeGrant?: (userId: string) => Promise<() => Promise<boolean>> };
+export type AccountCtx = Ctx & {
+  revokeGrant?: (userId: string) => Promise<() => Promise<boolean>>;
+  snapshots?: Ctx["snapshots"] & { removeSnapshot?: (sceneId: string) => Promise<void> };
+};
+
+/**
+ * One cleanup step after the account's rows are gone: a failure is logged and
+ * noted, the next steps still run (the deletion is committed either way).
+ */
+const cleanup = async (failed: string[], step: string, work: () => Promise<unknown>) => {
+  try {
+    await work();
+  } catch (error) {
+    failed.push(step);
+    console.error(`[account] deletion: ${step} failed: ${logSafe((error as Error).message ?? error, 300)}`);
+  }
+};
+
+/**
+ * A deleted scene's public snapshot removed: in the snapshots' one-write-per-
+ * scene line when there is one (a write under way finishes first, then the
+ * object goes: ./publicSnapshot.ts removeSnapshot), else directly. The
+ * cleanup job removes it again later in any case.
+ */
+const removeSnapshot = async (ctx: AccountCtx, sceneId: string) => {
+  if (ctx.snapshots?.removeSnapshot) {
+    await ctx.snapshots.removeSnapshot(sceneId);
+  } else {
+    await ctx.blobs.remove(publicKey(sceneId));
+  }
+};
+
+/**
+ * A job a deletion queued (../accountStore.ts queueCleanup), in the jobs
+ * container: one step, a public snapshot removed or a grant revoked at Google
+ * (`revoke`: ./signIn.ts revokeSealedGrant, false or an error: not done).
+ * A failing step fails only its own job: it is tried again later
+ * (./jobs.ts), the other steps go on; one that keeps failing shows in
+ * /api/health (./health.ts). A job queued before with several steps is split
+ * into one job per step first.
+ */
+export const accountCleanupJob =
+  (revoke: (grant: { id: string; sealed: string }) => Promise<boolean>): JobHandler =>
+  async ({ sql, blobs }, payload: Partial<CleanupPayload>) => {
+    if (cleanupSteps(payload).length > 1) {
+      await queueCleanupSteps(sql, payload, new Date());
+      return;
+    }
+    for (const sceneId of payload.snapshots ?? []) {
+      await blobs.remove(publicKey(sceneId));
+    }
+    for (const grant of payload.grants ?? []) {
+      if (!(await revoke(grant))) {
+        throw new Error("Google didn't take the revocation: tried again later");
+      }
+    }
+  };
 
 /** delete the account now (see the top); what was removed */
 export const deleteAccount = async (ctx: AccountCtx, me: UserRow) => {
@@ -216,23 +281,33 @@ export const deleteAccount = async (ctx: AccountCtx, me: UserRow) => {
     }
     throw error;
   }
+  // deleted: from here on every step runs, whatever an earlier one did (security first: access, sockets, the grant)
   if (sub) {
     forgetUser(sub);
   }
+  // its tabs in any scene (others' too, link access included) stop for good (4403 is final in the app)
+  ctx.rooms.closeUser(me.id, 4403, "This account was deleted");
+  const failed: string[] = [];
   for (const scene of plan.scenes) {
     ctx.rooms.drop(scene.id, "This scene was deleted");
-    if (scene.public) {
-      await ctx.blobs.remove(publicKey(scene.id)); // NOSONAR S9382: one object at a time
-    }
   }
-  // images no scene uses now: removed from R2 by files-gc a day later (another account storing the same bytes meanwhile keeps them)
-  const images = await imagesLeft(ctx.sql, plan.files);
   // its open tabs in others' scenes: closed (it isn't a member any more)
   for (const sceneId of plan.memberOf) {
-    await refreshRoles(ctx, sceneId); // NOSONAR S9382: few scenes, one at a time
+    await cleanup(failed, "closing its tabs in others' scenes", () => refreshRoles(ctx, sceneId)); // NOSONAR S9382: few scenes, one at a time
   }
-  const revoked = revokeGrant ? await revokeGrant() : false;
-  return { scenes: plan.scenes.length, images, revoked };
+  let revoked = false;
+  await cleanup(failed, "revoking the grant at Google", async () => {
+    revoked = revokeGrant ? await revokeGrant() : false;
+  });
+  for (const scene of plan.scenes.filter((one) => one.public)) {
+    await cleanup(failed, "removing a public snapshot", () => removeSnapshot(ctx, scene.id)); // NOSONAR S9382: one object at a time
+  }
+  // images no scene uses now: removed from R2 by files-gc a day later (another account storing the same bytes meanwhile keeps them)
+  let images = 0;
+  await cleanup(failed, "counting its images", async () => {
+    images = await imagesLeft(ctx.sql, plan.files);
+  });
+  return { scenes: plan.scenes.length, images, revoked, ...(failed.length ? { cleanupFailed: failed } : {}) };
 };
 
 const removeAccount = async (ctx: AccountCtx, me: UserRow, req: IncomingMessage, res: ServerResponse) => {
@@ -242,7 +317,7 @@ const removeAccount = async (ctx: AccountCtx, me: UserRow, req: IncomingMessage,
     throw new HttpError(400, "Type your account's email address to confirm", { confirm: true });
   }
   const removed = await deleteAccount(ctx, me);
-  console.log(`[account] deleted an account: ${removed.scenes} scenes, ${removed.images} images${removed.revoked ? ", grant revoked at Google" : ""}`); // no id, no address in the log
+  console.log(`[account] deleted an account: ${removed.scenes} scenes, ${removed.images} images${removed.revoked ? ", grant revoked at Google" : ""}${removed.cleanupFailed ? ", cleanup incomplete (logged above)" : ""}`); // no id, no address in the log
   json(res, 200, { deleted: true, ...removed });
 };
 

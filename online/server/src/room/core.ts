@@ -19,6 +19,7 @@ import { generateKeyBetween } from "fractional-indexing";
 
 import { applyBound } from "../../../../scenes-mcp/boundElements.mjs";
 import { changedFields, normalize } from "../../../../scenes-mcp/elementContent.mjs";
+import { changeBytes, ELEMENT_BYTES } from "../../../../scenes-mcp/elementSize.mjs";
 import { mergeComments } from "../../../../scenes-mcp/sceneComments.mjs";
 
 export type El = {
@@ -71,9 +72,11 @@ export type Accepted = {
 
 export const LIMITS = {
   elementsPerScene: 20_000,
+  /** a live update (whole-scene saves are bounded by elementsPerScene and sceneBytes) */
   elementsPerBatch: 5_000,
-  elementBytes: 1_000_000,
-  /** all elements of a scene together (as JSON, without images): a scene stays loadable, exportable and fits a whole save */
+  /** an element change (with its bindings delta), as UTF-8 JSON (../../../../scenes-mcp/elementSize.mjs, the app keeps larger ones) */
+  elementBytes: ELEMENT_BYTES,
+  /** all elements of a scene together (as UTF-8 JSON, without images): a scene stays loadable, exportable, fits a whole save, and its init stays well below a socket's limit (../live.ts BACKPRESSURE) */
   sceneBytes: 25_000_000,
   docBytes: 2_000_000,
   idLength: 100,
@@ -95,6 +98,14 @@ export class BatchRefused extends Error {
     super(reason);
   }
 }
+
+/**
+ * JSON text Postgres' jsonb can't store: a U+0000 or a lone surrogate (as
+ * JSON.stringify writes them: an escape not preceded by an escaped backslash).
+ * Paired surrogates are written as they are, never as escapes.
+ */
+const UNSTORABLE = /(?:^|[^\\])(?:\\\\)*\\u(?:0000|d[89a-f])/i;
+export const unstorable = (json: string) => UNSTORABLE.test(json);
 
 /** same content, whatever the version stamps say (a rebased element keeps the room's stamp until it is stamped again) */
 export const sameElement = (a: El | undefined, b: El | undefined) =>
@@ -152,7 +163,6 @@ const mergeFonts = (stored: unknown[] | undefined, incoming: unknown[]) => {
   return [...byId.values()];
 };
 
-/** the doc fields a batch changes, merged with what the room has (comments and fonts by id, settings by key) */
 /** the scene settings with the incoming ones that differ (only the kept keys); null: none differs */
 const mergedAppState = (stored: Doc["appState"], incoming: Doc["appState"]) => {
   if (!incoming || typeof incoming !== "object") {
@@ -169,6 +179,7 @@ const mergedAppState = (stored: Doc["appState"], incoming: Doc["appState"]) => {
   return changed ? appState : null;
 };
 
+/** the doc fields a batch changes, merged with what the room has (comments and fonts by id, settings by key) */
 export const mergeDoc = (stored: Doc, incoming: Doc | undefined): Doc => {
   const out: Doc = {};
   if (!incoming) {
@@ -190,8 +201,12 @@ export const mergeDoc = (stored: Doc, incoming: Doc | undefined): Doc => {
       out.kurviqFonts = merged;
     }
   }
-  if (JSON.stringify(out).length > LIMITS.docBytes) {
+  const json = JSON.stringify(out);
+  if (json.length > LIMITS.docBytes) {
     throw new BatchRefused("The scene's settings, comments and fonts are too large");
+  }
+  if (unstorable(json)) {
+    throw new BatchRefused("The scene's settings, comments or fonts hold characters that can't be stored");
   }
   return out;
 };
@@ -226,7 +241,24 @@ export const repairedReferences = (el: El, elements: Map<string, El>): El | null
   return next;
 };
 
-const validIndex = (index: unknown): index is string => typeof index === "string" && index.length > 0 && index.length < 200;
+const INDEX_RE = /^[A-Za-z][0-9A-Za-z]{0,198}$/;
+/** the length of a fractional index's integer part, by its head ("a0": 2, "b00": 3, "Zz": 2, "Yzz": 3) */
+const integerLength = (head: number) => (head >= 97 ? head - 95 : 92 - head);
+const SMALLEST_INTEGER = "A" + "0".repeat(26);
+
+/**
+ * A fractional index the generator takes (fractional-indexing's own rule):
+ * base-62 digits, an integer part as long as its head says, no trailing 0 in
+ * the fraction, not the smallest integer. Anything else is repaired, never
+ * used as a boundary (it would make generateKeyBetween throw).
+ */
+export const validIndex = (index: unknown): index is string => {
+  if (typeof index !== "string" || !INDEX_RE.test(index) || index === SMALLEST_INTEGER) {
+    return false;
+  }
+  const length = integerLength(index.charCodeAt(0));
+  return index.length >= length && (index.length === length || !index.endsWith("0"));
+};
 
 /** indices already taken by other live elements */
 const takenIndices = (elements: Map<string, El>, except: Set<string>) => {
@@ -274,8 +306,11 @@ const reconciled = (state: SceneState, changes: ElementChange[], { now, stamp }:
     if (!validBound(change.bound)) {
       throw new BatchRefused(`Element ${change.el.id}: its bindings are not valid`);
     }
-    if (JSON.stringify(change.el).length + JSON.stringify(change.bound ?? null).length > LIMITS.elementBytes) {
+    if (changeBytes(change.el, change.bound) > LIMITS.elementBytes) {
       throw new BatchRefused(`Element ${change.el.id} is larger than 1 MB`);
+    }
+    if (unstorable(JSON.stringify(change.el)) || unstorable(JSON.stringify(change.bound ?? null))) {
+      throw new BatchRefused(`Element ${change.el.id} holds characters that can't be stored (a NUL or half a character)`);
     }
     const stored = next.get(change.el.id) ?? state.elements.get(change.el.id);
     const result = rebased(stored, change);
@@ -308,7 +343,8 @@ const repairBatch = (state: SceneState, next: Map<string, El>) => {
     after.set(id, el);
   }
   const taken = takenIndices(after, new Set(next.keys()));
-  const top = { index: topIndex(state.elements) };
+  // above every index of the scene as it will be (the batch's own included): a new one never clashes
+  const top = { index: topIndex(after) };
   for (const [id, el] of next) {
     const fixed = repairedElement(el, after, taken, top);
     if (fixed) {
@@ -329,8 +365,8 @@ const repairBatch = (state: SceneState, next: Map<string, El>) => {
  */
 export const applyBatch = (state: SceneState, batch: Batch, { now, stamp }: { now: number; stamp: () => number }): Accepted => {
   const changes = batch.elements ?? [];
-  if (changes.length > LIMITS.elementsPerBatch) {
-    throw new BatchRefused(`Too many elements in one change (${changes.length}, at most ${LIMITS.elementsPerBatch})`);
+  if (!Array.isArray(changes)) {
+    throw new BatchRefused("A change's elements must be a list");
   }
   const next = reconciled(state, changes, { now, stamp });
   const newCount = [...next.keys()].filter((id) => !state.elements.has(id)).length;
@@ -364,18 +400,18 @@ export const orderedElements = (elements: Iterable<El>) =>
     return x < y ? -1 : 1;
   });
 
-/** an element's size as JSON (cached: stored elements are never changed in place, a change is a new object) */
+/** an element's size as UTF-8 JSON, as stored and sent (cached: stored elements are never changed in place, a change is a new object) */
 const sizes = new WeakMap<El, number>();
 export const elementBytes = (el: El) => {
   let size = sizes.get(el);
   if (size === undefined) {
-    size = JSON.stringify(el).length;
+    size = Buffer.byteLength(JSON.stringify(el));
     sizes.set(el, size);
   }
   return size;
 };
 
-/** all elements of a scene, as JSON bytes */
+/** all elements of a scene, as UTF-8 JSON bytes */
 export const sceneBytes = (elements: Map<string, El>) => {
   let total = 0;
   for (const el of elements.values()) {
@@ -408,9 +444,11 @@ const checkSceneBytes = (state: SceneState, next: Map<string, El>) => {
 export const batchOfScene = (state: SceneState, scene: { elements?: unknown[]; appState?: Record<string, unknown>; kurviqComments?: unknown[]; kurviqFonts?: unknown[] }, id: string): Batch => {
   const incoming = new Map<string, El>();
   for (const el of scene.elements ?? []) {
-    if (isEl(el)) {
-      incoming.set(el.id, el);
+    // an element left out would be deleted: an invalid one refuses the save
+    if (!isEl(el)) {
+      throw new BatchRefused("An element is not valid (id, type, version)");
     }
+    incoming.set(el.id, el);
   }
   const changes: ElementChange[] = [];
   for (const [elId, el] of incoming) {
@@ -434,3 +472,36 @@ export const batchOfScene = (state: SceneState, scene: { elements?: unknown[]; a
   }
   return { id, elements: changes, doc };
 };
+
+/**
+ * Whether a whole scene's drawing differs from the room's: its elements (any
+ * that differ, or a stored one it doesn't have), the kept scene settings or
+ * its fonts. Without elements, its elements count as unchanged. An element
+ * that is not valid counts as a difference.
+ */
+export const drawingDiffers = (state: SceneState, scene: Parameters<typeof batchOfScene>[1]) => {
+  if (mergedAppState(state.doc.appState, scene.appState)) {
+    return true;
+  }
+  if (Array.isArray(scene.kurviqFonts) && JSON.stringify(mergeFonts(state.doc.kurviqFonts, scene.kurviqFonts)) !== JSON.stringify(state.doc.kurviqFonts ?? [])) {
+    return true;
+  }
+  if (scene.elements === undefined) {
+    return false;
+  }
+  try {
+    return (batchOfScene(state, { elements: scene.elements }, "drawing").elements ?? []).length > 0;
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * A deleted element as someone without the history sees it (Read-only,
+ * Comment only): only what a tab needs to delete it in the right order,
+ * never its content. `type` stays: the editor drops an element without one.
+ */
+export const tombstone = (el: El): El => ({ id: el.id, type: el.type, version: el.version, versionNonce: el.versionNonce, isDeleted: true, index: el.index ?? null, updated: el.updated });
+
+/** elements as someone without the history gets them: deleted ones as tombstones */
+export const withTombstones = (elements: El[]) => (elements.some((el) => el.isDeleted) ? elements.map((el) => (el.isDeleted ? tombstone(el) : el)) : elements);

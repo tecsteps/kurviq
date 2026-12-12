@@ -84,14 +84,14 @@ const now = () => Math.floor(Date.now() / 1000);
 
 describe("the pairing hub", () => {
   const command = (hub: PairingHub, name: string, body: unknown) =>
-    hub.fetch(name, "/api/app/command", { method: "POST", body: JSON.stringify(body) }).then(async (res) => ({ status: res.status, body: await res.json() }));
+    hub.fetch({ pairing: name }, "/api/app/command", { method: "POST", body: JSON.stringify(body) }).then(async (res) => ({ status: res.status, body: await res.json() }));
 
   it("sends a command to the visible, most recently focused tab and takes only its answer", async () => {
     const hub = new PairingHub({ build: "b1", appUrl: ORIGIN });
     const back = new FakeSocket();
     const front = new FakeSocket();
-    const a = hub.attach("p", back, "back");
-    const b = hub.attach("p", front, "front");
+    const a = hub.attach("p", back, "back", null);
+    const b = hub.attach("p", front, "front", null);
     a.message(JSON.stringify({ type: "state", state: { visible: false, focusedAt: 5 } }));
     b.message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 1, current: "S" } }));
     const pending = command(hub, "p", { type: "status" });
@@ -103,7 +103,7 @@ describe("the pairing hub", () => {
     a.message(JSON.stringify({ type: "result", id: sent.id, ok: true, result: "forged" }));
     b.message(JSON.stringify({ type: "result", id: sent.id, ok: true, result: { fine: true } }));
     expect(await pending).toEqual({ status: 200, body: { ok: true, result: { fine: true } } });
-    const state = await (await hub.fetch("p", "/api/app/state")).json();
+    const state = await (await hub.fetch({ pairing: "p" }, "/api/app/state")).json();
     expect(state).toMatchObject({ connected: true, tabs: 2, activeTab: "front", current: "S" });
   });
 
@@ -111,8 +111,8 @@ describe("the pairing hub", () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     const one = new FakeSocket();
     const two = new FakeSocket();
-    hub.attach("p", one, "one").message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 9, current: "A" } }));
-    hub.attach("p", two, "two").message(JSON.stringify({ type: "state", state: { visible: false, current: "B" } }));
+    hub.attach("p", one, "one", null).message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 9, current: "A" } }));
+    hub.attach("p", two, "two", null).message(JSON.stringify({ type: "state", state: { visible: false, current: "B" } }));
     void command(hub, "p", { type: "scene-edit", targetScene: "B" });
     await Promise.resolve();
     expect(two.commands()).toHaveLength(1);
@@ -125,7 +125,7 @@ describe("the pairing hub", () => {
     expect(none.status).toBe(409);
     expect(none.body.error).toMatch(/not open in the user's browser/);
     const ws = new FakeSocket();
-    const tab = hub.attach("p", ws, "t");
+    const tab = hub.attach("p", ws, "t", null);
     expect((await command(hub, "p", { type: "status" })).status).toBe(504);
     const failing = command(hub, "p", { type: "render" });
     await Promise.resolve();
@@ -135,7 +135,7 @@ describe("the pairing hub", () => {
 
   it("a tab closing ends its commands at once (409)", async () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
-    const tab = hub.attach("p", new FakeSocket(), "t");
+    const tab = hub.attach("p", new FakeSocket(), "t", null);
     const pending = command(hub, "p", { type: "status" });
     await Promise.resolve();
     tab.close();
@@ -148,7 +148,7 @@ describe("the pairing hub", () => {
   it("answers keepalive pings and drops a socket that sends nonsense", () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     const ws = new FakeSocket();
-    const tab = hub.attach("p", ws, "t");
+    const tab = hub.attach("p", ws, "t", null);
     tab.message("ping");
     expect(ws.sent).toEqual(["pong"]);
     tab.message("{not json");
@@ -159,7 +159,7 @@ describe("the pairing hub", () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     for (let i = 0; i < MAX_TABS; i++) {
       expect(hub.hasRoom("p")).toBe(true);
-      hub.attach("p", new FakeSocket(), `t${i}`);
+      hub.attach("p", new FakeSocket(), `t${i}`, null);
     }
     expect(hub.hasRoom("p")).toBe(false);
     expect(hub.hasRoom("other")).toBe(true);
@@ -204,10 +204,10 @@ describe("the pairing hub", () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     const active = new FakeSocket();
     const other = new FakeSocket();
-    const tab = hub.attach("p", active, "a");
+    const tab = hub.attach("p", active, "a", null);
     tab.message(JSON.stringify({ type: "state", state: { visible: true, focusedAt: 2 } }));
-    hub.attach("p", other, "o");
-    const saved = hub.fetch("p", "/api/scenes/x?y=1", { method: "PUT", headers: { "X-Kurviq-Version": "3", Cookie: "no" }, body: "{}" });
+    hub.attach("p", other, "o", null);
+    const saved = hub.fetch({ pairing: "p" }, "/api/scenes/x?y=1", { method: "PUT", headers: { "X-Kurviq-Version": "3", Cookie: "no" }, body: "{}" });
     await Promise.resolve();
     const [sent] = active.commands();
     expect(sent.command).toEqual({ type: "http", request: { method: "PUT", path: "/api/scenes/x?y=1", headers: { "x-kurviq-version": "3" }, body: "{}" } });
@@ -220,9 +220,9 @@ describe("the pairing hub", () => {
   it("flushes every tab showing the scene", async () => {
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     const ws = new FakeSocket();
-    const tab = hub.attach("p", ws, "t");
+    const tab = hub.attach("p", ws, "t", null);
     tab.message(JSON.stringify({ type: "state", state: { current: "S" } }));
-    const flushed = hub.fetch("p", "/api/app/flush", { method: "POST", body: JSON.stringify({ name: "S" }) });
+    const flushed = hub.fetch({ pairing: "p" }, "/api/app/flush", { method: "POST", body: JSON.stringify({ name: "S" }) });
     await Promise.resolve();
     tab.message(JSON.stringify({ type: "result", id: ws.commands()[0].id, ok: true, result: { pushed: true } }));
     expect(await (await flushed).json()).toEqual({ tabs: 1, results: [{ pushed: true }] });
@@ -384,7 +384,7 @@ describe("the MCP on the server", () => {
     const ctx = ctxOf(sql);
     const hub = new PairingHub({ build: "b", appUrl: ORIGIN });
     const ws = new FakeSocket();
-    const tab = hub.attach("pair", ws, "t");
+    const tab = hub.attach("pair", ws, "t", null);
     const token = await uploadToken(KEYS, { pairing: "pair" });
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
     const answer = handleMcpRoute(new Request(`${ORIGIN}/mcp/upload/${token}`, { method: "POST", body: png }), ctx, hub);

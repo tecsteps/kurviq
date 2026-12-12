@@ -103,7 +103,6 @@ export const ACTIONS = {
   "scene.readVersion": { needs: "write", what: "GET /api/scenes/<id>?version=: an older version" },
   "scene.save": { needs: "comment", what: "PUT /api/scenes/<id>: a whole save (a commenter's: only its comments)" },
   "scene.rename": { needs: "write", what: "PATCH /api/scenes/<id> {name}" },
-  "scene.linkAccess": { needs: "owner", what: "PATCH /api/scenes/<id> {linkAccess}" },
   "scene.restore": { needs: "owner", what: "PATCH /api/scenes/<id> {trashed: false}" },
   "scene.trash": { needs: "owner", what: "DELETE /api/scenes/<id>" },
   "scene.delete": { needs: "owner", what: "DELETE /api/scenes/<id>?forever=1" },
@@ -163,28 +162,6 @@ export const allowed = ({ role, signedIn, link = "none", entry = null }: Actor, 
 
 /** the role a member may be given by someone with `role` (write: Read-only and Comment only) */
 export const addAction = (memberRole: Role): Action => (memberRole === "write" ? "members.addWrite" : "members.addLimited");
-
-/** the message kind of a room message, as an action (null: not one the room takes) */
-export const messageAction = (type: unknown): Action | null => {
-  switch (type) {
-    case "update":
-      return "msg.update";
-    case "preview":
-      return "msg.preview";
-    case "pointer":
-      return "msg.pointer";
-    case "selection":
-      return "msg.selection";
-    case "state":
-      return "msg.state";
-    case "viewport":
-      return "msg.viewport";
-    case "ping":
-      return "msg.ping";
-    default:
-      return null;
-  }
-};
 
 /** the refusal for a role that may not do something (the client reads `readOnly`) */
 export const refusalOf = (role: Role | null, action: Action): { status: number; message: string; readOnly?: boolean } => {

@@ -30,6 +30,10 @@ export type StateCtx = {
   config: Config;
   /** Google's fetch (tests replace it) */
   fetch?: typeof fetch;
+  /** an account signed out everywhere: its open scene and agent sockets close (./room/rooms.ts closeUser) */
+  signedOutEverywhere?: (userId: string) => void;
+  /** one session ended (signed out on that device, or its grant expired): the sockets opened with it close (`sid`: ./sessions.ts sidOf) */
+  sessionEnded?: (sid: string) => void;
 };
 
 /** a route: the answer, or null when the request isn't its own */

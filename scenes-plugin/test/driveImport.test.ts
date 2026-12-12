@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { freeName } from "../../scenes-mcp/sceneName.mjs";
 import { applyBatch } from "../../online/server/src/room/core";
 import { askGoogle, checkedOwnership, googleFileAnswer, googleTokenOf } from "../../online/server/src/googleDrive";
-import { fileStateOf, importApi, importViewOf, outcomeOf, preselected, runImports, searchWithImportView } from "../src/online/driveImport";
+import { droppedText, fileStateOf, importApi, importViewOf, outcomeOf, preselected, runImports, searchWithImportView } from "../src/online/driveImport";
 import { changedIds, driveElements, driveStateOf, importAction, keptAppState, mergeChanges, mergeDocOf, sameEmail, sceneNameOfFile } from "../../online/server/src/importRules";
 
 import type { El, SceneState } from "../../online/server/src/room/core";
@@ -115,11 +115,28 @@ describe("merging a changed file", () => {
     expect(mergeChanges([rect("a", 0, 3, 3)], known, state.elements, asImported)).toEqual([]);
   });
 
-  it("takes Drive's element whole when its import version is not kept any more", () => {
+  it("an import from before Drive's elements were kept: takes Drive's element whole when its import version is not kept any more", () => {
     const drive = [rect("a")];
     const { state, known } = imported(drive);
-    const [change] = mergeChanges([rect("a", 40, 2, 4)], known, state.elements, new Map());
+    const [change] = mergeChanges([rect("a", 40, 2, 4)], { elements: known.elements, appState: known.appState }, state.elements, new Map());
     expect(change.fields).toBeNull();
+  });
+
+  it("compares with Drive's element as last imported, not with the cloud's (a cloud edit of another property stays, also on the next import)", () => {
+    // import a black rectangle; recolour it in Kurviq; move it in Drive and import; move it again in Drive and import
+    const drive = [rect("a")];
+    const { state, known } = imported(drive);
+    applyBatch(state, { id: "blue", elements: [{ el: { ...state.elements.get("a")!, strokeColor: "#00f", version: 3 }, base: 2 }] }, { now: 1, stamp });
+    const moved = [rect("a", 10, 2, 20)];
+    const first = mergeChanges(moved, known, state.elements);
+    expect(first.map((change) => change.fields)).toEqual([["x"]]);
+    const taken = applyBatch(state, { id: "m1", elements: first }, { now: 2, stamp });
+    const after = driveStateOf(moved, {}, (id) => taken.elements.find((el) => el.id === id)?.version ?? state.elements.get(id)?.version);
+    const again = [rect("a", 20, 3, 30)];
+    const second = mergeChanges(again, after, state.elements);
+    expect(second.map((change) => change.fields)).toEqual([["x"]]);
+    applyBatch(state, { id: "m2", elements: second }, { now: 3, stamp });
+    expect(state.elements.get("a")).toMatchObject({ x: 20, strokeColor: "#00f" });
   });
 
   it("carries only the settings Drive changed, and the comments and fonts", () => {
@@ -191,6 +208,15 @@ describe("running the import", () => {
     expect(outcomeOf(file("x"), { ok: false, status: 409, body: { error: "theirs", notOwner: true } }).outcome).toBe("notOwner");
     expect(outcomeOf(file("x"), { ok: false, status: 409, body: { error: "in the trash", trashed: true } }).outcome).toBe("skipped");
     expect(outcomeOf(file("x"), { ok: false, status: 500, body: {} })).toMatchObject({ outcome: "failed", message: "Kurviq's server answered 500" });
+  });
+  it("carries the entries the server left out (not valid elements) to the result, with a text for the user", () => {
+    const merged = outcomeOf(file("x"), { ok: true, status: 200, body: { status: "merged", name: "X", dropped: 2 } });
+    expect(merged).toMatchObject({ outcome: "merged", dropped: 2 });
+    expect(droppedText(merged.dropped)).toBe("2 entries of the Drive file were left out: they are not valid elements");
+    expect(droppedText(1)).toBe("1 entry of the Drive file was left out: it is not a valid element");
+    const clean = outcomeOf(file("x"), { ok: true, status: 200, body: { status: "imported", name: "X", dropped: 0 } });
+    expect(clean.dropped).toBeUndefined();
+    expect(droppedText(clean.dropped)).toBeNull();
   });
 });
 

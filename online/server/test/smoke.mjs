@@ -164,9 +164,9 @@ async function accountCases() {
   const gone = await api("DELETE", "/api/account", user, { email: user.email });
   assert.equal(gone.status, 200);
   assert.equal(gone.body.scenes, 1);
-  assert.equal((await api("GET", `/api/scenes/${made.body.id}`, user)).status, 404);
-  assert.equal((await api("GET", "/api/account", user)).body.usage.scenes, 0); // a new, empty account
-  await api("DELETE", "/api/account", user, { email: user.email });
+  // the deleted account is not made again by a late request (only a new sign-in makes it, online/server/src/store.ts userOf)
+  assert.equal((await api("GET", `/api/scenes/${made.body.id}`, user)).status, 401);
+  assert.equal((await api("GET", "/api/account", user)).status, 401);
   console.log("smoke: account cases good");
 }
 

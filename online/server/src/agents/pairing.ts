@@ -12,6 +12,8 @@
 import { createReceiver, sendMessage } from "../../../../scenes-plugin/src/online/frames";
 import { bestTab, commandTimeout, FLUSH_TIMEOUT_MS } from "../../../../scenes-mcp/tabRelay.mjs";
 
+import type { AgentAccess } from "./oauth";
+
 type TabState = {
   current?: string | null;
   dirty?: boolean;
@@ -29,7 +31,21 @@ export type TabSocket = {
 
 const OPEN = 1;
 
-type Tab = { ws: TabSocket; tab: string; connectedAt: number; state: TabState; receive: (raw: string) => any };
+/**
+ * The account a tab is signed in with, as the server's session (its cookie
+ * when the socket opened) says, never as the tab claims: the account's id,
+ * null signed out, undefined not known (no agent reaches such a tab).
+ */
+export type TabAccount = string | null | undefined;
+
+/** sid: the session the tab's socket opened with (../sessions.ts sidOf; none signed out): the socket closes when it ends */
+type Tab = { ws: TabSocket; tab: string; account: TabAccount; sid?: string; connectedAt: number; state: TabState; receive: (raw: string) => any };
+
+/**
+ * An agent reaches only the tabs of the account that allowed it: a grant of
+ * account A never a tab signed in as B, a grant made signed out only signed-out tabs.
+ */
+export const tabServes = (tab: { account: TabAccount }, access: Pick<AgentAccess, "user">) => tab.account !== undefined && tab.account === (access.user ?? null);
 
 type Pending = {
   resolve: (value: any) => void;
@@ -88,6 +104,10 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
+/** what an agent hears when Kurviq is open only in tabs of another account (or signed in, for an agent allowed signed out) */
+export const otherAccountMessage = (appUrl: string) =>
+  `Kurviq is open in the user's browser, but signed in with another account than the one that allowed this agent (or the agent was allowed while signed out). The agent works only with the account that allowed it: ask the user to sign in to ${appUrl} with that account, or to allow this agent again while signed in with the account they use now (in Claude Code: /mcp → kurviq → Re-authenticate).`;
+
 export type HubOptions = {
   /** the commit this server runs: commands carry it, a tab of another version says so */
   build: string;
@@ -104,27 +124,45 @@ class Pairing {
 
   constructor(private readonly hub: PairingHub) {}
 
-  private openTabs() {
-    return [...this.tabs].filter((tab) => tab.ws.readyState === OPEN);
+  /** the open tabs this agent may use (those of its account) */
+  private openTabs(access: AgentAccess) {
+    return [...this.tabs].filter((tab) => tab.ws.readyState === OPEN && tabServes(tab, access));
+  }
+
+  /** open tabs of other accounts (the agent can't use them; it hears why) */
+  otherTabs(access: AgentAccess) {
+    return [...this.tabs].filter((tab) => tab.ws.readyState === OPEN && !tabServes(tab, access)).length;
   }
 
   /** the tab agents talk to: the visible, most recently focused one (or the one showing `scene`) */
-  activeTab(scene?: string | null): Tab | null {
+  activeTab(access: AgentAccess, scene?: string | null): Tab | null {
     const rank = (tab: Tab) => ({ visible: tab.state.visible, focusedAt: tab.state.focusedAt, connectedAt: tab.connectedAt });
     const pick = (onlyScene?: string | null): Tab | null =>
       bestTab(
-        this.openTabs().filter((tab) => onlyScene === undefined || (tab.state.current ?? null) === onlyScene),
+        this.openTabs(access).filter((tab) => onlyScene === undefined || (tab.state.current ?? null) === onlyScene),
         rank,
       );
     return (scene === undefined ? null : pick(scene)) ?? pick();
   }
 
-  appState() {
-    const tab = this.activeTab();
+  /** the tab for a command, or why there is none (409) */
+  tabFor(access: AgentAccess, scene?: string | null): Tab {
+    const tab = this.activeTab(access, scene);
+    if (!tab) {
+      throw this.hub.notOpen(this.otherTabs(access) > 0);
+    }
+    return tab;
+  }
+
+  appState(access: AgentAccess) {
+    const tab = this.activeTab(access);
+    const others = this.otherTabs(access);
     return {
       connected: !!tab,
-      tabs: this.openTabs().length,
+      tabs: this.openTabs(access).length,
       activeTab: tab?.tab ?? null,
+      // Kurviq is open here, but signed in with another account than the one that allowed the agent
+      ...(others ? { otherAccountTabs: others } : {}),
       ...(tab ? tab.state : { current: null, dirty: false }),
     };
   }
@@ -198,10 +236,10 @@ class Pairing {
     }
   }
 
-  async flushTabs(body: string) {
+  async flushTabs(access: AgentAccess, body: string) {
     const { name } = JSON.parse(body || "{}");
-    const showing = this.openTabs().filter((tab) => tab.state.current === name);
-    const active = this.activeTab();
+    const showing = this.openTabs(access).filter((tab) => tab.state.current === name);
+    const active = this.activeTab(access);
     const targets = showing.length ? showing : [active].filter((tab): tab is Tab => !!tab);
     const results = [];
     for (const tab of targets) {
@@ -214,11 +252,8 @@ class Pairing {
     return json(200, { tabs: targets.length, results });
   }
 
-  async sceneApi(method: string, pathname: string, headers: Headers, body: string) {
-    const tab = this.activeTab();
-    if (!tab) {
-      throw this.hub.notOpen();
-    }
+  async sceneApi(access: AgentAccess, method: string, pathname: string, headers: Headers, body: string) {
+    const tab = this.tabFor(access);
     const forwarded: Record<string, string> = {};
     headers.forEach((value, key) => {
       if (key.startsWith("x-") || key === "content-type") {
@@ -228,7 +263,7 @@ class Pairing {
     const answer = await this.send(tab, { type: "http", request: { method, path: pathname, headers: forwarded, body } });
     if (answer?.status >= 200 && answer.status < 300 && method !== "GET") {
       // the other tabs of this browser sync: an agent saved a scene
-      for (const other of this.openTabs()) {
+      for (const other of this.openTabs(access)) {
         if (other !== tab) {
           sendMessage(other.ws, { type: "scene-saved", source: "agent" });
         }
@@ -256,11 +291,8 @@ export class PairingHub {
     return String(this.seq);
   }
 
-  notOpen() {
-    return httpError(
-      409,
-      `Kurviq is not open in the user's browser. The agent works through the user's open Kurviq tab: ask the user to open ${this.appUrl} (in the browser where they allowed this agent) and keep the tab open.`,
-    );
+  notOpen(otherAccount = false) {
+    return httpError(409, otherAccount ? otherAccountMessage(this.appUrl) : `Kurviq is not open in the user's browser. The agent works through the user's open Kurviq tab: ask the user to open ${this.appUrl} (in the browser where they allowed this agent) and keep the tab open.`);
   }
 
   private pairing(name: string) {
@@ -294,9 +326,9 @@ export class PairingHub {
    * A tab's socket joins its pairing. Returns the handlers the socket's
    * events go to: message (text frames), close.
    */
-  attach(name: string, ws: TabSocket, tabId: string) {
+  attach(name: string, ws: TabSocket, tabId: string, account: TabAccount, sid?: string) {
     const pairing = this.pairing(name);
-    const tab: Tab = { ws, tab: tabId.slice(0, 40), connectedAt: Date.now(), state: {}, receive: createReceiver() };
+    const tab: Tab = { ws, tab: tabId.slice(0, 40), account, ...(sid ? { sid } : {}), connectedAt: Date.now(), state: {}, receive: createReceiver() };
     pairing.tabs.add(tab);
     return {
       message: (raw: string) => {
@@ -326,33 +358,64 @@ export class PairingHub {
     };
   }
 
+  /** every open tab socket, of every pairing */
+  private *allTabs() {
+    for (const pairing of this.pairings.values()) {
+      yield* pairing.tabs;
+    }
+  }
+
+  /**
+   * Closes the tab sockets of a session that ended (`sid`) or of an account
+   * signed out everywhere (`account`): they come back with who is signed in now.
+   */
+  closeTabs({ sid, account }: { sid?: string; account?: string }, reason = "Signed out") {
+    for (const tab of [...this.allTabs()]) {
+      if ((sid && tab.sid === sid) || (account && tab.account === account)) {
+        try {
+          tab.ws.close(4401, reason);
+        } catch {}
+      }
+    }
+  }
+
+  /** the sessions the open tab sockets were opened with (the hourly sweep asks which of them ended) */
+  sessionIds() {
+    const sids = new Set<string>();
+    for (const tab of this.allTabs()) {
+      if (tab.sid) {
+        sids.add(tab.sid);
+      }
+    }
+    return sids;
+  }
+
   /**
    * The scenes server API of a pairing, as the MCP tools call it:
-   * /api/app/state, /api/app/command, /api/app/flush, /api/scenes…
+   * /api/app/state, /api/app/command, /api/app/flush, /api/scenes… Only
+   * the tabs of the account that allowed the agent take part (tabServes).
    */
-  async fetch(name: string, pathname: string, init: RequestInit = {}): Promise<Response> {
+  async fetch(access: AgentAccess, pathname: string, init: RequestInit = {}): Promise<Response> {
+    const name = access.pairing;
     const pairing = this.pairing(name);
     try {
       const url = new URL(pathname, "http://pairing"); // NOSONAR S5332: a parsing base for the path only, no request is made
       const method = (init.method ?? "GET").toUpperCase();
       const body = typeof init.body === "string" ? init.body : "";
       if (url.pathname === "/api/app/state") {
-        return json(200, pairing.appState());
+        return json(200, pairing.appState(access));
       }
       if (url.pathname === "/api/app/command" && method === "POST") {
         const command = JSON.parse(body || "{}");
         // no headless Excalidraw here: the agent's own work runs in the user's tab too
-        const tab = pairing.activeTab(command.targetScene);
-        if (!tab) {
-          throw this.notOpen();
-        }
+        const tab = pairing.tabFor(access, command.targetScene);
         return json(200, { ok: true, result: await pairing.send(tab, command) });
       }
       if (url.pathname === "/api/app/flush" && method === "POST") {
-        return await pairing.flushTabs(body);
+        return await pairing.flushTabs(access, body);
       }
       if (url.pathname.startsWith("/api/scenes")) {
-        return await pairing.sceneApi(method, url.pathname + url.search, new Headers(init.headers), body);
+        return await pairing.sceneApi(access, method, url.pathname + url.search, new Headers(init.headers), body);
       }
       return json(404, { error: "Not found" });
     } catch (error: any) {

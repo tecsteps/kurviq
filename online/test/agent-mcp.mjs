@@ -78,10 +78,14 @@ const signIn = async (key, cookie) => {
   return { registered, clientId, approved, code, tokens, exchange, refresh: (refreshToken) => call("POST", "/oauth/token", form({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId })) };
 };
 
-/** a fake Kurviq tab on the pairing of `key`: answers status, ping, http (the scene list) and uploads */
-const openTab = async (key) => {
-  const path = `/live/${key}?tab=e2e-tab`;
-  const ws = new WebSocket(BASE.replace(/^http/, "ws") + path, { headers: { Origin: ORIGIN, ...(await signed("GET", path)) } });
+/**
+ * a fake Kurviq tab on the pairing of `key` (signed in: `cookie`, its account is the session's): answers status, ping,
+ * http (the scene list) and uploads. `expect`: the account the tab thinks it has (its Google id or address; signed out
+ * without a cookie), as the app sends it (scenes-plugin/src/online/pairing.ts expectedAccount)
+ */
+const openTab = async (key, cookie, expect = cookie ? undefined : "signed-out") => {
+  const path = `/live/${key}?tab=e2e-tab${expect ? `&expect=${encodeURIComponent(expect)}` : ""}`;
+  const ws = new WebSocket(BASE.replace(/^http/, "ws") + path, { headers: { Origin: ORIGIN, ...(cookie ? { Cookie: cookie } : {}), ...(await signed("GET", path)) } });
   const seen = [];
   await new Promise((resolve, reject) => {
     ws.once("open", resolve);
@@ -224,7 +228,23 @@ if (SERVER && process.env.DATABASE_URL) {
   const cookieName = ORIGIN.startsWith("https:") ? "__Host-kq" : "kq";
   const key2 = b64url(randomBytes(24));
   const bound = await signIn(key2, `${cookieName}=${sessionToken}`);
-  const tab2 = await openTab(key2);
+  // the same browser's tab signed out: an agent of the account doesn't reach it, an agent allowed signed out does
+  const signedOutTab = await openTab(key2);
+  const mismatch = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
+  ok(/another account than the one that allowed this agent/.test(toolText(mismatch)), "an agent of the account doesn't reach a signed-out tab", toolText(mismatch).slice(0, 200));
+  const signedOutAgent = await signIn(key2);
+  const outReaches = await mcp(signedOutAgent.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
+  ok(/"connected": ?true/.test(toolText(outReaches)), "an agent allowed signed out reaches the signed-out tab", toolText(outReaches).slice(0, 200));
+  signedOutTab.ws.close();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const tab2 = await openTab(key2, `${cookieName}=${sessionToken}`, sub);
+  // a tab that thinks it is signed in while its session is gone (expired, revoked elsewhere), or the other way round: refused
+  const disagree = await openTab(key2, undefined, sub).then((one) => (one.ws.close(), "opened"), (error) => error.message);
+  ok(/409/.test(disagree), "a tab expecting an account its session doesn't have is refused (409)", disagree);
+  const disagree2 = await openTab(key2, `${cookieName}=${sessionToken}`, "signed-out").then((one) => (one.ws.close(), "opened"), (error) => error.message);
+  ok(/409/.test(disagree2), "a tab expecting to be signed out while its session is signed in is refused (409)", disagree2);
+  const outMiss = await mcp(signedOutAgent.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
+  ok(/another account than the one that allowed this agent/.test(toolText(outMiss)), "an agent allowed signed out doesn't reach a signed-in tab", toolText(outMiss).slice(0, 200));
   const before = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
   ok(/"connected": ?true/.test(toolText(before)), "an agent allowed by a signed-in browser works", toolText(before).slice(0, 200));
   await sql`update users set agent_epoch = agent_epoch + 1 where id = ${user.id}`;
@@ -294,7 +314,7 @@ if (!SERVER) {
   if (web1 && web2) {
     const key3 = b64url(randomBytes(24));
     const bound = await signIn(key3, web1.cookie());
-    const tab3 = await openTab(key3);
+    const tab3 = await openTab(key3, web1.cookie(), email);
     const before = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "app_status", arguments: {} });
     ok(/"connected": ?true/.test(toolText(before)), "Worker: an agent allowed by a signed-in browser works", toolText(before).slice(0, 200));
     const readMe3 = await mcp(bound.tokens.json?.access_token, "tools/call", { name: "read_me", arguments: {} });

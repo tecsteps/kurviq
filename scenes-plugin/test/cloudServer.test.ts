@@ -9,7 +9,7 @@ import { TokenBucket, pendingOf, personOf } from "../../online/server/src/live";
 import { BatchRefused, applyBatch, rebased } from "../../online/server/src/room/core";
 import { Room, StaleBase } from "../../online/server/src/room/room";
 import { imageOfDataUrl, parseSceneJson, sceneJsonOf, sniffMatches } from "../../online/server/src/scenesJson";
-import { backupKey } from "../../online/server/src/backup";
+import { backupPrefix, manifestKey, partKey } from "../../online/server/src/backup";
 import { cloudFor, wrongAccount } from "../../online/worker/cloud";
 import { backupKeyIsNow } from "../../online/worker/blobs";
 
@@ -36,12 +36,13 @@ const memoryStore = (elements: El[] = []) => {
       return state.seq;
     },
     seqOfBatch: async (batchId) => batches.get(batchId) ?? null,
+    landed: async (ids) => new Set(ids.filter((id) => batches.has(id))),
     changedSince: async () => [],
   };
   return { store, commits, setFail: (value: boolean) => (fail = value) };
 };
 
-const conn = (id: string, role: "owner" | "write" | "comment" | "read" = "write", userId: string | null = `u-${id}`) => {
+const conn = (id: string, role: "owner" | "write" | "comment" | "read" = "write", userId = `u-${id}`) => {
   const sent: any[] = [];
   const closed: Array<[number, string]> = [];
   const c: Conn = {
@@ -76,8 +77,8 @@ describe("Room", () => {
     const { store, commits } = memoryStore([rect("a")]);
     const room = new Room("s1", store);
     const batch = { id: "same", elements: [{ el: rect("a", 9, 2), base: 1 }] };
-    await room.submit(batch, { by: null, role: "write", email: null });
-    const again = await room.submit(batch, { by: null, role: "write", email: null });
+    await room.submit(batch, { by: "u-test", role: "write", email: null });
+    const again = await room.submit(batch, { by: "u-test", role: "write", email: null });
     expect(again).toMatchObject({ seq: 1, duplicate: true });
     expect(commits).toEqual([1]);
   });
@@ -86,10 +87,10 @@ describe("Room", () => {
     const memory = memoryStore([rect("a")]);
     const room = new Room("s1", memory.store);
     memory.setFail(true);
-    await expect(room.submit({ id: "x", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null })).rejects.toThrow("database down");
+    await expect(room.submit({ id: "x", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: "u-test", role: "write", email: null })).rejects.toThrow("database down");
     expect((await room.current()).elements.get("a")?.x).toBe(0);
     memory.setFail(false);
-    const ok = await room.submit({ id: "y", elements: [{ el: rect("a", 8, 2), base: 1 }] }, { by: null, role: "write", email: null });
+    const ok = await room.submit({ id: "y", elements: [{ el: rect("a", 8, 2), base: 1 }] }, { by: "u-test", role: "write", email: null });
     expect(ok.seq).toBe(1);
   });
 
@@ -97,8 +98,8 @@ describe("Room", () => {
     const { store } = memoryStore([rect("a")]);
     const room = new Room("s1", store);
     const batch = { id: "r", elements: [{ el: rect("a", 1, 2), base: 1 }] };
-    await expect(room.submit(batch, { by: null, role: "read", email: "r@example.com" })).rejects.toThrow("only look");
-    await expect(room.submit({ ...batch, id: "c" }, { by: null, role: "comment", email: "c@example.com" })).rejects.toThrow("only comment");
+    await expect(room.submit(batch, { by: "u-test", role: "read", email: "r@example.com" })).rejects.toThrow("only look");
+    await expect(room.submit({ ...batch, id: "c" }, { by: "u-test", role: "comment", email: "c@example.com" })).rejects.toThrow("only comment");
   });
 
   it("lets a commenter add their own comment, not someone else's", async () => {
@@ -108,9 +109,9 @@ describe("Room", () => {
     const theirs = await authorKey("other@example.com");
     const now = Date.now();
     const comment = (id: string, key: string) => ({ id, by: { key, name: "C" }, at: now, u: now, text: "hi", pin: { x: 0, y: 0 } });
-    const own = await room.submit({ id: "c1", doc: { kurviqComments: [comment("comment-1", mine)] } }, { by: null, role: "comment", email: "c@example.com" });
+    const own = await room.submit({ id: "c1", doc: { kurviqComments: [comment("comment-1", mine)] } }, { by: "u-test", role: "comment", email: "c@example.com" });
     expect(own.seq).toBe(1);
-    await expect(room.submit({ id: "c2", doc: { kurviqComments: [comment("comment-1", mine), comment("comment-2", theirs)] } }, { by: null, role: "comment", email: "c@example.com" })).rejects.toThrow();
+    await expect(room.submit({ id: "c2", doc: { kurviqComments: [comment("comment-1", mine), comment("comment-2", theirs)] } }, { by: "u-test", role: "comment", email: "c@example.com" })).rejects.toThrow();
   });
 
   it("refuses commenters' comments dated far from now, many at once, or removing others'", async () => {
@@ -120,26 +121,26 @@ describe("Room", () => {
     const other = await authorKey("o@example.com");
     const now = Date.now();
     const comment = (id: string, by: string, at = now) => ({ id, by: { key: by, name: "C" }, at, u: at, text: "hi", pin: { x: 0, y: 0 } });
-    const who = { by: null, role: "comment" as const, email: "c@example.com" };
+    const who = { by: "u-test", role: "comment" as const, email: "c@example.com" };
     await expect(room.submit({ id: "old", doc: { kurviqComments: [comment("comment-old", key, 0)] } }, who)).rejects.toThrow("too far");
     const many = Array.from({ length: 21 }, (_, i) => comment(`comment-${i}-x`, key));
     await expect(room.submit({ id: "many", doc: { kurviqComments: many } }, who)).rejects.toThrow("At most");
-    await room.submit({ id: "w", doc: { kurviqComments: [comment("theirs-1", other)] } }, { by: null, role: "write", email: "o@example.com" });
+    await room.submit({ id: "w", doc: { kurviqComments: [comment("theirs-1", other)] } }, { by: "u-test", role: "write", email: "o@example.com" });
     // a whole scene without their comment: the merge keeps it (comments are merged by id)
     const whole = await room.submitWhole({ elements: [], appState: { viewBackgroundColor: "#ffffff" }, kurviqComments: [comment("mine-1", key)] }, "whole-1", "1", who);
     expect(whole.seq).toBe(2);
-    expect((await room.current()).doc.kurviqComments?.map((c: any) => c.id).sort()).toEqual(["mine-1", "theirs-1"]);
+    expect((await room.current()).doc.kurviqComments?.map((c: any) => c.id).sort((a, b) => a.localeCompare(b))).toEqual(["mine-1", "theirs-1"]);
   });
 
   it("takes a whole scene inside the queue, refusing a stale base", async () => {
     const { store } = memoryStore([rect("a")]);
     const room = new Room("s1", store);
-    const who = { by: null, role: "write" as const, email: null };
+    const who = { by: "u-test", role: "write" as const, email: null };
     await room.submit({ id: "live", elements: [{ el: rect("a", 5, 2), base: 1 }] }, who);
     await expect(room.submitWhole({ elements: [rect("a", 0)] }, "w1", "0", who)).rejects.toBeInstanceOf(StaleBase);
     const saved = await room.submitWhole({ elements: [rect("a", 5, 3), rect("b")] }, "w2", "1", who);
     expect(saved.seq).toBe(2);
-    expect([...(await room.current()).elements.keys()].sort()).toEqual(["a", "b"]);
+    expect([...(await room.current()).elements.keys()].sort((a, b) => a.localeCompare(b))).toEqual(["a", "b"]);
   });
 
   it("doesn't let readers see a change before it is stored", async () => {
@@ -153,7 +154,7 @@ describe("Room", () => {
     };
     const room = new Room("s1", memory.store);
     const before = await room.current();
-    const pending = room.submit({ id: "x", elements: [{ el: rect("a", 9, 2), base: 1 }] }, { by: null, role: "write", email: null });
+    const pending = room.submit({ id: "x", elements: [{ el: rect("a", 9, 2), base: 1 }] }, { by: "u-test", role: "write", email: null });
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(before.elements.get("a")?.x).toBe(0);
     release();
@@ -239,7 +240,7 @@ describe("Room", () => {
   it("tells a joining tab which of its unanswered batches it has (landed)", async () => {
     const memory = memoryStore([rect("a")]);
     const room = new Room("s1", memory.store);
-    await room.submit({ id: "mine", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null });
+    await room.submit({ id: "mine", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: "u-test", role: "write", email: null });
     const one = conn("one");
     await room.join(one.c, null, ["mine", "never"]);
     expect(one.sent[0]).toMatchObject({ t: "init", landed: ["mine"] });
@@ -252,7 +253,7 @@ describe("Room", () => {
     const one = conn("one");
     await room.join(one.c, null, ["late"]);
     expect(one.sent[0]).toMatchObject({ t: "init", landed: [] });
-    const who = { by: null, role: "write" as const, email: null };
+    const who = { by: "u-test", role: "write" as const, email: null };
     await expect(room.submit({ id: "late", elements: [{ el: rect("a", 7, 2), base: null, fields: ["x"] }] }, who)).rejects.toThrow(BatchRefused);
     expect((await room.current()).elements.get("a")?.x).toBe(0);
     expect((await room.submit({ id: "again", elements: [{ el: rect("a", 9, 2), base: 1, fields: ["x"] }] }, who)).seq).toBe(1);
@@ -278,12 +279,13 @@ describe("Room", () => {
         return state.seq;
       },
       seqOfBatch: async () => null,
+      landed: async () => new Set<string>(),
       changedSince: async () => ["a"],
     };
     const room = new Room("s1", store);
     const one = conn("one");
     await room.join(one.c, null);
-    await expect(room.submit({ id: "lost", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null })).rejects.toThrow();
+    await expect(room.submit({ id: "lost", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: "u-test", role: "write", email: null })).rejects.toThrow();
     await room.current();
     expect(one.sent.at(-1)).toMatchObject({ t: "applied", seq: 1, by: null, batch: "lost", elements: [{ id: "a", x: 7 }] });
   });
@@ -302,13 +304,14 @@ describe("Room", () => {
         throw new Error("answer lost");
       },
       seqOfBatch: async (id) => batches.get(id) ?? null,
+      landed: async (ids) => new Set(ids.filter((id) => batches.has(id))),
       changedSince: async () => ["a"],
     };
     const room = new Room("s1", store);
     const one = conn("one");
     await room.join(one.c, null);
     const batch = { id: "lost", elements: [{ el: rect("a", 7, 2), base: 1 }] };
-    const who = { by: null, role: "write" as const, email: null };
+    const who = { by: "u-test", role: "write" as const, email: null };
     await expect(room.submit(batch, who)).rejects.toThrow();
     expect((await room.submit(batch, who)).seq).toBe(1);
     expect(one.sent.at(-1)).toMatchObject({ t: "applied", seq: 1, batch: "lost", elements: [{ id: "a", x: 7 }] });
@@ -325,7 +328,7 @@ describe("Room", () => {
     };
     await room.current();
     memory.setFail(true);
-    await expect(room.submit({ id: "x", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: null, role: "write", email: null })).rejects.toThrow();
+    await expect(room.submit({ id: "x", elements: [{ el: rect("a", 7, 2), base: 1 }] }, { by: "u-test", role: "write", email: null })).rejects.toThrow();
     memory.setFail(false);
     await room.current();
     expect(loads).toBe(2);
@@ -388,8 +391,8 @@ describe("TokenBucket", () => {
 });
 
 describe("personOf", () => {
-  it("names guests and uses the account's name or email", () => {
-    expect(personOf("c", null, "read").name).toBe("Guest");
+  it("uses the account's name or email", () => {
+    expect(personOf("c", { id: "u", email: "jo@example.com", name: "Jo Doe", avatar: null } as any, "read").name).toBe("Jo Doe");
     expect(personOf("c", { id: "u", email: "jo@example.com", name: null, avatar: null } as any, "write").name).toBe("jo");
   });
 });
@@ -415,7 +418,7 @@ describe("scene files", () => {
 
   it("writes live elements in order, the used images and the name", () => {
     const state: SceneState = { seq: 3, elements: new Map([["b", rect("b")], ["a", { ...rect("a"), fileId: "img" }], ["gone", { ...rect("gone"), isDeleted: true }]]), doc: { kurviqComments: [] } };
-    const json = JSON.parse(sceneJsonOf(state, "My scene", { img: { id: "img", mimeType: "image/png", dataURL: png }, unused: { id: "unused", mimeType: "image/png", dataURL: png } }));
+    const json = JSON.parse(sceneJsonOf(state, "My scene", new Map([["img", { id: "img", mimeType: "image/png", dataURL: png }], ["unused", { id: "unused", mimeType: "image/png", dataURL: png }]])));
     expect(json.elements.map((e: El) => e.id)).toEqual(["a", "b"]);
     expect(Object.keys(json.files)).toEqual(["img"]);
     expect(json.appState.name).toBe("My scene");
@@ -432,9 +435,12 @@ describe("scene files", () => {
   });
 });
 
-describe("backupKey", () => {
+describe("backupPrefix", () => {
   it("names a backup by its UTC time", () => {
-    expect(backupKey(new Date("2026-12-10T07:05:00Z"))).toBe("db/2026/12/10/0705.dump.age");
+    const prefix = backupPrefix(new Date("2026-12-10T07:05:00Z"));
+    expect(prefix).toBe("db/2026/12/10/0705");
+    expect(partKey(prefix, 3)).toBe("db/2026/12/10/0705/003.age");
+    expect(manifestKey(prefix)).toBe("db/2026/12/10/0705/manifest.json");
   });
 });
 
@@ -445,6 +451,30 @@ describe("backupKeyIsNow", () => {
     expect(backupKeyIsNow("db/2026/12/10/0650.dump.age", now)).toBe(true);
     expect(backupKeyIsNow("db/2026/12/11/0705.dump.age", now)).toBe(false);
     expect(backupKeyIsNow("db/../x", now)).toBe(false);
+  });
+
+  it("takes a backup's parts and manifest, written up to 3 hours after it started, never ahead", () => {
+    const now = Date.UTC(2026, 11, 10, 7, 5);
+    expect(backupKeyIsNow("db/2026/12/10/0705/000.age", now)).toBe(true);
+    expect(backupKeyIsNow("db/2026/12/10/0410/999.age", now)).toBe(true);
+    expect(backupKeyIsNow("db/2026/12/10/0404/manifest.json", now)).toBe(false);
+    expect(backupKeyIsNow("db/2026/12/10/0600/manifest.json", now)).toBe(true);
+    expect(backupKeyIsNow("db/2026/12/10/0725/000.age", now)).toBe(false);
+    expect(backupKeyIsNow("db/2026/12/10/0705/0000.age", now)).toBe(false);
+    expect(backupKeyIsNow("db/2026/12/10/0705/1000000.age", now)).toBe(false);
+    expect(backupKeyIsNow("db/2026/12/10/0705/other.json", now)).toBe(false);
+  });
+});
+
+describe("a backup's part numbers", () => {
+  it("go on past 999 (1000, …) in the writer's keys, and the Worker takes them", () => {
+    const now = Date.UTC(2026, 11, 10, 7, 5);
+    const prefix = backupPrefix(new Date(now));
+    expect([998, 999, 1000, 1001, 999_999].map((index) => partKey(prefix, index).slice(prefix.length + 1))).toEqual(["998.age", "999.age", "1000.age", "1001.age", "999999.age"]);
+    for (const index of [0, 999, 1000, 123_456, 999_999]) {
+      expect(backupKeyIsNow(partKey(prefix, index), now)).toBe(true);
+    }
+    expect(() => partKey(prefix, 1_000_000)).toThrow();
   });
 });
 
@@ -493,9 +523,9 @@ describe("room core", () => {
 });
 
 describe("pendingOf", () => {
-  it("keeps valid batch ids, at most 200", () => {
+  it("keeps valid batch ids, at most 2,000", () => {
     expect(pendingOf(["a", 3, "", "b", null])).toEqual(["a", "b"]);
     expect(pendingOf("a")).toEqual([]);
-    expect(pendingOf(Array.from({ length: 300 }, (_, i) => `b${i}`))).toHaveLength(200);
+    expect(pendingOf(Array.from({ length: 2_300 }, (_, i) => `b${i}`))).toHaveLength(2_000);
   });
 });

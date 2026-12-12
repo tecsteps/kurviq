@@ -10,8 +10,9 @@
 //   GET    /api/scenes/unread                unread comment threads per scene ({scenes: {<id>: n}})
 //   GET    /api/scenes/drive/<driveFileId>   the link-readable cloud scene imported from that Drive file, or (a cloud
 //                                            scene's id) that scene itself (short links)
-//   GET    /api/scenes/drive/<driveFileId>/scene  the cloud scene imported from that Drive file, for whoever may
-//                                            read it (old /s/<driveFileId>/… links lead there); 404 for everyone else
+//   GET    /api/scenes/drive/<driveFileId>/scene  the cloud scene imported from that Drive file (or, a cloud scene's
+//                                            id, that scene), for whoever may read it (old /s/<driveFileId>/… links
+//                                            and short links lead there); 404 for everyone else
 //   GET    /api/scenes/<id>/short-link       {name, role, entry, linkAccess}: its short link kurviq.com/pub/<name> (null: none)
 //   PUT    /api/scenes/<id>/short-link       {name}: give it this short link (Can edit by their own entry; its old one is freed)
 //   DELETE /api/scenes/<id>/short-link       free its short link (Can edit by their own entry)
@@ -32,7 +33,7 @@ import { pubNameProblem } from "../../../scenes-plugin/src/online/pubName";
 import { addAction, atLeast } from "./access";
 import { refreshRoles, requireUser, sceneFor } from "./api";
 import { HttpError, json, readJson } from "./http";
-import { claimPubName, pubNameOf, publicCloudScene } from "./pubLinks";
+import { claimPubName, CLOUD_ID_RE, pubNameOf, publicCloudScene } from "./pubLinks";
 import { accountLimits } from "./rateLimit";
 import { inviteeOf, sceneById, userOf } from "./store";
 
@@ -146,12 +147,13 @@ const addMember = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: 
       throw new HttpError(413, `A scene can be shared with at most ${MAX_MEMBERS} people`);
     }
   }
-  // the account whose current, Google-verified address this is: the entry is theirs now (else when they sign in, ./store.ts userOf);
-  // the answer is the same either way (pending until their own sign-in accepts it)
+  // the account whose current, Google-verified address this is: the entry is theirs now (else when they sign in, ./store.ts userOf),
+  // unless it has an entry in the scene already (under its old address: this one stays unbound); the answer is the same either way
+  // (pending until their own sign-in accepts it)
   const account = await inviteeOf(ctx.sql, email);
   await ctx.sql`
     insert into scene_members (scene_id, user_id, email, role, invited_by)
-    values (${scene.id}, ${account}, ${email}, ${memberRole}, ${me.id})
+    values (${scene.id}, (select ${account}::uuid where not exists (select 1 from scene_members where scene_id = ${scene.id} and user_id = ${account}::uuid)), ${email}, ${memberRole}, ${me.id})
     on conflict (scene_id, lower(email)) do update set role = excluded.role, user_id = coalesce(scene_members.user_id, excluded.user_id)`;
   await refreshRoles(ctx, scene.id);
   json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role, entry));
@@ -171,6 +173,12 @@ const removeMember = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, url
   json(res, 200, leaving ? { ok: true } : await sharingOf(ctx, scene, role, entry));
 };
 
+/** the columns a sharing change sets: only those it names */
+export const sharingChangesOf = (body: { linkAccess?: unknown; membersEnabled?: unknown }): { link_access?: LinkAccess; members_enabled?: boolean } => ({
+  ...(body.linkAccess === undefined ? {} : { link_access: body.linkAccess as LinkAccess }),
+  ...(body.membersEnabled === undefined ? {} : { members_enabled: body.membersEnabled as boolean }),
+});
+
 /** PATCH /api/scenes/<id>/sharing {linkAccess?, membersEnabled?} */
 const changeSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
   const me = await requireUser(ctx, id);
@@ -183,9 +191,12 @@ const changeSharing = async (ctx: SharingCtx, id: EdgeIdentity, req: IncomingMes
   if (body.membersEnabled !== undefined && typeof body.membersEnabled !== "boolean") {
     throw new HttpError(400, "membersEnabled: true or false");
   }
-  const link = (body.linkAccess as LinkAccess | undefined) ?? scene.link_access;
-  const members = (body.membersEnabled as boolean | undefined) ?? scene.members_enabled !== false;
-  await ctx.sql`update scenes set link_access = ${link}, members_enabled = ${members} where id = ${scene.id}`;
+  // only the switches asked for: another tab's change of the other one (made meanwhile) stays
+  const changes = sharingChangesOf(body);
+  if (!Object.keys(changes).length) {
+    throw new HttpError(400, "Nothing to change: linkAccess or membersEnabled");
+  }
+  await ctx.sql`update scenes set ${ctx.sql(changes)} where id = ${scene.id}`;
   await refreshRoles(ctx, scene.id);
   await ctx.snapshots.refresh(scene.id);
   json(res, 200, await sharingOf(ctx, (await sceneById(ctx.sql, scene.id)) ?? scene, role, entry));
@@ -223,12 +234,21 @@ export const readsOf = (value: unknown): Array<[string, number]> => {
     .map(([thread, at]) => [thread, Math.floor(at)]);
 };
 
+/** the ids of the scene's comment threads now (a "seen" mark is kept only for those) */
+const threadIdsOf = async (ctx: Ctx, sceneId: string) => {
+  const [row] = await ctx.sql<{ comments: unknown }[]>`select doc -> 'kurviqComments' as comments from scene_docs where scene_id = ${sceneId} order by seq desc limit 1`;
+  return new Set((threadsOf(row?.comments ?? []) as Array<{ id: string }>).map((thread) => thread.id));
+};
+
 /** PUT /api/scenes/<id>/reads {threads} */
 const writeReads = async (ctx: Ctx, id: EdgeIdentity, req: IncomingMessage, res: ServerResponse, sceneId: string) => {
   const me = await requireUser(ctx, id);
   const { scene } = await sceneAllowed(ctx, sceneId, me, "reads.write");
   const body = await readJson<{ threads?: unknown }>(req, 100_000);
-  const rows = readsOf(body.threads).map(([thread_id, seen_u]) => ({ user_id: me.id, scene_id: scene.id, thread_id, seen_u }));
+  const threads = await threadIdsOf(ctx, scene.id);
+  const rows = readsOf(body.threads)
+    .filter(([thread]) => threads.has(thread))
+    .map(([thread_id, seen_u]) => ({ user_id: me.id, scene_id: scene.id, thread_id, seen_u }));
   if (rows.length) {
     await ctx.sql`
       insert into comment_reads ${ctx.sql(rows, "user_id", "scene_id", "thread_id", "seen_u")}
@@ -328,7 +348,10 @@ const importedScene = async (ctx: Ctx, id: EdgeIdentity, res: ServerResponse, dr
   if (!DRIVE_ID_RE.test(driveFileId)) {
     throw none;
   }
-  const [row] = await ctx.sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
+  // a cloud scene's own id (a short link of a scene only its people may open, online/worker/shared.ts): itself
+  const [row] = CLOUD_ID_RE.test(driveFileId)
+    ? [{ scene_id: driveFileId }]
+    : await ctx.sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${driveFileId} and role = 'import'`;
   if (!row) {
     throw none;
   }

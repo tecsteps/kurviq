@@ -21,7 +21,7 @@ import { createSession } from "../../online/server/src/sessions";
 import { grantRevokerOf, signInSettings } from "../../online/server/src/signIn";
 import { publicKey } from "../../online/server/src/publicSnapshot";
 import { Rooms, roomStoreOf } from "../../online/server/src/room/rooms";
-import { forgetUserCache, unusedFiles } from "../../online/server/src/store";
+import { forgetUserCache, unusedFiles, userOf } from "../../online/server/src/store";
 import { collectFiles } from "../../online/server/src/filesGc";
 import { crc32, cutAt, dosTime, ZipNames, ZipTooLarge, ZipWriter } from "../../online/server/src/zip";
 
@@ -228,9 +228,10 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     await admin?.end();
   });
 
-  const call = async (ctx: any, who: { sub: string; email: string }, method: string, route: string, body?: unknown) => {
+  const call = async (ctx: any, who: { sub: string; email: string; signedInAt?: number }, method: string, route: string, body?: unknown) => {
     const { res, result } = fakeResponse();
-    const handled = await handleAccount(ctx, { user: { sub: who.sub, email: who.email, name: null, avatar: null, verified: true } } as any, fakeRequest(method, body) as any, res as any, new URL(route, "http://kurviq"));
+    const signedIn = who.signedInAt ? { signedInAt: who.signedInAt } : {};
+    const handled = await handleAccount(ctx, { user: { sub: who.sub, email: who.email, name: null, avatar: null, verified: true, ...signedIn } } as any, fakeRequest(method, body) as any, res as any, new URL(route, "http://kurviq"));
     expect(handled).toBe(true);
     return result();
   };
@@ -280,7 +281,7 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     expect(exported.status).toBe(200);
     expect(exported.headers["Content-Type"]).toBe("application/zip");
     const files = unzip(exported.body);
-    expect([...files.keys()].sort()).toEqual(["account.json", "scenes/Plan.excalidraw", "trash/Old.excalidraw"]);
+    expect([...files.keys()].sort((a, b) => a.localeCompare(b))).toEqual(["account.json", "scenes/Plan.excalidraw", "trash/Old.excalidraw"]);
     const planFile = JSON.parse(files.get("scenes/Plan.excalidraw")!.toString());
     expect(planFile.elements.map((el: { id: string }) => el.id)).toEqual(["r-Plan"]);
     expect(planFile.files["file-Plan"].dataURL).toBe(`data:image/png;base64,${Buffer.from(`png-${"a".repeat(64)}`).toString("base64")}`);
@@ -305,8 +306,9 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     expect(await sql`select 1 from elements where scene_id in (${plan}, ${old})`).toHaveLength(0);
     expect(await sql`select 1 from drive_accounts where user_id = ${annRow.id}`).toHaveLength(0);
     expect(await sql`select 1 from scene_members where user_id = ${annRow.id}`).toHaveLength(0);
-    // no job at all for it: nothing moves its Drive backup files to the bin (Drive is never touched)
-    expect(await sql`select kind from jobs where payload->>'user' = ${annRow.id} or key like ${`%${plan}%`}`).toHaveLength(0);
+    // no job for it but the cleanup's (its public snapshot): nothing moves its Drive backup files to the bin (Drive is never touched)
+    expect(await sql`select kind from jobs where (payload->>'user' = ${annRow.id} or key like ${`%${plan}%`}) and kind <> 'account-cleanup'`).toHaveLength(0);
+    expect(await sql`select 1 from jobs where key = ${`account-cleanup:snapshot:${plan}`}`).toHaveLength(1);
     // R2: its public snapshot is gone; the image only it used is marked unused (files-gc removes it a day later, so
     // someone storing the same bytes meanwhile keeps them); the image Bob also uses stays in use
     expect(await blobs.has(publicKey(plan))).toBe(false);
@@ -321,8 +323,14 @@ describe.skipIf(!BASE)("export and delete in Postgres", () => {
     // Bob keeps his scene and his image
     expect(await sql`select 1 from scenes where id = ${bobs}`).toHaveLength(1);
     expect(await sql`select 1 from scene_files where scene_id = ${bobs}`).toHaveLength(1);
+    // a request still under way (a tab's refresh right after) doesn't make the account again: 401
+    await expect(call(ctx, ann, "GET", "/api/account")).rejects.toMatchObject({ status: 401 });
+    expect(await sql`select 1 from users where google_sub = ${ann.sub}`).toHaveLength(0);
     // the same Google account signing in again gets a new, empty account
-    const again = await call(ctx, ann, "GET", "/api/account");
+    await userOf(sql, { sub: ann.sub, email: ann.email, name: null, avatar: null, verified: true }, { signIn: true });
+    // (its requests carry that new sign-in's time; one from before the deletion is still refused: the boundary is kept)
+    await expect(call(ctx, ann, "GET", "/api/account")).rejects.toMatchObject({ status: 401 });
+    const again = await call(ctx, { ...ann, signedInAt: Date.now() + 1 }, "GET", "/api/account");
     expect(JSON.parse(again.body.toString())).toMatchObject({ usage: { scenes: 0 }, consent: null });
   });
 

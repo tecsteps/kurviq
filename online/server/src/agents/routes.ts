@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { sessionOfRequest, sidOf } from "../sessions";
+import { readCookie } from "../web";
 import { setWidgetSource } from "./fsShim";
 import { handleMcpRoute } from "./mcp";
 import { AGENT_KEY_RE, handleOAuth, pairingName } from "./oauth";
@@ -18,6 +20,7 @@ import type { Duplex } from "node:stream";
 
 import type { EdgeIdentity } from "../edge";
 import type { StateCtx, WebHandler } from "../serverState";
+import type { TabAccount } from "./pairing";
 
 /** a tab's messages come in parts of at most ~1.5 MB (scenes-plugin/src/online/frames.ts) */
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
@@ -38,8 +41,63 @@ export const hubOf = (ctx: StateCtx) => {
   return hub;
 };
 
+/** the tab sockets of a session that ended, or of an account signed out everywhere, close (none before the first pairing) */
+export const closeAgentTabs = (which: { sid?: string; account?: string }) => hub?.closeTabs(which);
+
+/** the sessions open tab sockets belong to (the hourly sweep) */
+export const agentSessionIds = () => hub?.sessionIds() ?? new Set<string>();
+
 /** /oauth/*, /.well-known/oauth-*, /mcp… : null for other requests */
 export const handleAgentRoutes: WebHandler = async (request, ctx) => (await handleOAuth(request, ctx)) ?? handleMcpRoute(request, ctx, hubOf(ctx));
+
+/** the sign-in from before the switch (../signIn.ts LEGACY_COOKIE): taken over at the tab's next token request */
+const LEGACY_COOKIE = "kq_google";
+
+/** what the server knows of a tab's sign-in: its account (TabAccount), the session's id and who it is */
+export type TabSession = { account: TabAccount; sid?: string; sub?: string; email?: string };
+
+/**
+ * The account of a tab's socket, from the session its cookie names (never
+ * from what the tab says): the account's id; null signed out; undefined
+ * not known (a sign-in from before the switch not taken over yet), and no
+ * agent reaches such a tab. The tab reconnects when its sign-in changes
+ * (scenes-plugin/src/online/pairing.ts linkId). Throws when the database
+ * can't be asked (the upgrade is refused, the tab tries again).
+ */
+export const tabSessionOf = async (ctx: StateCtx, cookie: string | undefined): Promise<TabSession> => {
+  const request = new Request(ctx.config.publicOrigin, { headers: cookie ? { Cookie: cookie } : {} });
+  const session = await sessionOfRequest(ctx.sql, request, ctx.config.publicOrigin);
+  if (session) {
+    return { account: session.user.id, sid: sidOf(session.idHash), sub: session.user.sub, email: session.user.email };
+  }
+  return { account: readCookie(request, LEGACY_COOKIE) ? undefined : null };
+};
+
+export const tabAccountOf = async (ctx: StateCtx, cookie: string | undefined): Promise<TabAccount> => (await tabSessionOf(ctx, cookie)).account;
+
+/** what a tab that expects to be signed out sends (scenes-plugin/src/online/pairing.ts expectedAccount) */
+export const EXPECT_SIGNED_OUT = "signed-out";
+
+/**
+ * The account the tab expects (`expect`: its Google id or address, or
+ * "signed-out") against the session's: false when they disagree (an expired
+ * or revoked sign-in the tab hasn't noticed). A tab that names nothing (an
+ * older app) keeps its account, but signed out it reaches no agent: being
+ * signed out needs the tab's explicit word.
+ */
+export const agreedAccount = (session: TabSession, expect: string | null): { ok: true; account: TabAccount } | { ok: false } => {
+  if (expect === null) {
+    return { ok: true, account: session.account === null ? undefined : session.account };
+  }
+  if (expect === EXPECT_SIGNED_OUT) {
+    return session.account === null ? { ok: true, account: null } : { ok: false };
+  }
+  const same = !!session.account && (expect === session.sub || expect.toLowerCase() === session.email?.toLowerCase());
+  return same ? { ok: true, account: session.account } : { ok: false };
+};
+
+/** tabAccountOf could not tell (the database not reachable right now) */
+const UNKNOWN: unique symbol = Symbol("unknown");
 
 const refuse = (socket: Duplex, status: number, text: string) => {
   socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`);
@@ -75,6 +133,18 @@ export const agentUpgrade = async (
   }
   const pairings = hubOf(ctx);
   const name = await pairingName(live[1]);
+  const session = await tabSessionOf(ctx, req.headers.cookie).catch((): typeof UNKNOWN => UNKNOWN);
+  if (session === UNKNOWN) {
+    // never a socket with an account that stays unknown (no agent would reach it, nothing makes it reconnect): the tab tries again
+    refuse(socket, 503, "Service Unavailable");
+    return true;
+  }
+  const agreed = agreedAccount(session, url.searchParams.get("expect"));
+  if (!agreed.ok) {
+    // the tab thinks it is someone else (signed in or out) than its session says: it asks who it is and comes back
+    refuse(socket, 409, "Conflict");
+    return true;
+  }
   const release = pairings.hasRoom(name) ? caps.take(id.ip || "unknown") : null;
   if (!release) {
     refuse(socket, 429, "Too Many Requests");
@@ -84,7 +154,7 @@ export const agentUpgrade = async (
   sockets ??= new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   sockets.handleUpgrade(req, socket, head, (ws) => {
     ws.once("close", release);
-    const tab = pairings.attach(name, ws, url.searchParams.get("tab") || crypto.randomUUID());
+    const tab = pairings.attach(name, ws, url.searchParams.get("tab") || crypto.randomUUID(), agreed.account, session.sid);
     ws.on("message", (data, binary) => {
       if (!binary) {
         tab.message(data.toString());

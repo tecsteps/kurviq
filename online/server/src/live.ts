@@ -2,13 +2,19 @@
 // one token bucket per connection, and the role checked on connect and by the
 // room for every change.
 //
-// tab → room   hello {v, seq?, pending?}   update {batch, agent?}   preview {elements}
+// tab → room   hello {v, seq?, pending?}   update {batch, agent?, part?}   preview {elements}
 //              pointer {…}   selection {ids}   state {s}   viewport {…}   ping
-// room → tab   init {…, landed}   applied   refused {batch, reason, retry, busy?}   presence {updates}
-//              join {person}   leave {id}   access {role}   pong   reload
+// room → tab   init {…, landed}   applied   ack {batch}   staged {batch}   refused {batch, reason, retry, busy?}
+//              presence {updates}   join {person}   leave {id}   access {role}   pong   reload
 //
 // `pending`: the tab's batches it has no answer to (a lost connection, a
-// reload); `landed`: those the room has (the rest never arrived).
+// reload; up to MAX_PENDING); `landed`: those the room has (the rest never
+// arrived).
+//
+// `part: {group, n, of}` on an update: one part of a group of changes too
+// large for one update, committed as ONE batch (id = group) when its last
+// part comes (./room/groups.ts); the parts before it are answered `staged`
+// (their own batch ids), the group `applied` / `ack` / `refused` as a whole.
 //
 // `refused` with `retry: true`: nothing was stored (or it is not known), the
 // tab sends it again on a new connection after a backoff, as after a lost
@@ -25,14 +31,16 @@ import { randomUUID } from "node:crypto";
 
 import { allowed, refusalOf } from "./access";
 import { logSafe } from "./http";
-import { colorOf, OLDEST_PROTOCOL } from "./room/room";
-import { BatchRefused } from "./room/core";
+import { colorOf, OLDEST_PROTOCOL, SIGNED_OUT_CLOSE, SignedOut } from "./room/room";
+import { BatchRefused, LIMITS } from "./room/core";
+import { GroupStage, partOf } from "./room/groups";
 import { RoomBusy } from "./room/queueLimits";
 import { sceneJoined } from "./stats";
 
 import type { WebSocket } from "ws";
 
-import type { Conn, Person, PresenceKind, Room, RoomAgent } from "./room/room";
+import type { Added, Dropped } from "./room/groups";
+import type { Conn, Person, PresenceKind, Room, RoomAgent, Submitter } from "./room/room";
 import type { Role, UserRow } from "./store";
 
 /** messages a connection may send: 60 a second, bursts of 200 */
@@ -66,14 +74,63 @@ export class TokenBucket {
 }
 
 /** a person as the others see them */
-export const personOf = (connId: string, user: UserRow | null, role: Role): Person => ({
+export const personOf = (connId: string, user: UserRow, role: Role): Person => ({
   id: connId,
-  userId: user?.id ?? null,
-  name: user ? user.name || user.email.split("@")[0] : "Guest",
-  avatar: user?.avatar ?? null,
-  color: colorOf(user?.id ?? connId),
+  userId: user.id,
+  name: user.name || user.email.split("@")[0],
+  avatar: user.avatar ?? null,
+  color: colorOf(user.id),
   role,
 });
+
+/**
+ * Outgoing backpressure (a tab that can't keep up: a stalled or very slow
+ * connection). Above SLOW_BYTES waiting to go out, cursors and previews are
+ * dropped (the next tick brings newer ones). A socket whose waiting bytes
+ * make no progress for STALLED_MS (nothing of them went out) is closed: the
+ * tab reconnects and catches up from its seq. A big init on a slow link
+ * drains, however slowly, so it is never taken for a stalled socket. Above
+ * MAX_BYTES waiting (well above the largest init: a whole scene's elements
+ * are at most 25 MB as UTF-8, ./room/core.ts LIMITS.sceneBytes, its doc
+ * 2 MB) the socket is closed however it drains: a tab reading a few bytes a
+ * minute can't make the server keep everything sent to it.
+ */
+export const BACKPRESSURE = { slowBytes: 1024 * 1024, stalledMs: 60_000, maxBytes: 64 * 1024 * 1024 };
+
+/**
+ * A socket's outgoing progress: `since` when its buffer last went down (or
+ * was empty), `mark` the bytes waiting then, `added` the bytes sent since.
+ */
+export type Drain = { since: number; mark: number; added: number };
+
+export const drainOf = (now: number): Drain => ({ since: now, mark: 0, added: 0 });
+
+/**
+ * Whether a message may go out on a socket with `buffered` bytes waiting:
+ * "send", "drop" (a presence message while slow) or "close" (no progress for
+ * STALLED_MS, or more than MAX_BYTES waiting). `drain` is updated in place;
+ * `sent` notes a message's bytes.
+ */
+export const backpressure = (message: unknown, buffered: number, drain: Drain, now: number): "send" | "drop" | "close" => {
+  if (buffered > BACKPRESSURE.maxBytes) {
+    return "close";
+  }
+  if (buffered === 0 || buffered < drain.mark + drain.added) {
+    // empty, or some of what waited went out: progress
+    drain.since = now;
+    drain.mark = buffered;
+    drain.added = 0;
+  } else if (now - drain.since > BACKPRESSURE.stalledMs) {
+    return "close";
+  }
+  const presence = (message as { t?: unknown } | null)?.t === "presence";
+  return presence && buffered > BACKPRESSURE.slowBytes ? "drop" : "send";
+};
+
+/** a message of `bytes` went out on the socket (it waits in the buffer until sent) */
+export const sent = (drain: Drain, bytes: number) => {
+  drain.added += bytes;
+};
 
 /** an agent's colour (Kurviq's AI purple), the same for every agent */
 export const AGENT_COLOR = "#7048e8";
@@ -113,28 +170,61 @@ export const restAgentOf = (user: UserRow): { origin: string; agent: RoomAgent }
 };
 
 /**
+ * `signedInAt`: when the tab's sign-in was made (the edge identity's): the
+ * room refuses its join and its changes once the account signed out
+ * everywhere after it. `track`: registers the socket from its upgrade on
+ * (../room/rooms.ts Rooms.track), so closing the account's sockets reaches it
+ * before its hello too; returns the function that forgets it. `sid`: the
+ * session it was opened with (SERVER_STATE on): the room reads it again as the
+ * tab joins and before each change commits (signed out on that device: refused).
+ * `groupIdleMs`: how long a staged group waits for its next part (tests).
+ */
+export type SocketOptions = { signedInAt?: number; sid?: string; track?: (conn: Conn) => () => void; groupIdleMs?: number };
+
+/**
  * A socket into a scene's room. `roomOf` names the scene's room when the tab
  * says hello (the one open then: a room dropped or unloaded since the socket
  * opened is never joined); the room reads the tab's access again as it joins.
  */
-export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | null, role: Role, helloMs = HELLO_MS) => {
+export const attachSocket = (
+  roomOf: () => Room,
+  ws: WebSocket,
+  user: UserRow,
+  role: Role,
+  helloMs = HELLO_MS,
+  { signedInAt, sid, track, groupIdleMs }: SocketOptions = {},
+) => {
   const connId = randomUUID();
+  const drain = drainOf(Date.now());
   const conn: Conn = {
     id: connId,
     person: personOf(connId, user, role),
-    email: user?.email ?? null,
+    email: user.email,
+    signedInAt,
+    ...(sid ? { sid } : {}),
     send: (message, frame) => {
-      if (ws.readyState === ws.OPEN) {
+      if (ws.readyState !== ws.OPEN) {
+        return;
+      }
+      const verdict = backpressure(message, ws.bufferedAmount, drain, Date.now());
+      if (verdict === "close") {
+        ws.terminate(); // a close frame would wait behind the stalled data; the tab reconnects
+      } else if (verdict === "send") {
         // a shared frame goes as it is (a text frame, never binary)
-        ws.send(frame ?? JSON.stringify(message), { binary: false });
+        const data = frame ?? JSON.stringify(message);
+        ws.send(data, { binary: false });
+        sent(drain, typeof data === "string" ? Buffer.byteLength(data) : data.byteLength);
       }
     },
     close: (code, reason) => ws.close(code, reason),
     isOpen: () => ws.readyState === ws.OPEN,
   };
+  const untrack = track?.(conn);
   const bucket = new TokenBucket(BUCKET.rate, BUCKET.burst);
   let joined = false;
   let room: Room | null = null;
+  /** the group of changes being staged (made with the room at the hello) */
+  let groups: GroupStage | null = null;
   const helloTimer = setTimeout(() => {
     if (!joined) {
       ws.close(4408, "No hello");
@@ -155,40 +245,92 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
     clearTimeout(helloTimer);
     room = roomOf();
     const joining = room;
+    groups = new GroupStage(joining, (dropped) => refuseGroup(dropped), groupIdleMs);
     await joining.join(conn, sinceOf(message.seq), pendingOf(message.pending)).then(() => sceneJoined(joining.sceneId), () => ws.close(1011, "Could not open the scene"));
+  };
+
+  /** the change as the room stores it: the account's, an agent's when the tab says so */
+  const submitter = (agent: boolean): Submitter => ({
+    by: user.id,
+    role: conn.person.role,
+    email: conn.email,
+    kind: agent ? "agent" : "user",
+    origin: connId,
+    signedInAt: conn.signedInAt,
+    ...(conn.sid ? { sid: conn.sid } : {}),
+    ...(agent ? { agent: agentOf(conn.person) } : {}),
+  });
+
+  /** why the tab's role or the size refuses an update before the room sees it (null: it goes on) */
+  const updateRefusal = (batch: any): string | null => {
+    const action = updateAction(batch);
+    if (!allowed({ role: conn.person.role, signedIn: true }, action)) {
+      return refusalOf(conn.person.role, action).message;
+    }
+    return tooManyElements(batch);
+  };
+
+  /** a batch (or a whole group, `held`: its staged bytes) into the room; the sender learns of it through "applied" (or, sent twice, "ack") */
+  const commit = async (room: Room, batch: any, agent: boolean, bytes: number, held = 0) => {
+    try {
+      await room.submit(batch, submitter(agent), bytes, held);
+      conn.send({ t: "ack", batch: batch?.id });
+    } catch (error) {
+      notStored(room, batch?.id ?? null, error);
+    }
+  };
+
+  /** a group the room won't commit: the tab is told (it keeps it, and sends it again when `retry`) */
+  const refuseGroup = ({ group, reason, retry, busy }: Dropped) => {
+    conn.send({ t: "refused", batch: group, reason, retry, ...(busy ? { busy } : {}) });
   };
 
   /** an update; `bytes`: the size of its message (the room's queue is bounded in bytes too) */
   const update = async (room: Room, message: any, bytes: number) => {
     const batch = message.batch;
-    const action = updateAction(batch);
-    if (!allowed({ role: conn.person.role, signedIn: !!user }, action)) {
-      conn.send({ t: "refused", batch: batch?.id ?? null, reason: refusalOf(conn.person.role, action).message, retry: false });
+    const part = partOf(message.part);
+    if (part === "invalid") {
+      conn.send({ t: "refused", batch: batch?.id ?? null, reason: "Not a valid part of a group of changes", retry: false });
       return;
     }
-    try {
-      const agent = message.agent === true;
-      await room.submit(batch, {
-        by: user?.id ?? null,
-        role: conn.person.role,
-        email: conn.email,
-        kind: agent ? "agent" : "user",
-        origin: connId,
-        ...(agent ? { agent: agentOf(conn.person) } : {}),
-      }, bytes);
-      // the sender learns of its batch through "applied" (or, sent twice, here)
-      conn.send({ t: "ack", batch: batch?.id });
-    } catch (error) {
-      if (error instanceof RoomBusy) {
-        // too much waits (./room/queueLimits.ts): nothing stored; the tab reconnects and sends it again after a backoff
-        conn.send({ t: "refused", batch: batch?.id ?? null, reason: error.message, retry: true, busy: true });
-        return;
+    const refusal = updateRefusal(batch);
+    if (refusal) {
+      if (part) {
+        groups?.drop(refusal, { group: part.group }); // the whole group is refused
       }
-      const refused = error instanceof BatchRefused;
-      conn.send({ t: "refused", batch: batch?.id ?? null, reason: refused ? error.reason : "The server could not store this change", retry: !refused });
-      if (!refused) {
-        console.error(`[live] ${room.sceneId}: ${logSafe((error as Error).message)}`);
-      }
+      conn.send({ t: "refused", batch: part ? part.group : (batch?.id ?? null), reason: refusal, retry: false });
+      return;
+    }
+    if (!part) {
+      await commit(room, batch, message.agent === true, bytes);
+      return;
+    }
+    const result: Added = groups?.add(part, batch, bytes) ?? { dropped: [] };
+    result.dropped.forEach(refuseGroup);
+    if (result.staged) {
+      conn.send({ t: "staged", batch: batch.id });
+    } else if (result.complete) {
+      await commit(room, result.complete.batch, message.agent === true, bytes, result.complete.held);
+    }
+  };
+
+  /** an update the room didn't store: the tab is told why, and whether to send it again */
+  const notStored = (room: Room, batchId: string | null, error: unknown) => {
+    if (error instanceof SignedOut) {
+      // the sign-in ended while it waited (sign out everywhere): nothing stored, the tab keeps it until it is signed in again
+      conn.send({ t: "refused", batch: batchId, reason: error.message, retry: true });
+      ws.close(SIGNED_OUT_CLOSE, "Signed out");
+      return;
+    }
+    if (error instanceof RoomBusy) {
+      // too much waits (./room/queueLimits.ts): nothing stored; the tab reconnects and sends it again after a backoff
+      conn.send({ t: "refused", batch: batchId, reason: error.message, retry: true, busy: true });
+      return;
+    }
+    const refused = error instanceof BatchRefused;
+    conn.send({ t: "refused", batch: batchId, reason: refused ? error.reason : "The server could not store this change", retry: !refused });
+    if (!refused) {
+      console.error(`[live] ${room.sceneId}: ${logSafe((error as Error).message)}`);
     }
   };
 
@@ -227,6 +369,8 @@ export const attachSocket = (roomOf: () => Room, ws: WebSocket, user: UserRow | 
   });
   const gone = () => {
     clearTimeout(helloTimer);
+    untrack?.();
+    groups?.drop("The connection closed");
     room?.leave(connId);
   };
   ws.on("close", gone);
@@ -261,6 +405,12 @@ const parseMessage = (text: string): any => {
   }
 };
 
+/** a live update with more elements than one may carry (a tab sends big changes in parts); whole saves and imports are bounded by the scene's limits */
+export const tooManyElements = (batch: any): string | null => {
+  const count = Array.isArray(batch?.elements) ? batch.elements.length : 0;
+  return count > LIMITS.elementsPerBatch ? `Too many elements in one change (${count}, at most ${LIMITS.elementsPerBatch})` : null;
+};
+
 /** an update's kind for the access check: comments only ("msg.comment"), or elements and settings ("msg.update") */
 export const updateAction = (batch: any): "msg.update" | "msg.comment" => {
   const elements = Array.isArray(batch?.elements) ? batch.elements.length : 0;
@@ -271,8 +421,8 @@ export const updateAction = (batch: any): "msg.update" | "msg.comment" => {
 /** the seq a tab says it has (null: none, or not a valid one) */
 const sinceOf = (seq: unknown) => (typeof seq === "number" && Number.isInteger(seq) && seq >= 0 ? seq : null);
 
-/** the most unanswered batch ids a hello may name */
-const MAX_PENDING = 200;
+/** the most unanswered batch ids a hello may name (the room answers for all of them) */
+export const MAX_PENDING = 2_000;
 
 /** the batch ids a hello names as unanswered (valid ids only, at most MAX_PENDING) */
 export const pendingOf = (pending: unknown): string[] =>

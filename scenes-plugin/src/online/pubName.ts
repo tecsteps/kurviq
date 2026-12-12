@@ -3,6 +3,13 @@
 // are global (first come, first served), one per file. The rules here are
 // shared by the app (the dialog) and the Worker (online/worker/pubLinks.ts).
 
+/**
+ * What a short link of a cloud scene the person may not open stands for
+ * (the page's meta kurviq-pub, the lookup's answer): it is private, sign in
+ * (never its id). Not a file id (those have at least 10 characters).
+ */
+export const PRIVATE_PUB = "private";
+
 export const PUB_MIN = 3;
 export const PUB_MAX = 40;
 
@@ -61,4 +68,17 @@ export const toPubName = (text: string) => slugify(text, PUB_MAX);
 export const pubNameFromPath = (pathname: string) => {
   const match = /^\/pub\/([A-Za-z0-9-]{1,60})\/?$/.exec(pathname);
   return match ? match[1].toLowerCase() : null;
+};
+
+/**
+ * What the viewer shows (../publicScene.tsx): a bundled scene of Kurviq's
+ * own (`bundled`, by name), a shared one (its file), or a private short link
+ * (neither: no file id, and its name is no bundled scene's). Its title.
+ */
+export const viewerKind = (
+  { name, fileId, privateLink }: { name: string; fileId?: string; privateLink?: boolean },
+  bundledScenes: Readonly<Record<string, { title: string }>>,
+) => {
+  const bundled = !fileId && !privateLink && Object.hasOwn(bundledScenes, name);
+  return { bundled, title: bundled ? bundledScenes[name].title : name || "A shared scene" };
 };

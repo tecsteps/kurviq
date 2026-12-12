@@ -188,8 +188,9 @@ const strangerView = async () => {
 };
 const closed = await strangerView();
 ok(!closed.names && closed.snapshot === 404, "private: the short link names nothing to a stranger, no snapshot", closed);
-const lookup = await (await fetch(`${BASE}/api/pub/${SHORT}`)).json();
-ok(lookup.fileId === sceneId, "the short link stands for the cloud scene", lookup);
+const hidden = await fetch(`${BASE}/api/pub/${SHORT}`);
+const hiddenText = await hidden.text();
+ok(hidden.status === 404 && !hiddenText.includes(sceneId), "private: the short link's lookup names no scene (its id stays unknown)", { status: hidden.status, body: hiddenText.slice(0, 200) });
 
 const ctxC = await browser.createIncognitoBrowserContext();
 const C = await ctxC.newPage();
@@ -219,6 +220,8 @@ for (let i = 0; i < 40 && !(open?.names && open.snapshot === 200); i++) {
   await sleep(500); // NOSONAR S9382: polling in order on purpose
 }
 ok(open?.names && open.title.includes(NAME) && open.snapshot === 200, "link-readable: the short link's page names it, the snapshot is there", open);
+const lookup = await (await fetch(`${BASE}/api/pub/${SHORT}`)).json();
+ok(lookup.fileId === sceneId, "link-readable: the short link stands for the cloud scene", lookup);
 
 const freed = await agent(A, { type: "short-link", name: NAME, shortName: null });
 ok(freed?.result?.shortLink === null, "shortName null frees it", freed?.result);

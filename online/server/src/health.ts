@@ -1,9 +1,12 @@
 // /api/health: 200 when the server can do its job, 503 otherwise, for the
 // external monitor. Checks the database, the disk the database lives on, the
-// age of the last backup, how late the event loop runs, and whether the Drive
-// backup waits on the server's own setup (a key that doesn't open the tokens).
+// age of the last backup, how late the event loop runs, whether the Drive
+// backup waits on the server's own setup (a key that doesn't open the tokens),
+// and whether a deleted account's cleanup step keeps failing.
 
 import { statfsSync } from "node:fs";
+
+import { ACCOUNT_CLEANUP_JOB } from "./accountStore";
 
 import type { Sql } from "./db";
 import type { Rooms } from "./room/rooms";
@@ -19,6 +22,8 @@ setInterval(() => {
 export const DISK_LIMIT = 0.8;
 export const BACKUP_MAX_AGE_MS = 2 * 3_600_000;
 export const LAG_LIMIT_MS = 500;
+/** a deleted account's cleanup step failing this often (about 12 minutes of retries) is a problem */
+export const CLEANUP_FAILING_ATTEMPTS = 3;
 
 /** how full the disk at `dir` is (0–1), null if unknown */
 export const diskUse = (dir: string) => {
@@ -46,6 +51,11 @@ export const health = async ({ sql, rooms, startedAt, build }: { sql: Sql; rooms
     const [stuck] = await sql<{ n: number }[]>`select count(*)::int as n from drive_accounts where backup = 'own' and error_kind = 'server'`.catch(() => [{ n: 0 }]);
     if (stuck?.n) {
       problems.push(`the Drive backup of ${stuck.n} account(s) waits on the server's setup (DRIVE_TOKEN_KEY or the Google client; see the jobs log)`);
+    }
+    // a deleted account's cleanup step (a grant at Google, a public snapshot) that keeps failing: the server's setup, Google or R2
+    const [cleanup] = await sql<{ n: number }[]>`select count(*)::int as n from jobs where kind = ${ACCOUNT_CLEANUP_JOB} and attempts >= ${CLEANUP_FAILING_ATTEMPTS}`.catch(() => [{ n: 0 }]);
+    if (cleanup?.n) {
+      problems.push(`${cleanup.n} cleanup step(s) of deleted accounts keep failing (jobs.last_error; RUNBOOK "Account cleanup")`);
     }
   } catch {
     problems.push("the database does not answer");

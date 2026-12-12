@@ -104,6 +104,7 @@ const memoryStore = (failing: () => "before" | "after" | null, onStored: (elemen
       return stored.seq;
     },
     seqOfBatch: async (batchId) => batches.get(batchId) ?? null,
+    landed: async (ids) => new Set(ids.filter((id) => batches.has(id))),
     changedSince: async (since) => {
       const ids = new Set<string>();
       for (let seq = since + 1; seq <= stored.seq; seq++) {
@@ -168,7 +169,7 @@ const sortKeys = (value: unknown): unknown => {
     return value.map(sortKeys);
   }
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortKeys((value as any)[key])]));
+    return Object.fromEntries(Object.keys(value).sort((a, b) => a.localeCompare(b)).map((key) => [key, sortKeys((value as any)[key])]));
   }
   return value;
 };
@@ -416,7 +417,7 @@ const simulate = async (seed: number) => {
       const fail = random();
       storeDown = fail < 0.1 ? "before" : fail < 0.3 ? "after" : null; // NOSONAR S3358: test odds
       try {
-        await room.submitWhole(JSON.parse(put.json), kept.batch, String(stored.seq), { by: null, role: "write", email: null });
+        await room.submitWhole(JSON.parse(put.json), kept.batch, String(stored.seq), { by: "u-test", role: "write", email: null });
       } catch {
         return; // kept for the next sync
       } finally {
@@ -480,7 +481,7 @@ const simulate = async (seed: number) => {
     const conn: Conn = {
       id,
       person: { id, userId: `u-${tab.name}`, name: tab.name, avatar: null, color: "#000", role: "write" },
-      email: null,
+      email: `${tab.name}@example.com`,
       send: (message) => {
         if (tab.conn === conn) {
           tab.down.push(structuredClone(message));
@@ -601,7 +602,7 @@ const simulate = async (seed: number) => {
     storeDown = fail < 0.05 ? "before" : fail < 0.08 ? "after" : null; // NOSONAR S3358: test odds
     queueFull = fail >= 0.08 && fail < 0.12;
     try {
-      await room.submit(message.batch, { by: null, role: "write", email: null, origin: conn.id });
+      await room.submit(message.batch, { by: "u-test", role: "write", email: null, origin: conn.id });
       conn.send({ t: "ack", batch: message.batch.id });
     } catch (error) {
       // a late copy of a batch its tab gave up on is refused for good (the old socket is closed: nobody hears it)
@@ -853,7 +854,7 @@ const simulate = async (seed: number) => {
     const background = tab.background !== (versions.get(tab.live.seq ?? 0)?.doc.appState?.viewBackgroundColor ?? "#ffffff") ? { appState: { viewBackgroundColor: tab.background } } : undefined;
     let seq = current.seq;
     if (elements.length || background) {
-      seq = (await room.submit({ id: `merge-${ids++}`, elements, doc: background }, { by: null, role: "write", email: null })).seq;
+      seq = (await room.submit({ id: `merge-${ids++}`, elements, doc: background }, { by: "u-test", role: "write", email: null })).seq;
     }
     const after = await room.current();
     tab.canvas = new Map([...after.elements.values()].map((el) => [el.id, structuredClone(el) as LiveEl]));
@@ -881,7 +882,7 @@ const simulate = async (seed: number) => {
     const live = all.filter((el) => !el.isDeleted);
     const kind = random();
     if (kind < 0.22 || !live.length) {
-      const top = [...tab.canvas.values()].map((el) => el.index ?? "").sort().at(-1) || null;
+      const top = [...tab.canvas.values()].map((el) => el.index ?? "").sort((a, b) => (a < b ? -1 : Number(a > b))).at(-1) || null;
       const id = `${tab.name}-e${tab.made++}`;
       const text = random() < 0.3;
       const el: LiveEl = {

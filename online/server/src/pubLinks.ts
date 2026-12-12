@@ -6,8 +6,9 @@
 // scenes-plugin/src/online/pubName.ts). Stored: the name, the file id, when.
 // Nothing about who.
 //
-//   GET    /api/pub/<name>        { fileId } (404: no such short link); a file imported into a
-//                                 link-readable cloud scene answers that scene's id (D19)
+//   GET    /api/pub/<name>        { fileId } (404: no such short link; 404 {private: true}: a cloud scene
+//                                 that is not link-readable, to someone who may not open it); a file
+//                                 imported into a cloud scene the asker may read answers that scene's id (D19)
 //   GET    /api/pub?file=<fileId> { name } (null: none)
 //   POST   /api/pub               { fileId, name }: give the file this name (its old one is freed)
 //   DELETE /api/pub/<name>        free the name
@@ -19,8 +20,10 @@
 
 import { PUB_MAX, pubNameProblem } from "../../../scenes-plugin/src/online/pubName";
 
+import { accessOf, allowed } from "./access";
 import { isLocalInstall } from "./origins";
 import { linkReadable } from "./publicSnapshot";
+import { sessionOfRequest } from "./sessions";
 import { sceneById } from "./store";
 import { jsonResponse, readLimitedText } from "./web";
 
@@ -51,13 +54,34 @@ export const CLOUD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
  * file (D19). A scene only its people may open is never named.
  */
 export const publicCloudScene = async (sql: Sql, fileId: string): Promise<{ id: string; name: string } | null> => {
+  const scene = await cloudSceneOf(sql, fileId);
+  return scene && linkReadable(scene) ? { id: scene.id, name: scene.name } : null;
+};
+
+/** the cloud scene a short link's id stands for: the scene itself (a cloud id), or the one imported from that Drive file */
+const cloudSceneOf = async (sql: Sql, fileId: string) => {
   let sceneId: string | null = CLOUD_ID_RE.test(fileId) ? fileId : null;
   if (!sceneId) {
     const [row] = await sql<{ scene_id: string }[]>`select scene_id from drive_files where drive_file_id = ${fileId} and role = 'import'`;
     sceneId = row?.scene_id ?? null;
   }
-  const scene = sceneId ? await sceneById(sql, sceneId) : null;
-  return scene && linkReadable(scene) ? { id: scene.id, name: scene.name } : null;
+  return sceneId ? sceneById(sql, sceneId) : null;
+};
+
+/**
+ * The id of the cloud scene a short link's id stands for, when the person
+ * asking (the session of their cookie, signed in on Kurviq's pages) may read
+ * it: its people open a scene only they may open (the same rule as the
+ * Worker's, online/worker/pubLinks.ts). null: signed out, no access, in the trash.
+ */
+export const memberCloudScene = async (ctx: PubCtx, request: Request, fileId: string): Promise<string | null> => {
+  const session = await sessionOfRequest(ctx.sql, request, ctx.publicOrigin);
+  const scene = session ? await cloudSceneOf(ctx.sql, fileId) : null;
+  if (!session || !scene || scene.trashed_at) {
+    return null;
+  }
+  const { role, entry } = await accessOf(ctx.sql, scene, session.user.id);
+  return allowed({ role, signedIn: true, link: scene.link_access, entry }, "scene.read") ? scene.id : null;
 };
 
 /** a file's (or cloud scene's) short name, or null */
@@ -137,15 +161,19 @@ const refusal = (json: Answer, verdict: Exclude<Verdict, true>) => {
   return json(403, { error: "Only someone who can edit this scene can change its short link" });
 };
 
-const readPubLink = async (ctx: PubCtx, name: string | null, url: URL, json: Answer) => {
+const readPubLink = async (ctx: PubCtx, request: Request, name: string | null, url: URL, json: Answer) => {
   if (name) {
     const fileId = await pubFile(ctx.sql, name);
     if (!fileId) {
       return json(404, { error: "No such short link" });
     }
-    // imported into a link-readable cloud scene: the link opens its public snapshot (a cloud scene's id is a UUID)
-    const cloud = await publicCloudScene(ctx.sql, fileId);
-    return json(200, { fileId: cloud?.id ?? fileId });
+    // imported into a link-readable cloud scene: the link opens its public snapshot (a cloud scene's id is a UUID);
+    // a cloud scene only its people may open: its id only for them, signed in; anyone else learns only that it is private
+    const cloud = (await publicCloudScene(ctx.sql, fileId))?.id ?? (await memberCloudScene(ctx, request, fileId));
+    if (!cloud && CLOUD_ID_RE.test(fileId)) {
+      return json(404, { error: "This short link leads to a private scene: sign in to open it, if it was shared with you", private: true });
+    }
+    return json(200, { fileId: cloud ?? fileId });
   }
   const fileId = url.searchParams.get("file") ?? "";
   if (!FILE_ID_RE.test(fileId)) {
@@ -243,7 +271,7 @@ export const handlePubApi = async (ctx: PubCtx, request: Request): Promise<Respo
     return json(400, { error: "Not a short link name" });
   }
   if (request.method === "GET") {
-    return readPubLink(ctx, name, url, json);
+    return readPubLink(ctx, request, name, url, json);
   }
   // changes: only from Kurviq's pages, with the person's Google access token
   if (!trusted || !origin) {

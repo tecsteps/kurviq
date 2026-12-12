@@ -39,6 +39,7 @@ export type Waiting = { batches: number; bytes: number };
  * room and the process are below the limits. A room's own limits never refuse
  * the first write into its empty queue, and when nothing waits anywhere a
  * write is always taken, however large: a big batch can't be refused for good.
+ * Staged parts of a group of changes (./groups.ts) count as waiting bytes.
  */
 export class WriteBudget {
   batches = 0;
@@ -48,23 +49,30 @@ export class WriteBudget {
 
   constructor(readonly limits: QueueLimits = QUEUE_LIMITS) {}
 
-  /** why a write of `bytes` into a room with `room` waiting must wait for later (null: it is taken) */
-  refusal(room: Waiting, bytes: number): RoomBusy | null {
+  /**
+   * Why a write of `bytes` into a room with `room` waiting must wait for
+   * later (null: it is taken). `own`: bytes of the same group of changes
+   * staged already (./groups.ts), not counted against it: a group alone is
+   * taken like one large write.
+   */
+  refusal(room: Waiting, bytes: number, own = 0): RoomBusy | null {
     const { limits } = this;
+    const roomBytes = room.bytes - own;
+    const totalBytes = this.bytes - own;
     let busy: RoomBusy | null = null;
-    if (room.batches && (room.batches >= limits.roomBatches || room.bytes + bytes > limits.roomBytes)) {
+    if ((room.batches || roomBytes > 0) && (room.batches >= limits.roomBatches || roomBytes + bytes > limits.roomBytes)) {
       busy = new RoomBusy("room");
-    } else if (this.batches && (this.batches >= limits.totalBatches || this.bytes + bytes > limits.totalBytes)) {
+    } else if ((this.batches || totalBytes > 0) && (this.batches >= limits.totalBatches || totalBytes + bytes > limits.totalBytes)) {
       busy = new RoomBusy("server");
     }
     this.refused += busy ? 1 : 0;
     return busy;
   }
 
-  /** a write starts waiting (1) or is done (-1) */
-  add(batches: 1 | -1, bytes: number) {
+  /** a write starts waiting (1) or is done (-1); 0: staged bytes of a group held (bytes > 0) or released (bytes < 0) */
+  add(batches: 1 | 0 | -1, bytes: number) {
     this.batches += batches;
-    this.bytes += batches * bytes;
+    this.bytes += batches === 0 ? bytes : batches * bytes;
   }
 }
 

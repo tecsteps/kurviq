@@ -11,7 +11,7 @@ import { randomInt } from "node:crypto";
 import { authorKey, commenterRefusal, commentsOf } from "../../../../scenes-mcp/sceneComments.mjs";
 
 import { allowed, atLeast } from "../access";
-import { applyBatch, batchOfScene, BatchRefused, orderedElements } from "./core";
+import { applyBatch, batchOfScene, BatchRefused, drawingDiffers, orderedElements, withTombstones } from "./core";
 import { writeBudget } from "./queueLimits";
 
 import type { Role } from "../store";
@@ -25,13 +25,17 @@ export const OLDEST_PROTOCOL = 1;
 /** what a tab tells the others without storing it */
 export type PresenceKind = "pointer" | "selection" | "state" | "preview" | "viewport";
 
-export type Person = { id: string; userId: string | null; name: string; avatar: string | null; color: string; role: Role };
+export type Person = { id: string; userId: string; name: string; avatar: string | null; color: string; role: Role };
 
 export interface Conn {
   readonly id: string;
   readonly person: Person;
-  /** the account's email (comment ownership), null for guests */
-  readonly email: string | null;
+  /** the account's email (comment ownership) */
+  readonly email: string;
+  /** when the tab's sign-in was made (ms; ../../edge.ts EdgeUser): it ends with a "sign out everywhere" after it */
+  readonly signedInAt?: number;
+  /** the session the socket was opened with (SERVER_STATE on): signed out on that device, the tab is refused like after "sign out everywhere" */
+  readonly sid?: string;
   /**
    * A message to the tab. `frame`: the same message as JSON, serialized once
    * for several tabs (a broadcast, a presence tick): sent as it is.
@@ -54,20 +58,53 @@ export const frameOf = (message: unknown): Frame => Buffer.from(JSON.stringify(m
 export const presenceFrame = (parts: readonly string[]) => `{"t":"presence","updates":[${parts.join(",")}]}`;
 
 /**
+ * One tick's presence updates, each serialized once (not once per tab that
+ * gets it): `sendTo` gives a tab the others' updates, nothing when there are
+ * none. Tabs that sent nothing this tick share one frame.
+ */
+const presenceFrames = (updates: ReadonlyArray<{ from: string }>) => {
+  const parts = updates.map((update) => JSON.stringify(update));
+  let toAll: Frame | null = null;
+  return {
+    sendTo(conn: Conn) {
+      const mine = updates.findIndex((update) => update.from === conn.id);
+      if (mine === -1) {
+        toAll ??= Buffer.from(presenceFrame(parts));
+        conn.send({ t: "presence", updates }, toAll);
+      } else if (updates.length > 1) {
+        conn.send({ t: "presence", updates: updates.filter((_, i) => i !== mine) }, presenceFrame(parts.filter((_, i) => i !== mine)));
+      }
+    },
+  };
+};
+
+/**
  * An agent working through a person's tab, as the others see it: named after
  * that person by the server (../live.ts agentOf), never by the tab.
  */
 export type RoomAgent = { id: string; name: string; color: string };
 
 export type Submitter = {
-  by: string | null;
+  /** the account (every change is someone's) */
+  by: string;
   role: Role | null;
   email: string | null;
   kind?: "user" | "agent" | "import" | "restore";
   origin?: string;
   /** the change is an agent's, made through the sending tab: the others see it as that agent (cursor, highlight) */
   agent?: RoomAgent;
+  /** a live tab's sign-in (Conn.signedInAt): ended since (signed out everywhere), the change is not stored */
+  signedInAt?: number;
+  /** its session (Conn.sid, the request's edge identity): ended since, the change is not stored either */
+  sid?: string;
 };
+
+/** the sign-in a socket came with has ended (signed out everywhere): nothing is stored, the socket closes (4401) */
+export class SignedOut extends Error {
+  constructor() {
+    super("Signed out");
+  }
+}
 
 /** a whole-scene save based on an older version: the current one is `seq` */
 export class StaleBase extends Error {
@@ -79,8 +116,10 @@ export class StaleBase extends Error {
 /** what the room needs from the outside: storage and the clock */
 export interface RoomStore {
   load(): Promise<SceneState>;
-  commit(args: { expected: number; accepted: Accepted; doc: Doc; by: string | null; kind: "user" | "agent" | "import" | "restore"; batchId: string }): Promise<number>;
+  commit(args: { expected: number; accepted: Accepted; doc: Doc; by: string; kind: "user" | "agent" | "import" | "restore"; batchId: string }): Promise<number>;
   seqOfBatch(batchId: string): Promise<number | null>;
+  /** which of these batch ids are stored (one query) */
+  landed(batchIds: readonly string[]): Promise<Set<string>>;
   /** ids of elements changed after `since` (null: too old, send everything) */
   changedSince(since: number): Promise<string[] | null>;
   /** a change was committed as `seq` (the public snapshot follows, ../publicSnapshot.ts) */
@@ -89,12 +128,19 @@ export interface RoomStore {
    * A person's access as the database has it now (../access.ts): their role
    * (null: none) and whether the scene is in the trash (or gone). Asked when a
    * tab joins and before every commit, so a removal or a trash always wins
-   * over a socket opened, or a change queued, before it.
+   * over a socket opened, or a change queued, before it. `signedInAt`: a live
+   * tab's sign-in, `sid` its session; `signedOut` when it has ended since
+   * (sign out everywhere, or that session signed out).
    */
-  access?(userId: string | null): Promise<{ role: Role | null; trashed: boolean }>;
+  access?(userId: string, signedInAt?: number, sid?: string): Promise<{ role: Role | null; trashed: boolean; signedOut?: boolean }>;
 }
 
-export type SubmitResult = { seq: number; accepted: Accepted | null; duplicate?: boolean };
+/**
+ * `drawingIgnored`: a whole save taken as comments only (the submitter may
+ * only comment) whose elements, settings or fonts differ from the room's:
+ * those were not stored (the tab keeps them).
+ */
+export type SubmitResult = { seq: number; accepted: Accepted | null; duplicate?: boolean; drawingIgnored?: boolean };
 
 const COLORS = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599", "#e8590c", "#5c940d", "#c2255c", "#3b5bdb"];
 
@@ -112,6 +158,10 @@ export const MAX_MEMBER_SOCKETS = 50;
 export const TICK_MS = 50;
 
 const nonce = () => randomInt(1, 2 ** 31 - 1);
+
+/** the close code of an account's sockets after "sign out everywhere" or its deletion (not final: a tab with a session left reconnects) */
+export const SIGNED_OUT_CLOSE = 4401;
+
 /** how long a batch id a tab gave up on (named in a hello, not landed) is refused */
 export const ABANDONED_MS = 10 * 60_000;
 
@@ -179,7 +229,7 @@ export class Room {
     }
     const ids = await this.store.changedSince(lost.seq);
     const elements = ids ? ids.map((id) => state.elements.get(id)).filter((el): el is El => !!el) : orderedElements(state.elements.values());
-    this.broadcast({ t: "applied", seq: state.seq, by: null, batch: lost.batchId, elements, doc: state.doc });
+    this.broadcastApplied({ t: "applied", seq: state.seq, by: null, batch: lost.batchId, elements, doc: state.doc });
   }
 
   /** run writes one at a time */
@@ -195,9 +245,10 @@ export class Room {
    * anything is read or stored, and its sender tries again later. `bytes`:
    * the size of the message it came in.
    */
-  private write<T>(bytes: number, fn: () => Promise<T>): Promise<T> {
-    const busy = this.budget.refusal(this.waiting, bytes);
+  private write<T>(bytes: number, fn: () => Promise<T>, held = 0): Promise<T> {
+    const busy = this.budget.refusal(this.waiting, bytes, held);
     if (busy) {
+      this.release(held);
       return Promise.reject(busy);
     }
     this.waiting.batches += 1;
@@ -207,16 +258,40 @@ export class Room {
       this.waiting.batches -= 1;
       this.waiting.bytes -= bytes;
       this.budget.add(-1, bytes);
+      this.release(held);
     });
+  }
+
+  /**
+   * Bytes of a group's parts staged until its last part comes (./groups.ts):
+   * counted like waiting writes, refused as busy when too much waits (`own`:
+   * the group's bytes staged already).
+   */
+  hold(bytes: number, own: number) {
+    const busy = this.budget.refusal(this.waiting, bytes, own);
+    if (!busy) {
+      this.waiting.bytes += bytes;
+      this.budget.add(0, bytes);
+    }
+    return busy;
+  }
+
+  /** staged bytes no longer waiting (the group dropped, or its write done) */
+  release(bytes: number) {
+    if (bytes) {
+      this.waiting.bytes -= bytes;
+      this.budget.add(0, -bytes);
+    }
   }
 
   /**
    * One batch into the scene: reconciled on a copy of the state, checked
    * against the role, committed, then swapped in and broadcast. A batch id
    * seen before answers with its seq. Refused with a RoomBusy (nothing
-   * stored, send it again later) when too much waits (`write`).
+   * stored, send it again later) when too much waits (`write`). `held`: a
+   * group's staged bytes (./groups.ts), released when this write ends.
    */
-  submit(batch: Batch, who: Submitter, bytes = 0): Promise<SubmitResult> {
+  submit(batch: Batch, who: Submitter, bytes = 0, held = 0): Promise<SubmitResult> {
     return this.write(bytes, async () => {
       const known = await this.known(batch?.id);
       if (known) {
@@ -226,7 +301,7 @@ export class Room {
         throw new BatchRefused("This change was sent again under a new id");
       }
       return this.apply(batch, await this.current(), who);
-    });
+    }, held);
   }
 
   /**
@@ -237,21 +312,23 @@ export class Room {
    */
   submitWhole(scene: Parameters<typeof batchOfScene>[1], batchId: string, base: string | undefined, who: Submitter, bytes = 0): Promise<SubmitResult> {
     return this.write(bytes, async () => {
+      const commentsOnly = !atLeast(who.role, "write");
       const known = await this.known(batchId);
       if (known) {
-        return known;
+        return commentsOnly ? { ...known, drawingIgnored: drawingDiffers(await this.current(), scene) } : known;
       }
       const state = await this.current();
       if (base !== undefined && base !== String(state.seq)) {
         throw new StaleBase(state.seq);
       }
-      // a commenter's copy may be older than the scene: from it only the comments are taken
-      const taken = atLeast(who.role, "write") ? scene : { kurviqComments: scene.kurviqComments ?? [] };
-      const batch = batchOfScene(state, taken, batchId);
-      if (taken !== scene) {
-        batch.elements = [];
+      if (!commentsOnly) {
+        return this.apply(batchOfScene(state, scene, batchId), state, who);
       }
-      return this.apply(batch, state, who);
+      // a commenter's copy may be older than the scene: from it only the comments are taken
+      const batch = batchOfScene(state, { kurviqComments: scene.kurviqComments ?? [] }, batchId);
+      batch.elements = [];
+      const ignored = drawingDiffers(state, scene);
+      return { ...(await this.apply(batch, state, who)), drawingIgnored: ignored };
     });
   }
 
@@ -294,7 +371,7 @@ export class Room {
     if (this.state === state) {
       this.state = draft;
     }
-    this.broadcast({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc, ...(agent ? { agent } : {}) });
+    this.broadcastApplied({ t: "applied", seq, by: origin ?? null, batch: batch.id, elements: accepted.elements, doc: accepted.doc, ...(agent ? { agent } : {}) });
     this.store.committed?.(seq);
     return { seq, accepted };
   }
@@ -308,12 +385,12 @@ export class Room {
     if (!this.store.access) {
       return who.role;
     }
-    const now = await this.store.access(who.by);
+    const now = await this.store.access(who.by, who.signedInAt, who.sid);
+    if (now.signedOut) {
+      throw new SignedOut();
+    }
     if (now.trashed) {
       throw new BatchRefused("This scene is in the trash");
-    }
-    if (who.by === null) {
-      return who.role; // the server's own changes (no person)
     }
     if (!now.role) {
       throw new BatchRefused("You no longer have access to this scene");
@@ -326,15 +403,15 @@ export class Room {
    * Read again if it changed while it was read (`setRole`), so nothing
    * changes between the last read and the tab being in.
    */
-  private async joinRole(conn: Conn): Promise<Role | null> {
-    if (!this.store.access || !conn.person.userId) {
+  private async joinRole(conn: Conn): Promise<Role | null | "signedOut"> {
+    if (!this.store.access) {
       return conn.person.role;
     }
-    let role: Role | null;
+    let role: Role | null | "signedOut";
     do {
       this.recheck.delete(conn.id);
-      const now = await this.store.access(conn.person.userId); // NOSONAR S9382: read again only when it changed meanwhile
-      role = now.role;
+      const now = await this.store.access(conn.person.userId, conn.signedInAt, conn.sid); // NOSONAR S9382: read again only when it changed meanwhile
+      role = now.signedOut ? "signedOut" : now.role;
     } while (this.recheck.has(conn.id));
     return role;
   }
@@ -345,9 +422,7 @@ export class Room {
    * (`pending`) the room has (`landed`).
    */
   async join(conn: Conn, since: number | null, pending: readonly string[] = []) {
-    const memberSockets = [...this.conns.values()].filter((other) => other.person.userId).length;
-    if (conn.person.userId && memberSockets >= MAX_MEMBER_SOCKETS) {
-      conn.close(4429, "This scene has the most people it can take right now");
+    if (this.atCapacity(conn)) {
       return;
     }
     if (this.closed) {
@@ -358,13 +433,17 @@ export class Room {
     this.joining.set(conn.id, conn);
     // read inside the queue: no batch can land between the state and the join
     await this.serial(async () => {
+      if (this.atCapacity(conn)) {
+        return; // checked again in the queue: two joins at once can't both take the last place
+      }
       const state = await this.current();
       const { elements, full } = await this.startOf(state, since);
       const landed = await this.landedOf(pending);
       // the role as it is now (removed, changed or trashed since the socket opened); then nothing awaits until the tab is in
       const role = await this.joinRole(conn);
       if (this.admit(conn, role)) {
-        conn.send({ t: "init", seq: state.seq, full, elements, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
+        const seen = atLeast(role, "write") ? elements : withTombstones(elements);
+        conn.send({ t: "init", seq: state.seq, full, elements: seen, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
         this.conns.set(conn.id, conn);
         this.broadcast({ t: "join", person: conn.person }, conn.id);
       }
@@ -372,6 +451,15 @@ export class Room {
       this.joining.delete(conn.id);
       this.recheck.delete(conn.id);
     });
+  }
+
+  /** the room has the most sockets it takes (the tab is closed and told why) */
+  private atCapacity(conn: Conn) {
+    if (this.conns.size < MAX_MEMBER_SOCKETS) {
+      return false;
+    }
+    conn.close(4429, "This scene has the most people it can take right now");
+    return true;
   }
 
   /** what a joining tab gets: the elements changed since `since` when that is known, else all */
@@ -394,8 +482,9 @@ export class Room {
         this.abandoned.delete(id);
       }
     }
+    const stored = pending.length ? await this.store.landed(pending) : new Set<string>();
     for (const id of pending) {
-      if ((await this.store.seqOfBatch(id)) !== null) { // NOSONAR S9382: one id at a time, at most 200
+      if (stored.has(id)) {
         landed.push(id);
       } else {
         this.abandoned.set(id, now); // the tab sends it again under a new id
@@ -405,12 +494,16 @@ export class Room {
   }
 
   /** may the joining tab come in with `role` (closed and told why when not) */
-  private admit(conn: Conn, role: Role | null) {
+  private admit(conn: Conn, role: Role | null | "signedOut"): role is Role {
     if (!conn.isOpen()) {
       return false; // closed while the scene loaded
     }
     if (this.closed) {
       conn.close(4410, "This scene is gone");
+      return false;
+    }
+    if (role === "signedOut") {
+      conn.close(SIGNED_OUT_CLOSE, "Signed out"); // its sign-in ended (sign out everywhere): the tab reconnects only with a session
       return false;
     }
     if (!role) {
@@ -424,7 +517,7 @@ export class Room {
 
   /** the accounts with a tab in the room or joining it (whose access ../api.ts refreshRoles checks again) */
   userIds() {
-    return new Set([...this.conns.values(), ...this.joining.values()].flatMap((conn) => (conn.person.userId ? [conn.person.userId] : [])));
+    return new Set([...this.conns.values(), ...this.joining.values()].map((conn) => conn.person.userId));
   }
 
   leave(connId: string) {
@@ -441,7 +534,7 @@ export class Room {
     if (!conn) {
       return;
     }
-    if (!allowed({ role: conn.person.role, signedIn: !!conn.person.userId }, `msg.${kind}`)) {
+    if (!allowed({ role: conn.person.role, signedIn: true }, `msg.${kind}`)) {
       return;
     }
     if (this.conns.size < 2) {
@@ -474,17 +567,15 @@ export class Room {
       ...(entry.preview ? { preview: Object.values(entry.preview as Record<string, El>) } : {}),
     }));
     this.pending.clear();
-    // each update is serialized once, not once per tab that gets it
-    const parts = updates.map((update) => JSON.stringify(update));
-    let toAll: Frame | null = null; // the frame of a tab that sent nothing this tick: the same for all of them
+    const forWriters = presenceFrames(updates);
+    // readers and commenters get a deleted element of a preview as a tombstone (as committed changes: broadcastApplied)
+    const readerUpdates = updates.map((update) => {
+      const preview = update.preview && withTombstones(update.preview);
+      return preview === update.preview ? update : { ...update, preview };
+    });
+    const forReaders = readerUpdates.some((update, i) => update !== updates[i]) ? presenceFrames(readerUpdates) : forWriters;
     for (const conn of this.conns.values()) {
-      const mine = updates.findIndex((update) => update.from === conn.id);
-      if (mine === -1) {
-        toAll ??= Buffer.from(presenceFrame(parts));
-        conn.send({ t: "presence", updates }, toAll);
-      } else if (updates.length > 1) {
-        conn.send({ t: "presence", updates: updates.filter((_, i) => i !== mine) }, presenceFrame(parts.filter((_, i) => i !== mine)));
-      }
+      (atLeast(conn.person.role, "write") ? forWriters : forReaders).sendTo(conn);
     }
   }
 
@@ -521,14 +612,43 @@ export class Room {
     this.conns.clear();
   }
 
-  broadcast(message: unknown, except?: string) {
-    let frame: Frame | null = null; // serialized once, for the first tab that gets it
-    for (const conn of this.conns.values()) {
-      if (conn.id !== except) {
-        frame ??= frameOf(message);
-        conn.send(message, frame);
+  /** an account's sockets closed (signed out everywhere, deleted): its tabs reconnect, and are refused without a session */
+  closeUser(userId: string, code: number, reason: string) {
+    for (const conn of [...this.conns.values(), ...this.joining.values()]) {
+      if (conn.person.userId === userId) {
+        conn.close(code, reason);
+        this.joining.delete(conn.id);
+        this.leave(conn.id);
       }
     }
+  }
+
+  /**
+   * A message to every tab but `except`. `forReaders`: the same message for
+   * those without the history (Read-only, Comment only), when it differs.
+   * Each version is serialized once, for the first tab that gets it.
+   */
+  broadcast(message: unknown, except?: string, forReaders: unknown = message) {
+    let frame: Frame | null = null;
+    let readerFrame: Frame | null = null;
+    for (const conn of this.conns.values()) {
+      if (conn.id === except) {
+        continue;
+      }
+      if (forReaders === message || atLeast(conn.person.role, "write")) {
+        frame ??= frameOf(message);
+        conn.send(message, frame);
+      } else {
+        readerFrame ??= frameOf(forReaders);
+        conn.send(forReaders, readerFrame);
+      }
+    }
+  }
+
+  /** committed elements to everyone: deleted ones to readers and commenters as tombstones (no content they may not see in the history) */
+  private broadcastApplied(message: { elements: El[] } & Record<string, unknown>) {
+    const elements = withTombstones(message.elements);
+    this.broadcast(message, undefined, elements === message.elements ? message : { ...message, elements });
   }
 
   get idle() {

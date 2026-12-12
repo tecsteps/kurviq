@@ -10,7 +10,17 @@ import type { DriveSceneFile } from "./drive";
 export type ImportedFile = { driveFileId: string; sceneId: string; sceneName: string | null; md5: string | null };
 
 /** one import call as the report lists it */
-export type ImportRow = { driveFileId: string; name: string; sceneId: string | null; sceneName: string | null; status: "done" | "skipped" | "failed"; detail: string | null; at: string };
+export type ImportRow = {
+  driveFileId: string;
+  name: string;
+  sceneId: string | null;
+  sceneName: string | null;
+  status: "done" | "skipped" | "failed";
+  detail: string | null;
+  /** entries of the file left out (not valid elements) */
+  dropped?: number;
+  at: string;
+};
 
 /** a Drive file in the dialog: new, imported and unchanged, changed in Drive since, or someone else's */
 export type FileState = "new" | "unchanged" | "changed" | "other";
@@ -18,7 +28,17 @@ export type FileState = "new" | "unchanged" | "changed" | "other";
 export type Outcome = "imported" | "merged" | "unchanged" | "copied" | "notOwner" | "skipped" | "failed";
 
 /** one file's import as the run reports it */
-export type RunResult = { fileId: string; name: string; outcome: Outcome; sceneName?: string; message?: string };
+export type RunResult = { fileId: string; name: string; outcome: Outcome; sceneName?: string; message?: string; dropped?: number };
+
+/** what an import's left-out entries mean for the user (null: none left out) */
+export const droppedText = (dropped: number | undefined) => {
+  if (!dropped || dropped < 1) {
+    return null;
+  }
+  return dropped === 1
+    ? "1 entry of the Drive file was left out: it is not a valid element"
+    : `${dropped} entries of the Drive file were left out: they are not valid elements`;
+};
 
 export const sameAccount = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -44,7 +64,8 @@ type Answer = { ok: boolean; status: number; body: Record<string, unknown> };
 export const outcomeOf = (file: Pick<DriveSceneFile, "fileId" | "name">, answer: Answer): RunResult => {
   const { body } = answer;
   if (answer.ok && typeof body.status === "string" && ["imported", "merged", "unchanged", "copied"].includes(body.status)) {
-    return { fileId: file.fileId, name: file.name, outcome: body.status as Outcome, sceneName: typeof body.name === "string" ? body.name : undefined };
+    const dropped = typeof body.dropped === "number" && body.dropped > 0 ? { dropped: body.dropped } : {};
+    return { fileId: file.fileId, name: file.name, outcome: body.status as Outcome, sceneName: typeof body.name === "string" ? body.name : undefined, ...dropped };
   }
   const message = typeof body.error === "string" ? body.error : `Kurviq's server answered ${answer.status}`;
   let outcome: Outcome = "failed";

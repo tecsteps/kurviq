@@ -33,6 +33,12 @@ export const memoryBlobs = (): BlobStore & { keys(): string[] } => {
 
 export type Bucket = "files" | "backups";
 
+/** the Worker's mark on a 404 from the bucket itself (online/worker/blobs.ts): the object is not there */
+export const ABSENT_HEADER = "x-kurviq-blob";
+
+/** a read's answer "not there", from the bucket (a write must have landed; a delete answers 200 either way) */
+const absent = (res: Response, method: string) => res.status === 404 && (method === "GET" || method === "HEAD") && res.headers.get(ABSENT_HEADER) === "absent";
+
 /** one signed request to the Worker's blob route */
 export const blobRequest = async (origin: string, secret: string, bucket: Bucket, method: string, key: string, body: Uint8Array | null = null, contentType?: string) => {
   const path = `/internal/blob/${bucket}/${key}`;
@@ -41,7 +47,9 @@ export const blobRequest = async (origin: string, secret: string, bucket: Bucket
     headers["Content-Type"] = contentType;
   }
   const res = await fetch(new URL(path, origin), { method, headers, body: body ? (body as unknown as BodyInit) : undefined });
-  if (!res.ok && res.status !== 404) {
+  // "not there" only when the bucket said so (a read; the Worker marks it): any other 404 (a route or binding
+  // missing) or failure is an error, so a removal or a lookup that didn't reach the bucket is never taken for done
+  if (!res.ok && !absent(res, method)) {
     throw new Error(`[blob] ${method} ${bucket}/${key}: ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
   }
   return res;

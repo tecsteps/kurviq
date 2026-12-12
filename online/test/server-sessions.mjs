@@ -3,7 +3,11 @@
 // pages (cookie) and as a local install (token in the fragment), checks the
 // cookie's attributes, the token answers, a sign-in sealed by the Worker before
 // phase 6 taken over (cookie and local install), sign out (one browser) and
-// sign out everywhere (every session, the install's too, ends).
+// sign out everywhere (every session, the install's too, ends). With SERVER
+// (the server's own address), EDGE_SECRET and DATABASE_URL also: a session a
+// Worker isolate still has cached after "sign out everywhere" (signed by the
+// Worker with the session's sign-in time) is refused by the server, for
+// requests and live sockets alike (code review round 2).
 //
 //   server: DATABASE_URL=… EDGE_SECRET=test-secret-123 PORT=18180 GOOGLE_API_BASE=http://localhost:8890/fake-google \
 //           PUBLIC_ORIGIN=http://localhost:8890 COOKIE_KEY=<online/.dev.vars> DRIVE_TOKEN_KEY=<32 bytes b64> \
@@ -146,12 +150,89 @@ ok((await post("/auth/logout", { jar: second.jar })).json?.ok === true && !secon
 ok((await post("/auth/token", { jar: { cookie: () => `kq=${second.jar.raw.find((c) => c.startsWith("kq=") && !/Max-Age=0/.test(c))?.split(";")[0].slice(3)}`, take() {} } })).json?.connected === false, "and the session is over on the server");
 ok((await post("/auth/token", { jar: web.jar })).json?.user?.email === anna, "the other browser stays signed in");
 
+// 4b. sign out on one device closes that device's live scene socket at once (the Worker signs the session's id, round 3)
+{
+  const { createRequire } = await import("node:module");
+  const WebSocket = createRequire(new URL("../server/package.json", import.meta.url))("ws");
+  const dora = await signIn(`dora${RUN}@example.com`, "/auth/login?return=/");
+  const made = await post("/api/scenes", { jar: dora.jar, body: { name: `Logout ${RUN}` } });
+  ok(made.status === 201 && typeof made.json?.id === "string", "(a cloud scene to be live in)", made.json ?? made.text.slice(0, 200));
+  const ws = new WebSocket(`${B.replace(/^http/, "ws")}/api/scenes/${made.json?.id}/live`, { headers: { Origin: B, Cookie: dora.jar.cookie() } });
+  const closed = new Promise((resolve) => ws.once("close", (code) => resolve(code)));
+  const init = await new Promise((resolve) => {
+    ws.once("open", () => ws.send(JSON.stringify({ t: "hello", v: 1 })));
+    ws.on("message", (raw) => JSON.parse(raw.toString()).t === "init" && resolve(true));
+    ws.once("error", () => resolve(false));
+    ws.once("unexpected-response", () => resolve(false));
+    setTimeout(() => resolve(false), 5_000);
+  });
+  ok(init, "(the device's live socket is in the scene)");
+  const startedAt = Date.now();
+  ok((await post("/auth/logout", { jar: dora.jar })).json?.ok === true, "sign out on that device");
+  const code = await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve("still open"), 3_000))]);
+  ok(code === 4401, `its live socket closes at once with 4401 (${Date.now() - startedAt} ms)`, code);
+  ws.terminate();
+}
+
 // 5. sign out everywhere
 const everywhere = await post("/auth/logout-all", { jar: web.jar });
 ok(everywhere.status === 200 && everywhere.json?.revokedAtGoogle === true, "sign out everywhere: done, revoked at Google", everywhere.json);
 const after = await post("/auth/token", { jar: { cookie: () => `kq=${web.jar.raw.find((c) => c.startsWith("kq=") && !/Max-Age=0/.test(c))?.split(";")[0].slice(3)}`, take() {} } });
 ok(after.json?.connected === false, "Kurviq's pages: signed out", after.json);
 ok((await post("/auth/token", { origin: LOCAL, body: { session: installToken } })).json?.connected === false, "the local install's session ended too");
+
+// 6. a session another Worker isolate still has cached (10 s) after sign out everywhere: the server refuses it
+if (process.env.SERVER && process.env.EDGE_SECRET && process.env.DATABASE_URL) {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(new URL("../server/package.json", import.meta.url));
+  const postgres = require("postgres");
+  const http = await import("node:http");
+  const sql = postgres(process.env.DATABASE_URL, { onnotice: () => {} });
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(process.env.EDGE_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  /** the headers the Worker adds (online/server/src/edge.ts signEdge) */
+  const edge = async (method, path, user) => {
+    const ts = String(Date.now());
+    const encoded = Buffer.from(JSON.stringify(user)).toString("base64url");
+    const sig = Buffer.from(await crypto.subtle.sign("HMAC", key, enc.encode(`kurviq-edge-v1\n${ts}\n${method}\n${path}\n${encoded}\n127.0.0.1`))).toString("hex");
+    return { "x-kurviq-user": encoded, "x-kurviq-ts": ts, "x-kurviq-ip": "127.0.0.1", "x-kurviq-sig": sig };
+  };
+  const carol = `carol${RUN}@example.com`;
+  const browser = await signIn(carol, "/auth/login?return=/");
+  const [row] = await sql`select u.google_sub, s.created_at from sessions s join users u on u.id = s.user_id where u.email = ${carol} order by s.created_at desc limit 1`;
+  const cached = { sub: row.google_sub, email: carol, name: null, avatar: null, verified: true, signedInAt: row.created_at.getTime() };
+  const me = async (user) => (await fetch(`${process.env.SERVER}/api/scenes/me`, { headers: await edge("GET", "/api/scenes/me", user) })).status; // NOSONAR S7044: the server under test
+  /** a live socket's upgrade straight to the server: its HTTP status (101: let in) */
+  const upgrade = async (user) => {
+    const path = `/api/scenes/${crypto.randomUUID()}/live`;
+    const headers = { ...(await edge("GET", path, user)), Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64") };
+    return new Promise((resolve) => {
+      const req = http.request(`${process.env.SERVER}${path}`, { headers });
+      req.on("response", (res) => resolve(res.statusCode));
+      req.on("upgrade", (res, socket) => {
+        socket.destroy();
+        resolve(res.statusCode);
+      });
+      req.on("error", () => resolve(0));
+      req.end();
+    });
+  };
+  ok((await me(cached)) === 200, "(the session as the Worker signs it: the server takes it)");
+  ok((await post("/auth/logout-all", { jar: browser.jar })).status === 200, "sign out everywhere");
+  ok((await me(cached)) === 401, "a session another isolate still had cached: refused by the server");
+  ok((await upgrade(cached)) === 401, "and its live socket is refused at the upgrade (before: let in until the scene check)");
+  const again = await signIn(carol, "/auth/login?return=/");
+  const [fresh] = await sql`select s.created_at from sessions s join users u on u.id = s.user_id where u.email = ${carol} order by s.created_at desc limit 1`;
+  ok((await me({ ...cached, signedInAt: fresh.created_at.getTime() })) === 200 && !!again.jar.jar.kq, "a sign-in made since works");
+  // the session's id the Worker signs (round 3): a socket of a session that ended is refused at the upgrade, even with a fresh sign-in time
+  const [live] = await sql`select encode(s.id_hash, 'hex') as sid from sessions s join users u on u.id = s.user_id where u.email = ${carol} order by s.created_at desc limit 1`;
+  const freshUser = { ...cached, signedInAt: fresh.created_at.getTime() };
+  ok((await upgrade({ ...freshUser, sid: "0".repeat(64) })) === 401, "a live socket of a session that ended (cached by a Worker isolate): refused at the upgrade");
+  ok((await upgrade({ ...freshUser, sid: live.sid })) === 404, "one of a session that still exists gets as far as the scene check (404: no such scene)");
+  await sql.end();
+} else {
+  console.log("SKIP a session cached by the Worker after sign out everywhere (SERVER, EDGE_SECRET, DATABASE_URL not given)");
+}
 
 console.log(failures ? `${failures} FAILED` : "all good");
 process.exit(failures ? 1 : 0);

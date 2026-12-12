@@ -130,7 +130,7 @@ const old = await call(P, "POST", "/api/scenes", { name: OLD, json: JSON.stringi
 ok(keep.status === 201 && old.status === 201, "A made two scenes", [keep, old]);
 const keepId = keep.json.id;
 ok((await call(P, "DELETE", `/api/scenes/${old.json.id}`)).status === 200, "one of them to the trash");
-ok((await call(P, "PATCH", `/api/scenes/${keepId}`, { linkAccess: "read" })).status === 200, "the other one: anyone with the link can view");
+ok((await call(P, "PATCH", `/api/scenes/${keepId}/sharing`, { linkAccess: "read" })).status === 200, "the other one: anyone with the link can view");
 ok((await call(P, "POST", `/api/scenes/${keepId}/members`, { email: B, role: "write" })).status === 200, "and B may edit it");
 ok(await eventually(async () => (await call(Q, "GET", "/api/scenes")).json.scenes.some((s) => s.id === keepId)), "B sees it in Shared with me");
 ok(await eventually(async () => (await fetch(`${BASE}/api/scenes/${keepId}/public`)).status === 200), "its public snapshot is there"); // NOSONAR S8476: the local Worker

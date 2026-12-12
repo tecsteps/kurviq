@@ -17,6 +17,7 @@ import { countStat } from "../stats";
 import { readLimitedBytes } from "./bytes";
 import { mcpToolOf } from "./mcpTools";
 import { AGENT_KEY_RE, bearerAccess, sealKeysOf, unauthorized, uploadAccess, uploadToken } from "./oauth";
+import { otherAccountMessage } from "./pairing";
 import { kurviqReference, kurviqSkill, registerTools } from "./upstream.mjs";
 
 import type { StateCtx } from "../serverState";
@@ -113,7 +114,7 @@ const toolErrors = (calls: Array<{ id: unknown }>, text: string) => {
 
 /** a command to the user's tab through the pairing (an upload) */
 const tabCommand = async (hub: PairingHub, access: AgentAccess, command: unknown) => {
-  const res = await hub.fetch(access.pairing, "/api/app/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) });
+  const res = await hub.fetch(access, "/api/app/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) });
   return { res, body: (await res.json().catch(() => ({}))) as { result?: any; error?: string } };
 };
 
@@ -193,15 +194,15 @@ const countCalls = (names: string[]) => {
 
 const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, access: AgentAccess) => {
   const app = ctx.config.publicOrigin;
-  const unreachable = `Kurviq could not reach the user's browser: no Kurviq tab is open in the browser where the user allowed this agent, or the user signed out all agents since (then sign in again: in Claude Code /mcp → kurviq → Re-authenticate). Ask the user to open ${app} there.`;
+  const notReached = `Kurviq could not reach the user's browser: no Kurviq tab is open in the browser where the user allowed this agent, or the user signed out all agents since (then sign in again: in Claude Code /mcp → kurviq → Re-authenticate). Ask the user to open ${app} there.`;
   // no tab behind this link: nothing runs (and nothing is fetched on its behalf)
   const allCalls = await toolCalls(request);
   countCalls(allCalls.map((call) => call.name));
   const calls = allCalls.filter((call) => !WITHOUT_TAB.has(call.name));
   if (calls.length) {
-    const state = (await (await hub.fetch(access.pairing, "/api/app/state")).json()) as { connected?: boolean };
+    const state = (await (await hub.fetch(access, "/api/app/state")).json()) as { connected?: boolean; otherAccountTabs?: number };
     if (!state.connected) {
-      return toolErrors(calls, unreachable);
+      return toolErrors(calls, state.otherAccountTabs ? otherAccountMessage(app) : notReached);
     }
   }
   const keys = sealKeysOf(ctx)!;
@@ -217,8 +218,8 @@ const handleMcp = async (request: Request, ctx: StateCtx, hub: PairingHub, acces
     localFiles: false,
     skill: kurviqSkill(app),
     reference: kurviqReference(uploadUrl),
-    unreachable,
-    serverFetch: (pathname: string, init: RequestInit = {}) => hub.fetch(access.pairing, pathname, init),
+    unreachable: notReached,
+    serverFetch: (pathname: string, init: RequestInit = {}) => hub.fetch(access, pathname, init),
     registerUpstream: (mcp: unknown, store: unknown) => registerTools(mcp, "/bundle", store),
     // bug reports / change requests from the agent (counted per agent pairing; ../feedback.ts counts them)
     sendFeedback: async (report: unknown) => saveFeedback(ctx.sql, report, { source: "agent", sender: await feedbackSender(ctx.config, `pairing:${access.pairing}`) }),

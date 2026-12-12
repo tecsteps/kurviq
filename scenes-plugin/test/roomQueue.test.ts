@@ -42,6 +42,7 @@ const heldStore = () => {
       return state.seq;
     },
     seqOfBatch: async (batchId) => batches.get(batchId) ?? null,
+    landed: async (ids) => new Set(ids.filter((id) => batches.has(id))),
     changedSince: async () => null,
   };
   return {
@@ -55,7 +56,7 @@ const heldStore = () => {
   };
 };
 
-const writer: Submitter = { by: null, role: "write", email: null };
+const writer: Submitter = { by: "u-test", role: "write", email: null };
 const move = (id: string, x: number, version: number): Batch => ({ id, elements: [{ el: rect("a", x, version + 1), base: version, fields: ["x"] }] });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -225,7 +226,7 @@ describe("a tab whose batch the busy room refused", () => {
       conn = {
         id,
         person: { id, userId: "u-a", name: "Anna", avatar: null, color: "#000", role: "write" },
-        email: null,
+        email: "anna@example.com",
         send: (message) => down.push(structuredClone(message)),
         close: () => {},
         isOpen: () => true,

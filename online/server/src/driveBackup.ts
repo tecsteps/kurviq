@@ -25,14 +25,13 @@
 // until the user turns it on again; a token that doesn't open with
 // DRIVE_TOKEN_KEY is the operator's problem: kept, logged, tried again.
 
-import { dataUrlOf, sceneJsonOf } from "./scenesJson";
 import { accessToken, driveOf } from "./driveClient";
 import { backupFileName, DriveProblem, md5Hex, planBackup, SCENE_KINDS, timingOf } from "./driveBackupRules";
 import { backupActive, scheduleDue, sqlBackupDb } from "./driveBackupStore";
 import { openTokenWith, sealToken } from "./driveToken";
 import { registerJob, scheduleJob } from "./jobs";
-import { fileKey } from "./r2";
-import { filesOf, loadState } from "./store";
+import { renderSceneFile } from "./sceneFile";
+import { loadState } from "./store";
 import { logSafe } from "./http";
 import { countStat } from "./stats";
 
@@ -43,7 +42,6 @@ import type { BackupAccount, BackupDb, BackupSceneRow } from "./driveBackupStore
 import type { TokenKeys } from "./driveToken";
 import type { JobCtx } from "./jobs";
 import type { BlobStore } from "./r2";
-import type { SceneFile } from "./scenesJson";
 
 export const SCAN_JOB = "drive-backup-scan";
 export const SCENE_JOB = "drive-backup";
@@ -52,14 +50,16 @@ export const GONE_JOB = "drive-backup-gone";
 /** a scene's file as the backup writes it: the same as GET /api/scenes/<id> (./api.ts) */
 export const renderScene = async (sql: Sql, blobs: BlobStore, scene: Pick<BackupSceneRow, "id" | "name">) => {
   const state = await loadState(sql, scene.id);
-  const files: Record<string, SceneFile> = {};
-  for (const file of await filesOf(sql, scene.id)) {
-    const bytes = await blobs.get(fileKey(file.sha256)); // NOSONAR S9382: one image at a time, images can be MBs
-    if (bytes) {
-      files[file.file_id] = { id: file.file_id, mimeType: file.mime, dataURL: dataUrlOf(file.mime, bytes), created: 0 };
-    }
+  return { ...(await renderSceneFile({ sql, blobs }, scene.id, state, scene.name)), seq: state.seq };
+};
+
+/** the backup's render: a scene whose images Kurviq doesn't all have is not backed up (a failed attempt of the scene, tried again later) */
+export const completeScene = async (sql: Sql, blobs: BlobStore, scene: Pick<BackupSceneRow, "id" | "name">) => {
+  const { text, seq, missing } = await renderScene(sql, blobs, scene);
+  if (missing.length) {
+    throw new DriveProblem("other", `${missing.length} image${missing.length === 1 ? "" : "s"} of this scene ${missing.length === 1 ? "is" : "are"} missing in Kurviq's storage (${missing.slice(0, 3).join(", ")})`);
   }
-  return { text: sceneJsonOf(state, scene.name, files), seq: state.seq };
+  return { text, seq };
 };
 
 /** what a backup job needs: the rows, a Drive with the account's token, the scene's file */
@@ -230,7 +230,7 @@ export type BackupSettings = { keys: TokenKeys; google: GoogleApp; timing?: Back
 /** access tokens of this process, per account (an hour each; never stored, never logged) */
 const accessCache = new Map<string, { sealed: string; token: string; expiresAt: number }>();
 
-export const backupDepsOf = (sql: Sql, blobs: BlobStore, settings: BackupSettings): BackupDeps => driveDepsOf(sqlBackupDb(sql), (scene) => renderScene(sql, blobs, scene), settings);
+export const backupDepsOf = (sql: Sql, blobs: BlobStore, settings: BackupSettings): BackupDeps => driveDepsOf(sqlBackupDb(sql), (scene) => completeScene(sql, blobs, scene), settings);
 
 /**
  * The deps over a database: `driveFor` opens the account's sealed token

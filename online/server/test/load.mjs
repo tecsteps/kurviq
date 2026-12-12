@@ -44,10 +44,15 @@ const headers = async (method, path, user) => {
   const sig = hex(await crypto.subtle.sign("HMAC", key, enc.encode(`kurviq-edge-v1\n${ts}\n${method}\n${path}\n${u}\n${ip}`)));
   return { "x-kurviq-user": u, "x-kurviq-ts": ts, "x-kurviq-ip": ip, "x-kurviq-sig": sig };
 };
-const api = async (method, path, user, body) => {
+const api = async (method, path, user, body, tries = 20) => {
   const init = { method, headers: { ...(await headers(method, path, user)), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) };
   const res = await fetch(SERVER + path, init); // NOSONAR S7044 S8476: test client of the local server under test, paths are the test's own
   const text = await res.text();
+  if (res.status === 503 && tries > 1) {
+    // the whole-scene gate is full (20 rooms are set up at once): its turn comes a moment later
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return api(method, path, user, body, tries - 1);
+  }
   if (res.status >= 300) {
     throw new Error(`${method} ${path}: ${res.status} ${text.slice(0, 200)}`);
   }

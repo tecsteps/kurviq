@@ -14,14 +14,23 @@ export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "im
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const FILE_ID_RE = /^[\w-]{1,100}$/;
 
-/** the scene file of a state: live elements in z-order, the doc's fields, the images given */
-export const sceneJsonOf = (state: SceneState, name: string, files: Record<string, SceneFile>) => {
+/**
+ * The image a live (not deleted) element shows: its fileId (null: none). The
+ * one rule of the server for "an image the scene uses now": rendering,
+ * serialization and the readers' image check (./sceneFile.ts, ./api.ts).
+ */
+export const liveFileIdOf = (el: El): string | null => (!el.isDeleted && typeof el.fileId === "string" ? el.fileId : null);
+
+/** the scene file of a state: live elements in z-order, the doc's fields, the images given (by file id) */
+export const sceneJsonOf = (state: SceneState, name: string, files: ReadonlyMap<string, SceneFile>) => {
   const elements = orderedElements(state.elements.values()).filter((el) => !el.isDeleted);
-  const used: Record<string, SceneFile> = {};
+  // no prototype: a file id like "__proto__" or "constructor" is an own key like any other
+  const used: Record<string, SceneFile> = Object.create(null);
   for (const el of elements) {
-    const fileId = el.fileId as string | undefined;
-    if (fileId && files[fileId]) {
-      used[fileId] = files[fileId];
+    const fileId = liveFileIdOf(el);
+    const file = fileId === null ? undefined : files.get(fileId);
+    if (file) {
+      used[fileId!] = file;
     }
   }
   const data: Record<string, unknown> = {
@@ -41,10 +50,30 @@ export const sceneJsonOf = (state: SceneState, name: string, files: Record<strin
   return JSON.stringify(data);
 };
 
-/** the parts of a scene file the room takes (a whole-scene save) */
-export const parseSceneJson = (json: string): { elements: El[]; doc: Doc; files: SceneFile[] } => {
-  const data = JSON.parse(json);
-  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.elements ?? [])) {
+/** whether a live element of the state shows this image (readers and commenters get only those) */
+export const usesFile = (state: SceneState, fileId: string) => {
+  for (const el of state.elements.values()) {
+    if (liveFileIdOf(el) === fileId) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * The parts of a scene file the room takes (a whole-scene save). The
+ * elements must be there as a list: a save replaces the scene, so a file
+ * without them (`{}`) would delete every element (an empty list clears it on
+ * purpose).
+ */
+export const parseSceneJson = (json: string): ParsedScene => sceneParts(JSON.parse(json));
+
+export type ParsedScene = { elements: El[]; doc: Doc; files: SceneFile[] };
+
+/** the parts of a scene file already parsed from its JSON (throws when it isn't one) */
+export const sceneParts = (value: unknown): ParsedScene => {
+  const data = value as { elements?: unknown; files?: unknown; appState?: unknown; kurviqComments?: unknown; kurviqFonts?: unknown } | null;
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.elements)) {
     throw new Error("not a scene");
   }
   const files: SceneFile[] = [];
@@ -55,10 +84,25 @@ export const parseSceneJson = (json: string): { elements: El[]; doc: Doc; files:
   }
   const { name: _name, ...appState } = (data.appState ?? {}) as Record<string, unknown>;
   return {
-    elements: data.elements ?? [],
+    elements: data.elements,
     doc: { appState, kurviqComments: Array.isArray(data.kurviqComments) ? data.kurviqComments : [], ...(Array.isArray(data.kurviqFonts) ? { kurviqFonts: data.kurviqFonts } : {}) },
     files,
   };
+};
+
+/**
+ * The version a whole save is based on (PUT /api/scenes/<id> `base`), as the
+ * room compares it: a seq as a string or a number; undefined: none
+ * (overwrite); null: not a version (refused, never taken as "none").
+ */
+export const saveBaseOf = (value: unknown): string | undefined | null => {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 0 ? String(value) : null;
+  }
+  return typeof value === "string" ? value : null;
 };
 
 /** the bytes of a data: URL and its type, checked (null: not an image we keep) */

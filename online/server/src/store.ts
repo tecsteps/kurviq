@@ -2,6 +2,7 @@
 // ../migrations). The rooms (./room/room.ts) are the only writers of a scene's
 // content; these functions do one statement or one transaction each.
 
+import { HttpError } from "./http";
 import { BatchRefused } from "./room/core";
 
 import type { Sql } from "./db";
@@ -33,36 +34,150 @@ export type SceneRow = {
 /** the key that keeps names unique per owner: case and surrounding spaces don't count */
 export const nameKey = (name: string) => name.trim().toLowerCase();
 
-const userCache = new Map<string, { row: UserRow; seen: string }>();
+/**
+ * The moment before which an account's sign-ins don't count any more (ms; 0:
+ * none): its last "sign out everywhere" (users.signed_out_at) or its deletion
+ * (account_deletions, migration 011), whichever is later. Both live in the
+ * database, so they hold after a restart and whatever signs in since.
+ */
+type Boundary = { notBefore: number; deleted: boolean };
 
-/** the account of a signed-in user (made on first sight, name and picture kept current) */
-export const userOf = async (sql: Sql, user: EdgeUser): Promise<UserRow> => {
-  const seen = JSON.stringify(user);
+const userCache = new Map<string, { row: UserRow; seen: string; boundary: Boundary }>();
+
+const boundaryOf = (signedOutAt: Date | null | undefined, deletedAt: Date | null | undefined): Boundary => {
+  const signedOut = signedOutAt?.getTime() ?? 0;
+  const deleted = deletedAt?.getTime() ?? 0;
+  return deleted >= signedOut ? { notBefore: deleted, deleted: deleted > 0 } : { notBefore: signedOut, deleted: false };
+};
+
+/** a request whose sign-in is older than the account's boundary: 401 (a session the Worker still had cached, a request under way) */
+const refuseStale = ({ signedInAt }: EdgeUser, boundary: Boundary) => {
+  if ((signedInAt ?? 0) >= boundary.notBefore) {
+    return;
+  }
+  if (boundary.deleted) {
+    throw new HttpError(401, "This account was deleted", { notConnected: true, accountDeleted: true });
+  }
+  throw new HttpError(401, "You signed out everywhere: sign in again", { notConnected: true });
+};
+
+/** the account's boundary as the database has it */
+const boundaryIn = async (sql: Sql, sub: string) => {
+  const [row] = await sql<{ signed_out_at: Date | null; deleted_at: Date | null }[]>`
+    select (select signed_out_at from users where google_sub = ${sub}) as signed_out_at,
+           (select deleted_at from account_deletions where google_sub = ${sub}) as deleted_at`;
+  return boundaryOf(row?.signed_out_at, row?.deleted_at);
+};
+
+/**
+ * Serializes, per Google account, what decides about its row: making or
+ * updating it here, its deletion (./accountStore.ts) and "sign out
+ * everywhere" (./sessions.ts). Taken first in their transaction (a
+ * transaction-level advisory lock): a lookup that started before a deletion
+ * committed reads the boundary after it, never makes the account again.
+ */
+export const lockAccount = async (tx: Sql, sub: string) => {
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`kurviq-account:${sub}`}, 0))`;
+};
+
+/** the same lock, for an account known by its id (nothing to lock when it is gone) */
+export const lockAccountById = async (tx: Sql, userId: string) => {
+  await tx`select pg_advisory_xact_lock(hashtextextended('kurviq-account:' || google_sub, 0)) from users where id = ${userId}`;
+};
+
+/**
+ * Bumped by every forgetUser: a lookup that began before one doesn't put its
+ * (maybe stale) answer into the cache. (One counter for all accounts: they
+ * are forgotten rarely, and a lookup that isn't cached is only read again.)
+ */
+let forgets = 0;
+
+/** the boundary check and the account's row, in one transaction under the account's lock */
+const lookUp = (sql: Sql, user: EdgeUser, signIn: boolean) =>
+  sql.begin(async (raw) => {
+    const tx = raw as unknown as Sql;
+    await lockAccount(tx, user.sub);
+    const boundary = await boundaryIn(tx, user.sub);
+    if (!signIn) {
+      refuseStale(user, boundary);
+    }
+    const verified = user.verified === true;
+    const [row] = await tx<UserRow[]>`
+      insert into users (google_sub, email, email_verified, name, avatar) values (${user.sub}, ${user.email}, ${verified}, ${user.name}, ${user.avatar})
+      on conflict (google_sub) do update set email = excluded.email, email_verified = excluded.email_verified, name = excluded.name, avatar = excluded.avatar
+      returning id, email, name, avatar`;
+    // pending invitations to this address become this account's: only when Google verified the address, and not in a scene
+    // where the account has an entry already (under its old address: the pending one stays as it is)
+    if (verified) {
+      await tx`
+        update scene_members set user_id = ${row.id}
+         where user_id is null and lower(email) = ${row.email.toLowerCase()}
+           and not exists (select 1 from scene_members mine where mine.scene_id = scene_members.scene_id and mine.user_id = ${row.id})`;
+    }
+    await acceptInvites(tx, row.id);
+    return { row, boundary };
+  }) as Promise<{ row: UserRow; boundary: Boundary }>;
+
+/**
+ * The account of a signed-in user (made on first sight, name and picture kept
+ * current). A sign-in older than the account's last "sign out everywhere" or
+ * its deletion (user.signedInAt; unknown counts as old) answers 401 and makes
+ * nothing. `signIn`: a Google sign-in completed just now (./signIn.ts), the
+ * only thing that makes a deleted account again.
+ */
+export const userOf = async (sql: Sql, user: EdgeUser, { signIn = false }: { signIn?: boolean } = {}): Promise<UserRow> => {
+  const seen = JSON.stringify({ ...user, signedInAt: undefined, sid: undefined }); // what is stored (each device's sign-in is not)
   const cached = userCache.get(user.sub);
+  if (cached && !signIn) {
+    refuseStale(user, cached.boundary);
+  }
   if (cached?.seen === seen) {
     return cached.row;
   }
-  const verified = user.verified === true;
-  const [row] = await sql<UserRow[]>`
-    insert into users (google_sub, email, email_verified, name, avatar) values (${user.sub}, ${user.email}, ${verified}, ${user.name}, ${user.avatar})
-    on conflict (google_sub) do update set email = excluded.email, email_verified = excluded.email_verified, name = excluded.name, avatar = excluded.avatar
-    returning id, email, name, avatar`;
-  // pending invitations to this address become this account's: only when Google verified the address
-  if (verified) {
-    await sql`update scene_members set user_id = ${row.id} where user_id is null and lower(email) = ${row.email.toLowerCase()}`;
-  }
-  await acceptInvites(sql, row.id);
-  userCache.set(user.sub, { row, seen });
-  if (userCache.size > 10_000) {
-    userCache.delete(userCache.keys().next().value!);
+  const generation = forgets;
+  const { row, boundary } = await lookUp(sql, user, signIn);
+  if (generation === forgets) {
+    userCache.set(user.sub, { row, seen, boundary });
+    if (userCache.size > 10_000) {
+      userCache.delete(userCache.keys().next().value!);
+    }
   }
   return row;
 };
 
-export const forgetUserCache = () => userCache.clear();
+export const forgetUserCache = () => {
+  forgets++;
+  userCache.clear();
+};
 
-/** an account deleted (./account.ts): its next request makes a new, empty one */
-export const forgetUser = (sub: string) => userCache.delete(sub);
+/** an account deleted (./account.ts) or signed out everywhere (./signIn.ts): its next request reads its boundary again */
+export const forgetUser = (sub: string) => {
+  forgets++;
+  userCache.delete(sub);
+};
+
+/**
+ * Whether the request's sign-in still counts, read from the database now
+ * (never the cache): the account exists and neither signed out everywhere nor
+ * was deleted since `signedInAt`, and the session it came with (`sid`,
+ * SERVER_STATE on) was not signed out on that device and hasn't run out. Asked again after a request waited for its
+ * turn (../api.ts), before something that can't be undone. Signed out
+ * (no user): true (nothing to check).
+ */
+export const stillSignedIn = async (sql: Sql, id: { user: EdgeUser | null }): Promise<boolean> => {
+  if (!id.user) {
+    return true;
+  }
+  const sid = id.user.sid ?? null;
+  const [row] = await sql<{ signed_out_at: Date | null; deleted_at: Date | null; present: boolean; session: boolean }[]>`
+    select (select signed_out_at from users where google_sub = ${id.user.sub}) as signed_out_at,
+           (select deleted_at from account_deletions where google_sub = ${id.user.sub}) as deleted_at,
+           exists (select 1 from users where google_sub = ${id.user.sub}) as present,
+           (${sid}::text is null
+             or exists (select 1 from sessions s join users u on u.id = s.user_id
+                         where s.id_hash = decode(${sid ?? ""}, 'hex') and u.google_sub = ${id.user.sub} and s.expires_at > now())) as session`;
+  return !!row?.present && row.session && (id.user.signedInAt ?? 0) >= boundaryOf(row.signed_out_at, row.deleted_at).notBefore;
+};
 
 /** the person's own sign-in has seen their invitations: from now on the owner sees their name and picture (../sharing.ts) */
 export const acceptInvites = async (sql: Sql, userId: string) => {
@@ -123,29 +238,55 @@ export const createScene = async (sql: Sql, ownerId: string, name: string): Prom
   return row;
 };
 
-/** the scene's state at its newest seq */
-export const loadState = async (sql: Sql, sceneId: string): Promise<SceneState> => {
-  const [scene] = await sql<{ seq: number }[]>`select seq from scenes where id = ${sceneId}`;
-  const rows = await sql<{ data: El }[]>`select data from elements where scene_id = ${sceneId}`;
-  const [doc] = await sql<{ doc: Doc }[]>`select doc from scene_docs where scene_id = ${sceneId} order by seq desc limit 1`;
-  return { seq: scene?.seq ?? 0, elements: new Map(rows.map((row) => [row.data.id, row.data])), doc: doc?.doc ?? {} };
-};
+/**
+ * A read of several statements from one consistent snapshot (repeatable read,
+ * read only): a commit or a retention run in between can't mix two states.
+ */
+const snapshotRead = <T>(sql: Sql, read: (tx: Sql) => Promise<T>): Promise<T> =>
+  sql.begin("isolation level repeatable read read only", (tx) => read(tx as unknown as Sql)) as Promise<T>;
+
+/** the scene's state at its newest seq (seq, elements and doc of the same moment) */
+export const loadState = (sql: Sql, sceneId: string): Promise<SceneState> =>
+  snapshotRead(sql, async (tx) => {
+    const [scene] = await tx<{ seq: number }[]>`select seq from scenes where id = ${sceneId}`;
+    const rows = await tx<{ data: El }[]>`select data from elements where scene_id = ${sceneId}`;
+    const [doc] = await tx<{ doc: Doc }[]>`select doc from scene_docs where scene_id = ${sceneId} order by seq desc limit 1`;
+    return { seq: scene?.seq ?? 0, elements: new Map(rows.map((row) => [row.data.id, row.data])), doc: doc?.doc ?? {} };
+  });
+
+/** whether the history still reaches back to `seq` (retention keeps the scene at the oldest kept change - 1) */
+const historyReaches = (seq: number, oldest: number | null | undefined) => seq >= 0 && (seq === 0 || oldest === null || oldest === undefined || seq >= oldest - 1);
 
 /**
  * The scene as it was at `seq` (null: not kept any more). Every element's
- * newest version at or before it; elements made later don't exist then.
+ * newest version at or before it; elements made later don't exist then. The
+ * check that the history reaches back that far and the rows read are one
+ * snapshot (a retention run in between can't leave half a drawing).
  */
-export const stateAt = async (sql: Sql, sceneId: string, seq: number): Promise<SceneState | null> => {
-  const [oldest] = await sql<{ seq: number | null }[]>`select min(seq) as seq from ops where scene_id = ${sceneId}`;
-  if (seq < 0 || (seq > 0 && oldest?.seq !== null && oldest?.seq !== undefined && seq < oldest.seq - 1)) {
-    return null;
+export const stateAt = (sql: Sql, sceneId: string, seq: number): Promise<SceneState | null> =>
+  snapshotRead(sql, async (tx) => {
+    const [oldest] = await tx<{ seq: number | null }[]>`select min(seq) as seq from ops where scene_id = ${sceneId}`;
+    if (!historyReaches(seq, oldest?.seq)) {
+      return null;
+    }
+    const rows = await tx<{ data: El }[]>`
+      select distinct on (id) data from element_versions
+       where scene_id = ${sceneId} and seq <= ${seq}
+       order by id, seq desc`;
+    const [doc] = await tx<{ doc: Doc }[]>`select doc from scene_docs where scene_id = ${sceneId} and seq <= ${seq} order by seq desc limit 1`;
+    return { seq, elements: new Map(rows.map((row) => [row.data.id, row.data])), doc: doc?.doc ?? {} };
+  });
+
+/** rows per bulk insert: the Postgres driver binds at most 65,534 parameters per statement (7 per element row) */
+export const INSERT_CHUNK = 5_000;
+
+/** `rows` in slices of at most `size` (one statement each) */
+export const chunked = <T>(rows: readonly T[], size = INSERT_CHUNK): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += size) {
+    out.push(rows.slice(i, i + size));
   }
-  const rows = await sql<{ data: El }[]>`
-    select distinct on (id) data from element_versions
-     where scene_id = ${sceneId} and seq <= ${seq}
-     order by id, seq desc`;
-  const [doc] = await sql<{ doc: Doc }[]>`select doc from scene_docs where scene_id = ${sceneId} and seq <= ${seq} order by seq desc limit 1`;
-  return { seq, elements: new Map(rows.map((row) => [row.data.id, row.data])), doc: doc?.doc ?? {} };
+  return out;
 };
 
 /**
@@ -155,7 +296,7 @@ export const stateAt = async (sql: Sql, sceneId: string, seq: number): Promise<S
  */
 export const commitBatch = (
   sql: Sql,
-  { sceneId, expected, accepted, doc, by, kind, batchId }: { sceneId: string; expected: number; accepted: Accepted; doc: Doc; by: string | null; kind: "user" | "agent" | "import" | "restore"; batchId: string },
+  { sceneId, expected, accepted, doc, by, kind, batchId }: { sceneId: string; expected: number; accepted: Accepted; doc: Doc; by: string; kind: "user" | "agent" | "import" | "restore"; batchId: string },
 ): Promise<number> =>
   sql.begin(async (tx) => {
     const [row] = await tx<{ seq: number }[]>`
@@ -169,12 +310,15 @@ export const commitBatch = (
     }
     const seq = row.seq;
     if (accepted.elements.length) {
-      const current = accepted.elements.map((el) => ({ scene_id: sceneId, id: el.id, seq, version: el.version, deleted: !!el.isDeleted, data: el as any, by }));
-      await tx`
-        insert into elements ${tx(current, "scene_id", "id", "seq", "version", "deleted", "data", "by")}
-        on conflict (scene_id, id) do update set seq = excluded.seq, version = excluded.version, deleted = excluded.deleted, data = excluded.data, by = excluded.by`;
-      const versions = accepted.elements.map((el) => ({ scene_id: sceneId, id: el.id, seq, data: el as any }));
-      await tx`insert into element_versions ${tx(versions, "scene_id", "id", "seq", "data")}`;
+      // in slices (the driver's parameter limit), all in this transaction: a failure in any of them stores nothing
+      for (const part of chunked(accepted.elements)) {
+        const current = part.map((el) => ({ scene_id: sceneId, id: el.id, seq, version: el.version, deleted: !!el.isDeleted, data: el as any, by }));
+        await tx`
+          insert into elements ${tx(current, "scene_id", "id", "seq", "version", "deleted", "data", "by")}
+          on conflict (scene_id, id) do update set seq = excluded.seq, version = excluded.version, deleted = excluded.deleted, data = excluded.data, by = excluded.by`; // NOSONAR S9382: one slice after the other, in the transaction
+        const versions = part.map((el) => ({ scene_id: sceneId, id: el.id, seq, data: el as any }));
+        await tx`insert into element_versions ${tx(versions, "scene_id", "id", "seq", "data")}`; // NOSONAR S9382: in order, in the transaction
+      }
     }
     if (Object.keys(accepted.doc).length) {
       await tx`insert into scene_docs (scene_id, seq, doc) values (${sceneId}, ${seq}, ${tx.json(doc as any)})`;
@@ -185,9 +329,25 @@ export const commitBatch = (
     return seq;
   });
 
-/** the seq a batch id was committed as (a batch sent again after a reconnect), or null */
+/**
+ * Which of these batch ids were committed (a reconnecting tab's unanswered
+ * batches): in the kept history (ops) or, for changes older than it, in
+ * landed_batches (retention keeps a batch's id there for LANDED_DAYS, ./retention.ts).
+ */
+export const landedBatches = async (sql: Sql, sceneId: string, batchIds: readonly string[]): Promise<Set<string>> => {
+  const ids = sql.array([...batchIds]);
+  const rows = await sql<{ batch_id: string }[]>`
+    select batch_id from ops where scene_id = ${sceneId} and batch_id = any(${ids})
+    union select batch_id from landed_batches where scene_id = ${sceneId} and batch_id = any(${ids})`;
+  return new Set(rows.map((row) => row.batch_id));
+};
+
+/** the seq a batch id was committed as (a batch sent again after a reconnect; history or landed_batches), or null */
 export const seqOfBatch = async (sql: Sql, sceneId: string, batchId: string): Promise<number | null> => {
-  const [row] = await sql<{ seq: number }[]>`select seq from ops where scene_id = ${sceneId} and batch_id = ${batchId}`;
+  const [row] = await sql<{ seq: number }[]>`
+    select seq from ops where scene_id = ${sceneId} and batch_id = ${batchId}
+    union all select seq from landed_batches where scene_id = ${sceneId} and batch_id = ${batchId}
+    limit 1`;
   return row?.seq ?? null;
 };
 
@@ -201,16 +361,24 @@ export const opsSince = (sql: Sql, sceneId: string, since: number, limit = 5_000
      where o.scene_id = ${sceneId} and o.seq > ${since}
      order by o.seq limit ${limit}`;
 
-export const renameScene = (sql: Sql, sceneId: string, name: string) =>
-  sql`update scenes set name = ${name}, name_key = ${nameKey(name)}, updated_at = now() where id = ${sceneId}`;
+/**
+ * A new name and/or out of the trash, in one statement: both happen or
+ * neither (a name taken meanwhile: Postgres' unique name per owner refuses it,
+ * 23505). Restoring a scene that isn't in the trash changes nothing.
+ */
+export const changeSceneRow = (sql: Sql, sceneId: string, { name, restore }: { name: string | null; restore: boolean }) =>
+  sql`
+    update scenes set
+      name = coalesce(${name}::text, name),
+      name_key = coalesce(${name === null ? null : nameKey(name)}::text, name_key),
+      updated_at = case when ${name}::text is null then updated_at else now() end,
+      trashed_at = case when ${restore} then null else trashed_at end
+     where id = ${sceneId}`;
 
 /** to the trash (base: only while the scene is at that version); false: it had moved on */
 export const trashScene = async (sql: Sql, sceneId: string, base: number | null = null) =>
   (await sql`update scenes set trashed_at = now() where id = ${sceneId} and (${base}::bigint is null or seq = ${base}) returning id`).length > 0;
 
-export const restoreScene = (sql: Sql, sceneId: string) => sql`update scenes set trashed_at = null where id = ${sceneId}`;
-
-export const setLinkAccess = (sql: Sql, sceneId: string, link: LinkAccess) => sql`update scenes set link_access = ${link} where id = ${sceneId}`;
 
 /** delete a scene for good (its rows and its short link go with it; its images are collected a day later by the job "files-gc", ./filesGc.ts) */
 export const deleteScene = async (sql: Sql, sceneId: string) => {
@@ -227,6 +395,38 @@ export const unusedFiles = async (sql: Sql, limit = 500) =>
      where g.unused_since is not null and g.unused_since < now() - interval '1 day'
        and not exists (select 1 from scene_files f where f.sha256 = g.sha256)
      limit ${limit}`).map((row) => row.sha256);
+
+/**
+ * Bytes about to be stored or reused as f/<sha256> (before looking whether
+ * R2 has them): an image no scene uses gets a fresh day before files-gc may
+ * take it. Waits while files-gc is removing that image (its row lock), so
+ * the caller then finds the bytes gone and stores them again.
+ */
+export const claimFile = async (sql: Sql, sha256: string, bytes: number) => {
+  await sql`
+    insert into file_blobs (sha256, bytes, unused_since) values (${sha256}, ${bytes}, now())
+    on conflict (sha256) do update set unused_since = now() where file_blobs.unused_since is not null`;
+};
+
+/**
+ * One image no scene has used for a day removed (`remove`: its bytes in R2,
+ * then its row), with its row locked: an upload claiming the same bytes
+ * meanwhile (claimFile) waits for it. False: used or claimed again, kept.
+ */
+export const dropUnusedFile = (sql: Sql, sha256: string, remove: () => Promise<void>) =>
+  sql.begin(async (tx) => {
+    const [row] = await tx`
+      select 1 from file_blobs g
+       where g.sha256 = ${sha256} and g.unused_since < now() - interval '1 day'
+         and not exists (select 1 from scene_files f where f.sha256 = g.sha256)
+       for update`;
+    if (!row) {
+      return false;
+    }
+    await remove();
+    await tx`delete from file_blobs where sha256 = ${sha256}`;
+    return true;
+  });
 
 /** what one user stores: image bytes over all their scenes, and how many scenes */
 export const usageOf = async (sql: Sql, userId: string) => {

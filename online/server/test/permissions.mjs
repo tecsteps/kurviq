@@ -53,6 +53,8 @@ const request = async (method, path, user, { body, expired = false, raw, type } 
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const rect = (id, x, version = 1) => ({ id, type: "rectangle", x, y: 0, width: 10, height: 10, version, versionNonce: version, index: `a${id}`, strokeColor: "#000", isDeleted: false });
+/** the image element showing img-1 (readers get only images a live element shows) */
+const picture = { ...rect("p1", 50), type: "image", fileId: "img-1", status: "saved", scale: [1, 1] };
 const sceneJson = (elements, comments = []) => JSON.stringify({ type: "excalidraw", version: 2, elements, appState: { viewBackgroundColor: "#fff" }, files: {}, kurviqComments: comments });
 
 const authorKey = async (email) => {
@@ -73,7 +75,7 @@ const setup = async (actor) => {
   const name = `perm ${actor} ${crypto.randomUUID().slice(0, 8)}`;
   const id = await (async () => {
     const path = "/api/scenes";
-    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, owner)), "content-type": "application/json" }, body: JSON.stringify({ name, json: sceneJson([rect("r1", 0)]) }) }); // NOSONAR S7044: the local server under test
+    const res = await fetch(SERVER + path, { method: "POST", headers: { ...(await headers("POST", path, owner)), "content-type": "application/json" }, body: JSON.stringify({ name, json: sceneJson([rect("r1", 0), picture]) }) }); // NOSONAR S7044: the local server under test
     return (await res.json()).id;
   })();
   assert.ok(id, `scene for ${actor}`);
@@ -132,7 +134,6 @@ const HTTP = {
   "scene.readVersion": (id) => as("GET", `/api/scenes/${id}?version=1`),
   "scene.save": async (id, who) => as("PUT", `/api/scenes/${id}`, null, { json: sceneJson([rect("r1", 0)], [await commentBy(who, `c-${crypto.randomUUID().slice(0, 12)}`)]), batch: `b-${crypto.randomUUID()}` }),
   "scene.rename": (id) => as("PATCH", `/api/scenes/${id}`, null, { name: `renamed ${crypto.randomUUID().slice(0, 8)}` }),
-  "scene.linkAccess": (id) => as("PATCH", `/api/scenes/${id}`, null, { linkAccess: "comment" }),
   "scene.restore": (id) => as("PATCH", `/api/scenes/${id}`, null, { trashed: false }),
   "scene.trash": (id) => as("DELETE", `/api/scenes/${id}`),
   "scene.delete": (id) => as("DELETE", `/api/scenes/${id}?forever=1`),

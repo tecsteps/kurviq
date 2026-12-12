@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { authorKey } from "../../scenes-mcp/sceneComments.mjs";
 import { EventEmitter } from "node:events";
 
-import { ACTION_NAMES, ACTIONS, addAction, allowed, effectiveRole, entryRole, messageAction, refusalOf } from "../../online/server/src/access";
+import { ACTION_NAMES, ACTIONS, addAction, allowed, effectiveRole, entryRole, refusalOf } from "../../online/server/src/access";
 import { attachSocket, updateAction } from "../../online/server/src/live";
 import { AccountLimits, LIMITS } from "../../online/server/src/rateLimit";
 import { cleanEmail, memberView, readsOf, unreadThreads } from "../../online/server/src/sharing";
@@ -105,9 +105,7 @@ describe("roles", () => {
     expect(addAction("comment")).toBe("members.addLimited");
     expect(addAction("write")).toBe("members.addWrite");
   });
-  it("names the room's message kinds and what an update is", () => {
-    expect(messageAction("preview")).toBe("msg.preview");
-    expect(messageAction("hello")).toBeNull();
+  it("tells comments-only updates from the others (the live dispatch's classifier)", () => {
     expect(updateAction({ id: "b", doc: { kurviqComments: [] } })).toBe("msg.comment");
     expect(updateAction({ id: "b", elements: [{ el: {} }] })).toBe("msg.update");
     expect(updateAction({ id: "b", doc: { appState: {} } })).toBe("msg.update");
@@ -120,7 +118,7 @@ describe("roles", () => {
 });
 
 describe("the room per message kind", () => {
-  const store = (): RoomStore => ({ load: async () => ({ seq: 0, elements: new Map(), doc: {} }), commit: async () => 1, seqOfBatch: async () => null, changedSince: async () => [] });
+  const store = (): RoomStore => ({ load: async () => ({ seq: 0, elements: new Map(), doc: {} }), commit: async () => 1, seqOfBatch: async () => null, landed: async () => new Set<string>(), changedSince: async () => [] });
   const conn = (id: string, role: Role) => {
     const sent: any[] = [];
     const c: Conn = { id, person: { id, userId: `u-${id}`, name: id, avatar: null, color: "#000", role }, email: `${id}@example.com`, send: (m) => sent.push(m), close: () => {}, isOpen: () => true };
@@ -354,6 +352,7 @@ const accessStore = (initial: Record<string, Role | null>, elements: El[] = [rec
       return state.seq;
     },
     seqOfBatch: async () => null,
+    landed: async () => new Set<string>(),
     changedSince: async () => [],
     access: async (userId) => {
       facts.reads++;

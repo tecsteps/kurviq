@@ -102,19 +102,72 @@ Logs: `cd /opt/kurviq && docker compose logs --tail 200 app` (or `jobs`,
 ## Backups and the restore drill
 
 - Hourly: `backup` dumps (`pg_dump --format=custom`), encrypts with the
-  public age key and uploads `db/YYYY/MM/DD/HHMM.dump.age` to
-  `kurviq-backups`. Each upload is noted in `backups_done`; `/api/health`
-  answers 503 when the last is older than 2 hours.
+  public age key and streams the encrypted dump to `kurviq-backups` in parts
+  of at most 32 MiB (`db/YYYY/MM/DD/HHMM/000.age`, `001.age`, … `999.age`,
+  `1000.age`, …: at least 3 digits, at most 6; writer, Worker and drill
+  take the same names; the container never holds more than about one part),
+  then writes
+  `db/YYYY/MM/DD/HHMM/manifest.json` **last** (the parts in order with size
+  and SHA-256, and the whole file's SHA-256). A backup without its manifest
+  is unfinished and never restored (its parts expire with the bucket's
+  lifecycle). The parts concatenated are one age file. Backups made before
+  2026-12-12 are one object `db/YYYY/MM/DD/HHMM.dump.age` and stay
+  restorable (the drill reads both). Each manifest is noted in
+  `backups_done`; `/api/health` answers 503 when the last is older than
+  2 hours. The Worker takes a backup key only from 15 minutes ahead to 3
+  hours behind its clock (a big backup's last parts come late); deploy the
+  Worker before a server that writes a new key format.
+- **The largest backup that can finish**: not what the key names allow
+  (1,000,000 parts). The manifest must be written within those 3 hours,
+  so a backup completes only if dump, encryption and upload get through
+  it in about 3 hours (at 20 to 50 MB/s through the Worker: roughly 200 to
+  500 GB); and the manifest (about 130 bytes per part: key, size and
+  SHA-256 as JSON) must fit one Worker request of 95 MiB (some 750,000
+  parts, about 23 TiB: never the limit before the 3 hours are). A backup that takes longer never gets its
+  manifest (the Worker refuses its late keys) and `/api/health` turns 503
+  after 2 hours without one: then widen the Worker's window
+  (`BACKUP_BEHIND_MS` in `online/worker/blobs.ts`) first.
+- One backup by hand, as files: download the manifest and its parts in order
+  and `cat 000.age 001.age … > backup.age` (or let the drill do it, below).
 - One now: `docker compose --env-file .env run --rm backup node server.mjs --backup --once`.
 - **Restore drill**: `.github/workflows/restore-drill.yml`, every Monday and
-  by hand (`gh workflow run restore-drill.yml`): newest backup → decrypt →
-  `pg_restore` into an empty Postgres → checks. Locally:
+  by hand (`gh workflow run restore-drill.yml`): newest finished backup
+  (manifest, or one object as before) → its parts streamed to disk and
+  checked against the manifest → decrypt → `pg_restore` into an empty
+  Postgres → checks, among them that the newest backup is at most
+  `MAX_AGE_HOURS` (26) old. `BACKUP=db/YYYY/MM/DD/HHMM` takes that backup
+  instead of the newest; a backup chosen that way is not checked for its
+  age (unless `MAX_AGE_HOURS` is given too). The unit test `scenes-plugin/test/cloudStorage.test.ts`
+  runs a backup in parts through the Worker's blob route and this drill
+  against local stand-ins (needs `KURVIQ_TEST_PG`, `age`, Postgres 17
+  tools). Locally:
 
   ```bash
   set -a; . ./.env; set +a
   AGE_IDENTITY=$KURVIQ_BACKUP_AGE_IDENTITY PGHOST=127.0.0.1 PGPORT=55432 PGUSER=kurviq PGPASSWORD= PGDATABASE=<empty db> \
     node online/server/test/restore-drill.mjs
   ```
+
+## Retention and files-gc (jobs)
+
+- `retention` (hourly, `src/retention.ts`): feedback, contact messages,
+  sessions, used agent codes, the trash after 30 days, and each scene's
+  **History older than 30 days** (`ops`, `element_versions`, `scene_docs`;
+  up to 200 scenes per run, one transaction each). Always kept: every change
+  of the last 30 days, the scene's newest change, each element's newest
+  version and the newest doc before the oldest change kept (so every version
+  still listed in History opens complete), and the element versions an
+  imported Drive file was merged as (`drive_files.drive_state`, the merge
+  bases of its next import). The ids of the changes that go stay in
+  `landed_batches` (scene, batch id, seq, time) for 60 days (the app asks for 59): a tab that
+  reconnects after a long sleep with an unanswered change still learns it
+  landed and doesn't send it again; retention deletes them after that.
+  `GET /api/scenes/<id>/changes?since=` answers `pruned: true` when the
+  history no longer reaches back to `since`. The job's log line says what
+  went per table.
+- `files-gc` (hourly, `src/filesGc.ts`): images no scene has used for a day,
+  each removed from R2 with its `file_blobs` row locked; an upload of the
+  same bytes (`claimFile`) waits for it and stores them again.
 
 ## Compose commands by hand
 
@@ -133,7 +186,7 @@ Only with a verified backup from the last hour, and after telling the owner.
 1. On the server (with the exports above):
    `docker compose --env-file .env stop app jobs backup`
 2. On your machine: fetch and decrypt the chosen backup with the restore
-   drill script and `KEEP=1`. The script always restores too, so give it an
+   drill script, `KEEP=1` and `BACKUP=db/YYYY/MM/DD/HHMM` (without it: the newest). The script always restores too, so give it an
    empty scratch database (Postgres 17 tools first in `PATH`, e.g.
    `PATH=/opt/homebrew/opt/postgresql@17/bin:$PATH`; it writes `./restore.dump`).
    Copy it over: `scp restore.dump kurviq-1:/opt/kurviq/restore.dump`,
@@ -321,11 +374,38 @@ their scenes into the folder "Kurviq backup" in their Drive
   Drive stay. Kurviq never revokes the grant at Google for it (that would sign
   the user out in every browser).
 
+## Account cleanup
+
+Deleting an account removes its rows at once and queues one job per step
+outside the database (kind `account-cleanup`, key
+`account-cleanup:grant:<session id>` / `account-cleanup:snapshot:<scene id>`):
+revoking each Google grant its sessions held, removing each public snapshot
+from R2. Each step is retried on its own (30 s … 6 h); one failing step never
+holds up the others. After 3 failed attempts `/api/health` turns 503
+("cleanup step(s) of deleted accounts keep failing"). The reason is in
+`last_error`:
+
+```sql
+select key, attempts, last_error, run_after from jobs where kind = 'account-cleanup' order by run_after;
+```
+
+- `setup: sign-in is not configured …` or `setup: … doesn't open with
+  DRIVE_TOKEN_KEY(_PREVIOUS)`: ours. Fix the setting (a rotation needs
+  `DRIVE_TOKEN_KEY_PREVIOUS` until these jobs are done), restart the jobs
+  container; the step runs again by itself (at most 6 h; `update jobs set
+  run_after = now() where kind = 'account-cleanup'` for at once).
+- `Google didn't take the revocation` / an R2 error: Google or R2; it runs
+  again by itself.
+- A step that can never succeed (the key that sealed the token is gone for
+  good): revoke by hand if possible, then acknowledge it by deleting its row
+  (`delete from jobs where key = '…'`).
+
 ## Monitoring
 
 - `https://kurviq.com/api/health`: 200 `{"ok":true}` or 503 `{"ok":false}`
   (the Worker passes only that on). The reasons (database, disk over 80 %,
-  backup older than 2 h, event loop lag) and the build, rooms and sockets:
+  backup older than 2 h, event loop lag, the Drive backup waiting on our
+  setup, an account cleanup step that keeps failing) and the build, rooms and sockets:
   on the server, `docker compose exec app wget -qO- localhost:8080/api/health`. An external monitor checks it every 5 minutes and mails the owner.
 - `docker stats --no-stream` for memory per container (limits in
   `online/server/deploy/compose.yaml`).

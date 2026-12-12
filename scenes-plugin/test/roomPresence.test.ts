@@ -25,6 +25,7 @@ const memoryStore = (): RoomStore => {
       return state.seq;
     },
     seqOfBatch: async (batchId) => batches.get(batchId) ?? null,
+    landed: async (ids) => new Set(ids.filter((id) => batches.has(id))),
     changedSince: async () => [],
   };
 };

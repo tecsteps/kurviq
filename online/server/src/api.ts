@@ -5,10 +5,10 @@
 //   POST   /api/scenes                      create {name, json?}
 //   GET    /api/scenes/<id>                 the scene file (X-Kurviq-Version: its seq); ?version=<seq>: as it was then
 //   PUT    /api/scenes/<id>                 save a whole scene {json, base, batch} (409 + remoteVersion if base is old)
-//   PATCH  /api/scenes/<id>                 {name} rename, {linkAccess}, {trashed: false} restore
+//   PATCH  /api/scenes/<id>                 {name} rename, {trashed: false} restore (link access: ./sharing.ts)
 //   DELETE /api/scenes/<id>                 to the trash (?base=<seq>: only at that version); ?forever=1 deletes it (owner)
 //   GET    /api/scenes/<id>/history         versions (one per hour with changes)
-//   GET    /api/scenes/<id>/changes?since=  what changed after a seq, by whom (agents)
+//   GET    /api/scenes/<id>/changes?since=  what changed after a seq, by whom (agents); pruned: the history doesn't reach back that far
 //   GET    /api/scenes/<id>/agent-version   the version an agent saved last (agents: "what did the user change since")
 //   GET    /api/scenes/<id>/files/<fileId>  an image; PUT stores one (bytes, its type as Content-Type)
 //   GET    /api/scenes/<id>/live            WebSocket into the room (./live.ts)
@@ -17,33 +17,34 @@ import { isSceneName } from "../../../scenes-mcp/sceneName.mjs";
 
 import { accessOf, allowed, refusalOf } from "./access";
 import { consentOf } from "./accountStore";
-import { HttpError, json, readBody, readJson } from "./http";
+import { Gate, HttpError, json, oneAtATime, readBody, readJson, signalOf } from "./http";
 import { restAgentOf } from "./live";
 import { fileKey } from "./r2";
 import { accountLimits } from "./rateLimit";
 import { BatchRefused } from "./room/core";
 import { RoomBusy } from "./room/queueLimits";
-import { StaleBase } from "./room/room";
+import { SignedOut, StaleBase } from "./room/room";
+import { servedSceneFile } from "./sceneFile";
 import { countStat } from "./stats";
-import { dataUrlOf, FILE_ID_RE, imageOfDataUrl, parseSceneJson, sceneJsonOf, sha256Hex, sniffMatches, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./scenesJson";
+import { FILE_ID_RE, imageOfDataUrl, parseSceneJson, saveBaseOf, sha256Hex, sniffMatches, usesFile, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./scenesJson";
 import {
   acceptInvites,
   addFileWithin,
   atLeast,
+  changeSceneRow,
+  claimFile,
   createSceneWithin,
   deleteScene,
   fileOf,
-  filesOf,
   historyOf,
   opsSince,
   ownSceneByName,
-  renameScene,
-  restoreScene,
   roleOf,
   sceneById,
   scenesOf,
-  setLinkAccess,
+  loadState,
   stateAt,
+  stillSignedIn,
   TRASH_DAYS,
   trashedScenesOf,
   trashScene,
@@ -58,14 +59,49 @@ import type { Sql } from "./db";
 import type { EdgeIdentity } from "./edge";
 import type { BlobStore } from "./r2";
 import type { Rooms } from "./room/rooms";
-import type { SceneFile } from "./scenesJson";
-import type { LinkAccess, Role, SceneRow, UserRow } from "./store";
+import type { SceneState } from "./room/core";
+import type { ParsedScene, SceneFile } from "./scenesJson";
+import type { Role, SceneRow, UserRow } from "./store";
 
-/** googleApiBase: where Google's APIs are (the Drive import checks a file there, ./googleDrive.ts) */
-/** snapshots: the public snapshots (./publicSnapshot.ts), written again when a scene's link access or trash state changes */
+/**
+ * googleApiBase: where Google's APIs are (the Drive import checks a file there, ./googleDrive.ts);
+ * snapshots: the public snapshots (./publicSnapshot.ts), written again when a scene's link access or trash state changes
+ */
 export type Ctx = { sql: Sql; rooms: Rooms; blobs: BlobStore; googleApiBase: string; fetch?: typeof fetch; snapshots?: { refresh(sceneId: string): Promise<unknown> } };
 
 export const MAX_SCENE_BYTES = 30 * 1024 * 1024;
+
+/**
+ * Whole scenes read or saved at once (each up to tens of MB in memory): at
+ * most 4, together at most 2 full-size requests' bytes; up to 8 more wait
+ * (holding nothing: a save is admitted before its body is read), any more:
+ * 503 busy. Saves, scene creation with content and Drive imports (merges too)
+ * take it once per request, reads once per read.
+ */
+export const wholeScenes = new Gate(4, 8, 2 * MAX_SCENE_BYTES);
+
+/** a read's weight in the gate: the scene's images (inlined as base64) and its drawing */
+const READ_BASE_BYTES = 8 * 1024 * 1024;
+const readWeight = (scene: SceneRow) => READ_BASE_BYTES + Math.ceil(Number(scene.bytes ?? 0) * 1.4);
+
+/** a request body's weight in the gate: its declared size (none declared: the most it may be) */
+export const declaredBytes = (req: IncomingMessage, limit: number) => {
+  const declared = Number(req.headers["content-length"]);
+  return Number.isFinite(declared) && declared > 0 ? Math.min(declared, limit) : limit;
+};
+
+/**
+ * A request carrying a whole scene: admitted by the gate before its body is
+ * read (`work` reads it with readAdmitted). One that goes away while it waits
+ * leaves the queue; its place is given back when `work` ends, however it ends.
+ */
+export const admitted = <T>(req: IncomingMessage, work: () => Promise<T>) => wholeScenes.run(work, declaredBytes(req, MAX_SCENE_BYTES), signalOf(req));
+
+/** how long an admitted request's body may take to arrive (it holds the gate meanwhile): then 408 */
+export const BODY_DEADLINE_MS = 30_000;
+
+/** the body of a request the gate admitted (at most a whole scene, within BODY_DEADLINE_MS) */
+export const readAdmitted = <T>(req: IncomingMessage) => readJson<T>(req, MAX_SCENE_BYTES, { deadlineMs: BODY_DEADLINE_MS });
 
 const versionOf = String;
 
@@ -83,6 +119,17 @@ export const requireUser = async (ctx: Ctx, id: EdgeIdentity): Promise<UserRow> 
   return userOf(ctx.sql, id.user);
 };
 
+/**
+ * After a wait for the gate, before anything that can't be undone (a read
+ * served, a scene made, a save): the request's sign-in must still count,
+ * read now (the account signed out everywhere or deleted meanwhile: 401).
+ */
+export const requireStillSignedIn = async (ctx: Ctx, id: EdgeIdentity) => {
+  if (!(await stillSignedIn(ctx.sql, id))) {
+    throw new HttpError(401, "You were signed out: sign in again", { notConnected: true });
+  }
+};
+
 /** a scene and my role in it, if I may do `action` (./access.ts); 404 when I may not even know it exists */
 export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, action: Action): Promise<{ scene: SceneRow; role: Role; entry: Role | null }> => {
   const scene = await sceneById(ctx.sql, sceneId);
@@ -97,21 +144,10 @@ export const sceneFor = async (ctx: Ctx, sceneId: string, user: UserRow | null, 
   return { scene, role, entry };
 };
 
-/** the images of a scene as the scene file carries them (data URLs) */
-export const inlineFiles = async (ctx: Ctx, sceneId: string): Promise<Record<string, SceneFile>> => {
-  const files: Record<string, SceneFile> = {};
-  for (const file of await filesOf(ctx.sql, sceneId)) {
-    const bytes = await ctx.blobs.get(fileKey(file.sha256)); // NOSONAR S9382: one at a time, images can be MBs
-    if (bytes) {
-      files[file.file_id] = { id: file.file_id, mimeType: file.mime, dataURL: dataUrlOf(file.mime, bytes), created: 0 };
-    }
-  }
-  return files;
-};
-
 /** store an image (once per bytes in R2) and note that the scene uses it */
 export const storeImage = async (ctx: Ctx, scene: SceneRow, fileId: string, mime: string, bytes: Uint8Array, by: string | null) => {
   const sha256 = sha256Hex(bytes);
+  await claimFile(ctx.sql, sha256, bytes.length); // files-gc can't take these bytes away now (./filesGc.ts)
   if (!(await ctx.blobs.has(fileKey(sha256)))) {
     await ctx.blobs.put(fileKey(sha256), bytes, mime);
   }
@@ -158,9 +194,10 @@ export const checkImageQuota = async (ctx: Ctx, scene: SceneRow, adding: number)
   }
 };
 
-/** a whole scene file into the room: images first, then one batch (inside the room's queue) */
-type SaveTarget = { scene: SceneRow; user: UserRow; role: Role };
-type SaveContent = { text: string; batchId: string; base: string | undefined; kind: "user" | "agent" | "import" | "restore" };
+/** where a whole scene file goes; signedInAt, sid: the request's sign-in and session (EdgeUser): ended before the queued save commits (signed out everywhere, or on that device), it is refused */
+type SaveTarget = { scene: SceneRow; user: UserRow; role: Role; signedInAt: number; sid?: string };
+/** scene: the file parsed (once); bytes: its size as text (the room's write budget) */
+type SaveContent = { scene: ParsedScene; bytes: number; batchId: string; base: string | undefined; kind: "user" | "agent" | "import" | "restore" };
 
 /** a scene file's parts (400 when it isn't one) */
 export const parsedScene = (text: string) => {
@@ -190,28 +227,36 @@ export const submitError = (error: unknown) => {
   if (error instanceof BatchRefused) {
     return new HttpError(422, error.reason);
   }
+  if (error instanceof SignedOut) {
+    return new HttpError(401, "You were signed out: sign in again", { notConnected: true });
+  }
   if (error instanceof StaleBase) {
     return new HttpError(409, "The scene changed in the meantime", { remoteVersion: versionOf(error.seq) });
   }
   return error;
 };
 
-export const saveWhole = async (ctx: Ctx, { scene, user, role }: SaveTarget, { text, batchId, base, kind }: SaveContent) => {
-  const parsed = parsedScene(text);
+/** a whole scene file into the room (the caller holds the gate: admitted) */
+export const saveWhole = async (ctx: Ctx, { scene, user, role, signedInAt, sid }: SaveTarget, { scene: parsed, bytes, batchId, base, kind }: SaveContent) => {
   if (atLeast(role, "write")) {
     await storeSceneImages(ctx, scene, user, parsed.files);
   }
   try {
     // an agent's save: the room's tabs show the agent (cursor, highlight), as for its live edits
     const agent = kind === "agent" ? restAgentOf(user) : {};
-    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind, ...agent }, text.length);
+    return await ctx.rooms.get(scene.id).submitWhole({ elements: parsed.elements, ...parsed.doc }, batchId, base, { by: user.id, role, email: user.email, kind, signedInAt, ...(sid ? { sid } : {}), ...agent }, bytes);
   } catch (error) {
     throw submitError(error);
   }
 };
 
+/** a scene's role refreshes one at a time: an older one (read before a downgrade) can't set its roles after a newer one */
+const oneRefresh = oneAtATime();
+
 /** someone's access may have changed: the open sockets get their role again (or are closed) */
-export const refreshRoles = async (ctx: Ctx, sceneId: string) => {
+export const refreshRoles = (ctx: Ctx, sceneId: string) => oneRefresh(sceneId, () => refreshRolesNow(ctx, sceneId));
+
+const refreshRolesNow = async (ctx: Ctx, sceneId: string) => {
   const room = ctx.rooms.peek(sceneId);
   if (!room) {
     return;
@@ -266,13 +311,25 @@ const listScenes = async ({ ctx, id, res, url }: Call) => {
 const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
   const me = await requireUser(ctx, id);
   accountLimits.check("create", me.id, "createDay");
-  const body = await readJson<{ name?: unknown; json?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
+  await admitted(req, () => createSceneNow(ctx, id, me, req, res));
+};
+
+/** the request's sign-in time (none: 0, older than any "sign out everywhere") */
+export const signedInAtOf = (id: EdgeIdentity) => id.user?.signedInAt ?? 0;
+
+/** the request's sign-in as a queued save carries it: its time and its session (SERVER_STATE on) */
+export const signInOf = (id: EdgeIdentity) => ({ signedInAt: signedInAtOf(id), ...(id.user?.sid ? { sid: id.user.sid } : {}) });
+
+const createSceneNow = async (ctx: Ctx, id: EdgeIdentity, me: UserRow, req: IncomingMessage, res: ServerResponse) => {
+  const signIn = signInOf(id);
+  const body = await readAdmitted<{ name?: unknown; json?: unknown; kind?: unknown }>(req);
   if (!isSceneName(body.name)) {
     throw new HttpError(400, "Not a valid scene name");
   }
   if (await ownSceneByName(ctx.sql, me.id, body.name)) {
     throw sameNameError(body.name);
   }
+  await requireStillSignedIn(ctx, id);
   let scene: SceneRow | null;
   try {
     // the count and the new row in one step per account (parallel requests can't each see room for one more)
@@ -287,7 +344,8 @@ const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
   let seq = 0;
   if (typeof body.json === "string") {
     try {
-      seq = (await saveWhole(ctx, { scene, user: me, role: "owner" }, { text: body.json, batchId: `create-${scene.id}`, base: undefined, kind: kindOf(body.kind) })).seq;
+      const content = { scene: parsedScene(body.json), bytes: body.json.length, batchId: `create-${scene.id}`, base: undefined, kind: kindOf(body.kind) };
+      seq = (await saveWhole(ctx, { scene, user: me, role: "owner", ...signIn }, content)).seq;
     } catch (error) {
       // not made after all: no empty scene stays behind under the name
       ctx.rooms.drop(scene.id);
@@ -300,6 +358,24 @@ const createSceneRoute = async ({ ctx, id, req, res }: Call) => {
 
 const kindOf = (value: unknown): "user" | "agent" => (value === "agent" ? "agent" : "user");
 
+/** the state a read serves: the newest (the open room's, no room is made for a read; else as stored), or `at` from the history */
+const stateToServe = async (ctx: Ctx, scene: SceneRow, at: number | null): Promise<SceneState> => {
+  if (at === null) {
+    return currentState(ctx, scene.id);
+  }
+  const state = at > scene.seq ? null : await stateAt(ctx.sql, scene.id, at);
+  if (!state) {
+    throw new HttpError(404, "This version is not kept any more");
+  }
+  return state;
+};
+
+/** the scene now: the open room's, else as stored (no room is made for it) */
+const currentState = (ctx: Ctx, sceneId: string): Promise<SceneState> => {
+  const room = ctx.rooms.peek(sceneId);
+  return room ? room.current() : loadState(ctx.sql, sceneId);
+};
+
 /** GET /api/scenes/<id> (?version=<seq>) */
 const readScene = async (call: Call) => {
   const { ctx, res, url, sceneId } = call;
@@ -309,81 +385,86 @@ const readScene = async (call: Call) => {
     throw new HttpError(404, "No such version");
   }
   // older versions (content removed since) only for those who may change the scene
-  const { scene } = await sceneFor(ctx, sceneId, await viewerOf(call), at === null ? "scene.read" : "scene.readVersion");
-  const state = at === null ? await ctx.rooms.get(scene.id).current() : await stateAt(ctx.sql, scene.id, at);
-  if (!state || (at !== null && at > scene.seq)) {
-    throw new HttpError(404, "This version is not kept any more");
-  }
-  const text = sceneJsonOf(state, scene.name, await inlineFiles(ctx, scene.id));
+  const action: Action = at === null ? "scene.read" : "scene.readVersion";
+  const viewer = await viewerOf(call);
+  const { scene: asKnown } = await sceneFor(ctx, sceneId, viewer, action);
+  const rendered = await wholeScenes.run(async () => {
+    // access again once admitted (a wait in the queue): never content made after the reader was removed or signed out
+    await requireStillSignedIn(ctx, call.id);
+    const { scene } = await sceneFor(ctx, sceneId, viewer, action);
+    const state = await stateToServe(ctx, scene, at);
+    return { scene, state, file: await servedSceneFile(ctx, scene.id, state, scene.name) };
+  }, readWeight(asKnown), signalOf(call.req));
+  const { scene, state } = rendered;
   res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Kurviq-Version": versionOf(state.seq), "X-Kurviq-Name": encodeURIComponent(scene.name) });
-  res.end(text);
+  res.end(rendered.file);
 };
 
 /** PUT /api/scenes/<id> {json, batch, base?, kind?} */
 const saveScene = async ({ ctx, id, req, res, sceneId }: Call) => {
   const me = await requireUser(ctx, id);
   const { scene, role } = await sceneFor(ctx, sceneId, me, "scene.save");
-  const body = await readJson<{ json?: unknown; base?: unknown; batch?: unknown; kind?: unknown }>(req, MAX_SCENE_BYTES);
-  if (typeof body.json !== "string" || typeof body.batch !== "string") {
-    throw new HttpError(400, "json and batch are needed");
-  }
-  const base = typeof body.base === "string" ? body.base : undefined;
-  const result = await saveWhole(ctx, { scene, user: me, role }, { text: body.json, batchId: body.batch, base, kind: kindOf(body.kind) });
+  // the body is read once admitted (a save waiting its turn holds nothing); the room checks the role again at the commit
+  const result = await admitted(req, async () => {
+    const body = await readAdmitted<{ json?: unknown; base?: unknown; batch?: unknown; kind?: unknown }>(req);
+    if (typeof body.json !== "string" || typeof body.batch !== "string") {
+      throw new HttpError(400, "json and batch are needed");
+    }
+    const base = saveBaseOf(body.base);
+    if (base === null) {
+      throw new HttpError(400, "base must be a version");
+    }
+    await requireStillSignedIn(ctx, id);
+    return saveWhole(ctx, { scene, user: me, role, ...signInOf(id) }, { scene: parsedScene(body.json), bytes: body.json.length, batchId: body.batch, base, kind: kindOf(body.kind) });
+  });
   const changed = !!result.accepted && (result.accepted.elements.length > 0 || Object.keys(result.accepted.doc).length > 0);
-  json(res, 200, { version: versionOf(result.seq), changed });
+  // drawingIgnored: taken as comments only, its drawing differs (the tab keeps it); duplicate: stored before under this batch id
+  json(res, 200, { version: versionOf(result.seq), changed, ...(result.drawingIgnored ? { drawingIgnored: true } : {}), ...(result.duplicate ? { duplicate: true } : {}) });
 };
 
-const renameTo = async (ctx: Ctx, sceneId: string, me: UserRow, name: unknown) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "scene.rename");
-  if (!isSceneName(name)) {
+/** a PATCH's changes, checked: a new name and/or a restore from the trash (link access: PATCH …/sharing) */
+export const sceneChangesOf = (body: Record<string, unknown>) => {
+  const unknown = Object.keys(body).filter((key) => key !== "name" && key !== "trashed");
+  if (unknown.length) {
+    throw new HttpError(400, `Not something a scene's PATCH changes: ${unknown.join(", ").slice(0, 100)} (link access: PATCH /api/scenes/<id>/sharing)`);
+  }
+  if (body.trashed !== undefined && body.trashed !== false) {
+    throw new HttpError(400, "trashed: false (restore); to the trash: DELETE");
+  }
+  const rename = body.name !== undefined;
+  if (!rename && body.trashed === undefined) {
+    throw new HttpError(400, "Nothing to change: name, or trashed: false");
+  }
+  if (rename && !isSceneName(body.name)) {
     throw new HttpError(400, "Not a valid scene name");
   }
-  const clash = await ownSceneByName(ctx.sql, scene.owner_id, name);
-  if (clash && clash.id !== scene.id) {
-    throw sameNameError(name);
-  }
-  await renameScene(ctx.sql, scene.id, name).catch((error) => {
-    throw nameClash(error, name);
-  });
+  return { name: rename ? (body.name as string) : null, restore: body.trashed === false };
 };
 
-const changeLinkAccess = async (ctx: Ctx, sceneId: string, me: UserRow, linkAccess: unknown) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "scene.linkAccess");
-  if (!["none", "read", "comment", "write"].includes(linkAccess as string)) {
-    throw new HttpError(400, "linkAccess: none, read, comment or write");
-  }
-  await setLinkAccess(ctx.sql, scene.id, linkAccess as LinkAccess);
-  await refreshRoles(ctx, scene.id);
-  await ctx.snapshots?.refresh(scene.id);
-};
-
-const restoreFromTrash = async (ctx: Ctx, sceneId: string, me: UserRow) => {
-  const { scene } = await sceneFor(ctx, sceneId, me, "scene.restore");
-  if (!scene.trashed_at) {
-    return; // not in the trash: nothing to do (a retried restore)
-  }
-  const clash = await ownSceneByName(ctx.sql, scene.owner_id, scene.name);
-  if (clash && clash.id !== scene.id) {
-    throw sameNameError(scene.name);
-  }
-  await restoreScene(ctx.sql, scene.id).catch((error) => {
-    throw nameClash(error, scene.name);
-  });
-  await ctx.snapshots?.refresh(scene.id);
-};
-
-/** PATCH /api/scenes/<id> {name} | {linkAccess} | {trashed: false} */
+/** PATCH /api/scenes/<id> {name} | {trashed: false}: every change allowed before any is made, all of it made in one statement */
 const changeScene = async ({ ctx, id, req, res, sceneId }: Call) => {
   const me = await requireUser(ctx, id);
-  const body = await readJson<{ name?: unknown; linkAccess?: unknown; trashed?: unknown }>(req);
-  if (body.name !== undefined) {
-    await renameTo(ctx, sceneId, me, body.name);
+  const body = await readJson<Record<string, unknown>>(req);
+  const change = sceneChangesOf(body && typeof body === "object" && !Array.isArray(body) ? body : {});
+  const actions = [change.name === null ? null : "scene.rename", change.restore ? "scene.restore" : null].filter((action): action is Action => action !== null);
+  let scene!: SceneRow;
+  for (const action of actions) {
+    scene = (await sceneFor(ctx, sceneId, me, action)).scene; // NOSONAR S9382: at most two checks, both before any change
   }
-  if (body.linkAccess !== undefined) {
-    await changeLinkAccess(ctx, sceneId, me, body.linkAccess);
+  // a restore of a scene not in the trash: nothing to do (a retried restore)
+  const restore = change.restore && !!scene.trashed_at;
+  const name = change.name ?? scene.name;
+  if (change.name !== null || restore) {
+    const clash = await ownSceneByName(ctx.sql, scene.owner_id, name);
+    if (clash && clash.id !== sceneId) {
+      throw sameNameError(name);
+    }
+    await changeSceneRow(ctx.sql, sceneId, { name: change.name, restore }).catch((error) => {
+      throw nameClash(error, name);
+    });
   }
-  if (body.trashed === false) {
-    await restoreFromTrash(ctx, sceneId, me);
+  if (restore) {
+    await ctx.snapshots?.refresh(sceneId);
   }
   const after = await sceneById(ctx.sql, sceneId);
   json(res, 200, { id: sceneId, name: after?.name, version: versionOf(after?.seq ?? 0), linkAccess: after?.link_access });
@@ -432,13 +513,19 @@ const sceneChanges = async (call: Call) => {
   const ops = await opsSince(call.ctx.sql, scene.id, since);
   json(call.res, 200, {
     version: versionOf(scene.seq),
+    // the history doesn't reach back to `since` any more (retention): the changes before the first listed are not known
+    pruned: since < scene.seq && ops[0]?.seq !== since + 1,
     ops: ops.map((op) => ({ version: versionOf(op.seq), kind: op.kind, by: op.by_name ?? op.by_email, at: op.at.toISOString(), elements: op.changed?.elements ?? {}, doc: op.changed?.doc ?? [] })),
   });
 };
 
 /** GET /api/scenes/<id>/files/<fileId> */
 const readImage = async (call: Call, fileId: string) => {
-  const { scene } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "image.read");
+  const { scene, role } = await sceneFor(call.ctx, call.sceneId, await viewerOf(call), "image.read");
+  // without the history (Read-only, Comment only): only images the scene shows now
+  if (!atLeast(role, "write") && !usesFile(await currentState(call.ctx, scene.id), fileId)) {
+    throw new HttpError(404, "No such image");
+  }
   const file = await fileOf(call.ctx.sql, scene.id, fileId);
   const bytes = file && (await call.ctx.blobs.get(fileKey(file.sha256)));
   if (!file || !bytes) {

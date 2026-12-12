@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 
 import { saveWhole } from "../../online/server/src/api";
+import { parseSceneJson } from "../../online/server/src/scenesJson";
 import { AGENT_COLOR, agentOf, attachSocket, personOf, restAgentOf } from "../../online/server/src/live";
 import { Room } from "../../online/server/src/room/room";
 import { AGENT_PRESENCE_MS, agentPresenceOf, collaboratorsOf, expiredAgents, middleOf } from "../src/online/livePresence";
@@ -31,6 +32,7 @@ const memoryStore = (role: "write" | "read" = "write") => {
       return state.seq;
     },
     seqOfBatch: async () => null,
+    landed: async () => new Set<string>(),
     changedSince: async () => [],
     access: async (userId) => ({ role: userId ? role : null, trashed: false }),
   };
@@ -132,8 +134,8 @@ describe("the room: an agent's change", () => {
 const restSave = (room: Room, kind: "user" | "agent", batchId: string) =>
   saveWhole(
     { rooms: { get: () => room } } as any,
-    { scene: { id: "s" } as any, user: fabian as any, role: "write" },
-    { text: JSON.stringify({ type: "excalidraw", version: 2, elements: [rect("a", 70, 3)], appState: {}, files: {} }), batchId, base: undefined, kind },
+    { scene: { id: "s" } as any, user: fabian as any, role: "write", signedInAt: 0 },
+    { scene: parseSceneJson(JSON.stringify({ type: "excalidraw", version: 2, elements: [rect("a", 70, 3)], appState: {}, files: {} })), bytes: 100, batchId, base: undefined, kind },
   );
 
 describe("the room: an agent's whole-scene save (edit_scene of a scene not live in its tab)", () => {

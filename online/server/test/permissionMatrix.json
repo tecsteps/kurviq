@@ -21,7 +21,6 @@
     "scene.readVersion": "YY--Y--------Y",
     "scene.save": "YYY-YY-------Y",
     "scene.rename": "YY--Y--------Y",
-    "scene.linkAccess": "Y-------------",
     "scene.restore": "Y-------------",
     "scene.trash": "Y-------------",
     "scene.delete": "Y-------------",
