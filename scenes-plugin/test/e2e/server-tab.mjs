@@ -235,7 +235,7 @@ ok(await ready(U1), "A signed in (U1): in the cloud space");
 await U1.evaluate(() => {
   if (!localStorage.getItem("kurviq-agent-key")) {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
-    localStorage.setItem("kurviq-agent-key", btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_"));
+    localStorage.setItem("kurviq-agent-key", btoa(String.fromCodePoint(...bytes)).replaceAll("+", "-").replaceAll("/", "_"));
   }
 });
 await U1.reload({ waitUntil: "domcontentloaded" });
@@ -296,7 +296,7 @@ const status = await poll(async () => {
 }, 60, 500);
 timings.coldStartMs = Date.now() - startedAt;
 ok(!!status && /"serverTab": ?true/.test(status.text) && /you work on Kurviq's server/.test(status.text), "app_status: served by the server tab, with the note", status?.text.slice(0, 500));
-console.log(`  cold start: ${timings.coldStartMs} ms; first answers: ${firstTexts.map((t) => t.slice(0, 60)).join(" | ")}`);
+console.log(`  cold start: ${timings.coldStartMs} ms; first answers: ${firstTexts.map((t) => JSON.stringify(String(t).slice(0, 60))).join(" | ")}`);
 ok((await health()).tabs === 1, "still one server tab");
 const tabPage = await serverTabPage();
 ok(!!tabPage && (await tabPage.url()).endsWith("/?server-tab=1"), "the tabs service shows the app in server-tab mode", tabPage && (await tabPage.url()));
@@ -418,7 +418,7 @@ const refusals = [
 ];
 for (const [name, args, expected] of refusals) {
   const refused = await tool(agent.access, name, args); // NOSONAR S9382: in order on purpose
-  ok(refused.error && expected.test(refused.text), `${name}${Object.keys(args).length ? " " + JSON.stringify(args).slice(0, 60) : ""}: the policy text`, refused.text.slice(0, 200));
+  ok(refused.error && expected.test(refused.text), `${typeof name === "string" ? name : "?"}${Object.keys(args).length ? " " + JSON.stringify(args).slice(0, 60) : ""}: the policy text`, refused.text.slice(0, 200));
 }
 const webImage = await tool(agent.access, "edit_scene", { name: NAME, add: JSON.stringify([{ type: "image", id: "web1", x: 0, y: 0, width: 50, src: "http://127.0.0.1:9/x.png" }]) });
 ok(webImage.error && /Images from web addresses are not fetched/.test(webImage.text), "a web image is refused before anything is fetched", webImage.text.slice(0, 200));
@@ -482,8 +482,8 @@ const probes = await stolen.evaluate(
     };
     const out = {};
     for (const [key, [method, path, body]] of Object.entries(tries)) {
-      const res = await fetch(path, { method, headers: body ? json : {}, body: body ? JSON.stringify(body) : undefined });
-      out[key] = { status: res.status, body: (await res.text()).slice(0, 400) };
+      const res = await fetch(path, { method, headers: body ? json : {}, body: body ? JSON.stringify(body) : undefined }); // NOSONAR S9382: one try at a time on purpose, so a wrongly allowed one (forever, logout-all) cannot change the answers of the others
+      out[key] = { status: res.status, body: (await res.text()).slice(0, 400) }; // NOSONAR S9382: the answer of this try is read before the next one starts
     }
     const consent = await (await fetch(`/mcp/oauth/authorize?response_type=code&client_id=x&redirect_uri=x&code_challenge=x&code_challenge_method=S256`)).text();
     out.consentNamesAccount = consent.includes("@example.test");

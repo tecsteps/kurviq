@@ -443,7 +443,7 @@ const currentState = (ctx: Ctx, sceneId: string): Promise<SceneState> => {
 
 /** GET /api/scenes/<id> (?version=<seq>) */
 const readScene = async (call: Call) => {
-  const { ctx, res, url, sceneId } = call;
+  const { ctx, res, url } = call;
   const asked = url.searchParams.get("version");
   const at = parseVersion(asked);
   if (asked !== null && at === null) {

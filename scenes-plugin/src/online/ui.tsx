@@ -6,7 +6,7 @@
 import { MainMenu, WelcomeScreen } from "@excalidraw/excalidraw";
 import { ExternalLinkIcon, GithubIcon } from "@excalidraw/excalidraw/components/icons";
 import clsx from "clsx";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 

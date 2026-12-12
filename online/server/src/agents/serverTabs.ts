@@ -405,7 +405,7 @@ export class ServerTabs {
   /** idle ones stopped (nothing waiting, no use for idleMs) */
   sweepIdle() {
     const now = this.opts.now();
-    for (const entry of [...this.entries.values()]) {
+    for (const entry of [...this.entries.values()]) { // NOSONAR S7747: a copy, stopping a tab removes it from this map
       if (entry.state === "running" && now - entry.lastUsed >= this.opts.idleMs && !this.opts.hub.busy(entry.user)) {
         this.stop(entry.user, "idle");
       }

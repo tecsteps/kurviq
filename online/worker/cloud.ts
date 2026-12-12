@@ -255,6 +255,11 @@ export const handleCloud = async (request: Request, env: CloudEnv, url: URL): Pr
   if (AGENTS_PATH.test(url.pathname)) {
     return serverStateOn(env) && !webSocket ? forward(request, env, url, signedIn, false) : answer(404, { error: "Not found" });
   }
+  return cloudRequest(request, env, url, signedIn, webSocket);
+};
+
+/** a request to the cloud scenes of the person signed in (or of a server tab) */
+const cloudRequest = async (request: Request, env: CloudEnv, url: URL, signedIn: EdgeUser | null, webSocket: boolean): Promise<Response> => {
   // no session: maybe a server tab (only the routes of its table)
   const serverTab = signedIn ? null : await serverTabUser(request, env, url, webSocket);
   if (serverTab instanceof Response) {

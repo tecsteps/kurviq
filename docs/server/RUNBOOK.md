@@ -472,7 +472,13 @@ docker compose exec -T tabs node -e "fetch('http://127.0.0.1:8091/health',{heade
 docker compose logs --tail 50 tabs tabs-proxy     # "[tabs] browser up", no "cannot start"
 ```
 
-If Chromium can't start its sandbox ("No usable sandbox!" in the tabs log):
+Checked on kurviq-1 (2026-12-12): `kernel.apparmor_restrict_unprivileged_userns = 1`
+there, but it only hits unconfined processes. Under Docker's `docker-default`
+AppArmor profile (what `tabs` gets) a non-root process with the seccomp profile
+can create a user namespace, map itself to root and `chroot`, which is what
+Chromium's sandbox needs; so no host change is needed.
+
+If Chromium still can't start its sandbox ("No usable sandbox!" in the tabs log):
 Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
 (`sysctl kernel.apparmor_restrict_unprivileged_userns`). Check with
 `docker compose exec tabs chromium --headless --dump-dom about:blank`. Fix in

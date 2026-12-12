@@ -62,7 +62,9 @@ export const serverTabOf = (deps: Deps) => {
   };
 
   const run = async () => {
-    for (let attempt = 1; phase.get() === "checking"; attempt++) {
+    let attempt = 0;
+    while (phase.get() === "checking") {
+      attempt++;
       const answer = await askServer(deps.fetch, deps.space); // NOSONAR S9382: retried in order on purpose (one question at a time, with a pause)
       if (answer && "stop" in answer) {
         stop(answer.stop);

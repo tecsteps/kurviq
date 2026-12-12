@@ -10,7 +10,7 @@
 /** a scene id as the scene API has it */
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** an image's file id (./scenesJson.ts FILE_ID_RE) */
-const FILE = "[\\w-]{1,100}";
+const FILE = String.raw`[\w-]{1,100}`;
 
 /** query parameters a route takes: name → the value's pattern; required ones must be there */
 type Query = Record<string, { value: RegExp; required?: boolean }>;

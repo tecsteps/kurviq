@@ -16,10 +16,14 @@ const V4 = [
 
 /** IPv6 ranges that are not public unicast (or embed IPv4) */
 const V6 = [
-  ["::", 128], ["::1", 128], ["::ffff:0:0", 96], ["::", 96], // unspecified, loopback, IPv4-mapped, IPv4-compatible
-  ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["100::", 64], // NAT64 (both), discard
-  ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20], // IETF assignments incl. Teredo, documentation, 6to4
-  ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8], // ULA, link-local, site-local, multicast
+  // unspecified, loopback, IPv4-mapped, IPv4-compatible
+  ["::", 128], ["::1", 128], ["::ffff:0:0", 96], ["::", 96], // NOSONAR S1313: refused ranges, never connected to
+  // NAT64 (both), discard
+  ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["100::", 64], // NOSONAR S1313: refused ranges, never connected to
+  // IETF assignments incl. Teredo, documentation, 6to4
+  ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20], // NOSONAR S1313: refused ranges, never connected to
+  // ULA, link-local, site-local, multicast
+  ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8], // NOSONAR S1313: refused ranges, never connected to
 ];
 
 // one list per family: Node's BlockList also matches IPv4 addresses against IPv6 rules

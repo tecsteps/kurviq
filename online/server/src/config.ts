@@ -74,6 +74,6 @@ export const loadConfig = (): Config => ({
     .filter(Boolean),
   serverTabMax: Math.max(1, Math.min(20, Number(process.env.SERVER_TAB_MAX) || 2)),
   serverTabIdleMs: Math.max(5, Math.min(86_400, Number(process.env.SERVER_TAB_IDLE_S) || 600)) * 1000,
-  tabsUrl: process.env.TABS_URL || "http://tabs:8091",
+  tabsUrl: process.env.TABS_URL || "http://tabs:8091", // NOSONAR S5332: the tabs service on the internal Docker network (no route outside the host), bearer-authenticated
   tabsSecret: process.env.TABS_SECRET || null,
 });

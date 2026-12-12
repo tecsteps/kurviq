@@ -114,28 +114,37 @@ export const createControlHandler = ({ secret, manager }) => {
     return send(res, status, body ?? { id: tab.id });
   };
 
+  /** GET /health */
+  const health = (req, res) => {
+    if (req.method !== "GET") return send(res, 405, { error: "method" });
+    return send(res, 200, { tabs: manager.count(), max: manager.max, browser: manager.browserUp() ? "up" : "starting" });
+  };
+
+  /** POST /tabs opens one, DELETE /tabs closes all */
+  const allTabs = (req, res) => {
+    if (req.method === "POST") return openTab(req, res);
+    if (req.method !== "DELETE") return send(res, 405, { error: "method" });
+    manager.closeAll();
+    return send(res, 204);
+  };
+
+  /** DELETE /tabs/<id> */
+  const oneTab = (req, res, id) => {
+    if (req.method !== "DELETE") return send(res, 405, { error: "method" });
+    if (ID_RE.test(id)) manager.close(id);
+    return send(res, 204);
+  };
+
   return async (req, res) => {
     if (!authorized(req.headers.authorization)) {
       req.resume();
       return send(res, 401, { error: "unauthorized" });
     }
     const path = (req.url ?? "").split("?")[0];
-    if (path === "/health") {
-      if (req.method !== "GET") return send(res, 405, { error: "method" });
-      return send(res, 200, { tabs: manager.count(), max: manager.max, browser: manager.browserUp() ? "up" : "starting" });
-    }
-    if (path === "/tabs") {
-      if (req.method === "POST") return openTab(req, res);
-      if (req.method !== "DELETE") return send(res, 405, { error: "method" });
-      manager.closeAll();
-      return send(res, 204);
-    }
+    if (path === "/health") return health(req, res);
+    if (path === "/tabs") return allTabs(req, res);
     const one = /^\/tabs\/([^/]+)$/.exec(path);
-    if (one) {
-      if (req.method !== "DELETE") return send(res, 405, { error: "method" });
-      if (ID_RE.test(one[1])) manager.close(one[1]);
-      return send(res, 204);
-    }
+    if (one) return oneTab(req, res, one[1]);
     return send(res, 404, { error: "not found" });
   };
 };

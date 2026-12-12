@@ -13,7 +13,7 @@ const rendersOpenCanvas = (command: Command) => !!command.conflict || (!command.
 
 /** why a server tab refuses this command, or null */
 export const serverTabCommandRefusal = (command: Command): string | null => {
-  const type = String(command?.type ?? "");
+  const type = typeof command?.type === "string" ? command.type : "";
   if (NEVER.has(type)) {
     return `"${type}" needs the user's open Kurviq tab`;
   }

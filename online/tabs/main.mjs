@@ -8,7 +8,7 @@ import { startProxy, startTabs } from "./src/services.mjs";
 
 const role = process.argv[2] === "proxy" ? "proxy" : "tabs";
 
-const run = async () => {
+try {
   const service = role === "proxy" ? await startProxy(proxyConfig()) : await startTabs(tabsConfig());
   const stop = () => {
     service.close().then(
@@ -18,10 +18,8 @@ const run = async () => {
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-};
-
-run().catch((error) => {
+} catch (error) {
   // settings errors name only the setting, never its value
   console.error(`[${role === "proxy" ? "tabs-proxy" : "tabs"}] cannot start: ${error?.message ?? error}`);
   process.exit(1);
-});
+}

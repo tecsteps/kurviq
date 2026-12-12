@@ -194,7 +194,8 @@ const cloudImageRefusal = (mimeType: string, bytes: Uint8Array) => {
   return null;
 };
 
-export const handleUpload = async (request: Request, hub: PairingHub, access: AgentAccess | null, tabs?: ServerTabs, app = "Kurviq") => {
+/** an upload's request refused before its body is read (method, address, server tab); null: go on */
+const uploadGateRefusal = async (request: Request, hub: PairingHub, access: AgentAccess | null, tabs: ServerTabs | undefined, app: string) => {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
   }
@@ -211,19 +212,37 @@ export const handleUpload = async (request: Request, hub: PairingHub, access: Ag
       return jsonAnswer(503, { error: serverTabText(started, app), retry: true });
     }
   }
-  // the upload and the command it makes go to one tab
-  const pin: RequestPin = {};
+  return null;
+};
+
+/** an upload's body, read only up to the limit, or the answer that refuses it */
+const readUploadBody = async (request: Request): Promise<{ bytes: Uint8Array } | { refused: Response }> => {
   if (Number(request.headers.get("Content-Length") || 0) > MAX_UPLOAD_BYTES) {
-    return jsonAnswer(413, { error: `At most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB per image (use JPEG or WebP for photos)` });
+    return { refused: jsonAnswer(413, { error: `At most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB per image (use JPEG or WebP for photos)` }) };
   }
   // read only up to the limit, whatever Content-Length said (a chunked body has none)
   const bytes = await readLimitedBytes(request.body, MAX_UPLOAD_BYTES);
   if (!bytes) {
-    return jsonAnswer(413, { error: `At most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB per image` });
+    return { refused: jsonAnswer(413, { error: `At most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB per image` }) };
   }
   if (!bytes.length) {
-    return jsonAnswer(400, { error: "Empty body: send the image file as the request body (curl --data-binary @image.png)" });
+    return { refused: jsonAnswer(400, { error: "Empty body: send the image file as the request body (curl --data-binary @image.png)" }) };
   }
+  return { bytes };
+};
+
+export const handleUpload = async (request: Request, hub: PairingHub, access: AgentAccess | null, tabs?: ServerTabs, app = "Kurviq") => {
+  const gate = await uploadGateRefusal(request, hub, access, tabs, app);
+  if (gate || !access) {
+    return gate ?? jsonAnswer(404, { error: "Unknown or expired upload address: read_me has the current one" });
+  }
+  // the upload and the command it makes go to one tab
+  const pin: RequestPin = {};
+  const read = await readUploadBody(request);
+  if ("refused" in read) {
+    return read.refused;
+  }
+  const { bytes } = read;
   const id = Buffer.from(await crypto.subtle.digest("SHA-1", bytes as unknown as ArrayBuffer)).toString("hex"); // NOSONAR S4790: Excalidraw content identifier only, not authentication or integrity verification
   const first = bytes.find((byte) => byte !== 0x20 && byte !== 0x0a && byte !== 0x0d && byte !== 0x09);
   if (first === 0x7b || first === 0x5b) {

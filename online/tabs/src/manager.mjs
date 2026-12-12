@@ -151,7 +151,7 @@ export const createTabManager = ({ launch, origin, max, navigationTimeoutMs = 20
 
   /** closes every server tab (the app does this when it starts: its hub is empty then) */
   const closeAll = () => {
-    for (const [id, entry] of [...tabs]) drop(id, entry);
+    for (const [id, entry] of [...tabs]) drop(id, entry); // NOSONAR S7747: a copy, drop() deletes from this map
   };
 
   /** starts Chromium at service start (retries in the background if it fails) */

@@ -14,7 +14,7 @@ import type { EdgeUser } from "../server/src/edge";
 import type { ServerStateEnv } from "./serverState";
 
 /** the cookie's names: __Host-kqs (https), kqs (a local http:// dev server, where wrangler may hand the Worker kurviq.com's address) */
-const COOKIE_NAMES = ["__Host-kqs", "kqs"];
+const COOKIE_NAMES = new Set(["__Host-kqs", "kqs"]);
 
 /** the server tab's token a request carries (its cookie), or null */
 export const serverTabToken = (request: Request) => {
@@ -22,7 +22,7 @@ export const serverTabToken = (request: Request) => {
     const at = part.indexOf("=");
     const name = part.slice(0, at).trim();
     const value = part.slice(at + 1).trim();
-    if (at > 0 && COOKIE_NAMES.includes(name) && SERVER_TAB_TOKEN_RE.test(value)) {
+    if (at > 0 && COOKIE_NAMES.has(name) && SERVER_TAB_TOKEN_RE.test(value)) {
       return value;
     }
   }

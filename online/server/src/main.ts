@@ -40,6 +40,7 @@ import { initStats } from "./stats";
 import { importD1Cli } from "./d1Import";
 import { startRetention } from "./retention";
 
+import type { IncomingMessage as Req, ServerResponse as Res } from "node:http";
 import type { AccountCtx } from "./account";
 import type { Conn } from "./room/room";
 import type { SharingCtx } from "./sharing";
@@ -167,6 +168,40 @@ if (process.argv.includes("--backup")) {
       },
     });
 
+  /** an identified request to its route; false: no route took it */
+  const route = async (id: NonNullable<Awaited<ReturnType<typeof identityOf>>>, req: Req, res: Res, url: URL) => {
+    if (isServerTab(id.user)) {
+      // a server tab: only the routes of its table, its session alive now, only the scene API
+      checkServerTabRequest(id, { method: req.method ?? "GET", url });
+      return handleApi(ctx, id, req, res, url);
+    }
+    if (await handleServerState(stateCtx, id, req, res, url)) {
+      return true;
+    }
+    return (
+      (await backupRoute(id, req, res, url)) ||
+      (await handleAccount(accountCtx, id, req, res, url)) ||
+      (await handleAgentsApi(agentsCtx, id, req, res, url)) ||
+      (await handleImport(ctx, id, req, res, url)) ||
+      (await handleSharing(ctx, id, req, res, url)) ||
+      (await handleApi(ctx, id, req, res, url))
+    );
+  };
+
+  /** a request's error as its answer (unexpected ones logged) */
+  const answerError = (req: Req, res: Res, url: URL, error: unknown) => {
+    if (error instanceof HttpError) {
+      json(res, error.status, { error: error.message, ...error.extra });
+      return;
+    }
+    console.error(`[server] ${logSafe(req.method, 10)} ${logSafe(redactCredentials(url.pathname), 300)}: ${logSafe(redactCredentials(String((error as Error).stack ?? error)))}`);
+    if (res.headersSent) {
+      res.end();
+    } else {
+      json(res, 500, { error: "Something went wrong on Kurviq's server" });
+    }
+  };
+
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://kurviq"); // NOSONAR S5332: a parsing base for the request path only, no request is made
     try {
@@ -179,38 +214,11 @@ if (process.argv.includes("--backup")) {
       if (!id) {
         throw new HttpError(401, "Requests come through kurviq.com only");
       }
-      if (isServerTab(id.user)) {
-        // a server tab: only the routes of its table, its session alive now, only the scene API
-        checkServerTabRequest(id, { method: req.method ?? "GET", url });
-        if (!(await handleApi(ctx, id, req, res, url))) {
-          throw new HttpError(404, "Not found");
-        }
-        return;
-      }
-      if (await handleServerState(stateCtx, id, req, res, url)) {
-        return;
-      }
-      if (
-        !(await backupRoute(id, req, res, url)) &&
-        !(await handleAccount(accountCtx, id, req, res, url)) &&
-        !(await handleAgentsApi(agentsCtx, id, req, res, url)) &&
-        !(await handleImport(ctx, id, req, res, url)) &&
-        !(await handleSharing(ctx, id, req, res, url)) &&
-        !(await handleApi(ctx, id, req, res, url))
-      ) {
+      if (!(await route(id, req, res, url))) {
         throw new HttpError(404, "Not found");
       }
     } catch (error) {
-      if (error instanceof HttpError) {
-        json(res, error.status, { error: error.message, ...error.extra });
-      } else {
-        console.error(`[server] ${logSafe(req.method, 10)} ${logSafe(redactCredentials(url.pathname), 300)}: ${logSafe(redactCredentials(String((error as Error).stack ?? error)))}`);
-        if (!res.headersSent) {
-          json(res, 500, { error: "Something went wrong on Kurviq's server" });
-        } else {
-          res.end();
-        }
-      }
+      answerError(req, res, url, error);
     }
   });
 

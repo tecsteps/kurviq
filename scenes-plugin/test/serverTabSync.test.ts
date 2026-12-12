@@ -21,7 +21,7 @@ describe("the server tab's controller", () => {
     harness.window.fire("online");
     harness.window.fire("focus");
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(harness.drive.calls.length).toBe(before);
+    expect(harness.drive.calls).toHaveLength(before);
     // nothing of the home came into the browser
     expect(harness.controller.getState().list.some((item: { name: string | null }) => item.name === "Elsewhere")).toBe(false);
   });

@@ -18,7 +18,12 @@ LABEL org.kurviq.image="tabs"
 RUN echo "apt week: ${APT_WEEK}" \
   && apt-get update \
   && apt-get upgrade -y \
-  && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fonts-liberation \
+  && apt-get install -y --no-install-recommends \
+    chromium \
+    fonts-liberation \
+    fonts-noto-cjk \
+    fonts-noto-color-emoji \
+    fonts-noto-core \
   && fc-cache -f \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*

@@ -141,10 +141,18 @@ const headerOf = (headers: Record<string, string> | undefined, name: string) => 
   return key === undefined ? undefined : headers[key];
 };
 
+/** a request's method: GET when not given, nothing (refused) when not a string */
+const methodOf = (method: unknown) => {
+  if (method === undefined || method === null) {
+    return "GET";
+  }
+  return typeof method === "string" ? method.toUpperCase() : "";
+};
+
 /** the scenes API requests a server tab serves: reads, new scenes (never a replace), rename, trash */
 const httpRefusal = (request: HttpRequest | undefined): string | null => {
-  const method = String(request?.method ?? "GET").toUpperCase();
-  const path = String(request?.path ?? "");
+  const method = methodOf(request?.method);
+  const path = typeof request?.path === "string" ? request.path : "";
   if (!path.startsWith("/api/scenes")) {
     return "Not a scenes request.";
   }
@@ -169,7 +177,7 @@ const renderRefusal = (command: { sceneName?: unknown; scene?: unknown; conflict
 /** why a server tab refuses this command (null: it runs it) */
 export const serverTabRefusal = (command: unknown): string | null => {
   const given = (command && typeof command === "object" ? command : {}) as { type?: unknown; open?: unknown; replace?: unknown; request?: HttpRequest };
-  const type = String(given.type ?? "");
+  const type = typeof given.type === "string" ? given.type : "";
   if (given.open === true) {
     return `open: true ${NEEDS_TAB}.`;
   }

@@ -21,7 +21,8 @@ profiles="$(sed -n 's/^COMPOSE_PROFILES=//p' .env 2>/dev/null | tail -n 1 | tr -
 tabs_on() { case ",$profiles," in *,tabs,*) return 0 ;; *) return 1 ;; esac; }
 
 build_tabs() { # $1 = commit; the image of the commit's online/tabs, apt layer fresh per week
-  docker build --quiet --build-arg APT_WEEK="$week" -f "src/online/tabs/Dockerfile" -t "kurviq-tabs:$1" src/online/tabs >/dev/null
+  local commit="$1"
+  docker build --quiet --build-arg APT_WEEK="$week" -f "src/online/tabs/Dockerfile" -t "kurviq-tabs:$commit" src/online/tabs >/dev/null
 }
 
 [ -d src/.git ] || git clone --quiet --filter=blob:none --no-checkout "$REPO" src
