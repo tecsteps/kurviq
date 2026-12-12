@@ -51,7 +51,7 @@ log, 2026-12-11).
 | Worker secrets (`wrangler secret put`) | `EDGE_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `CLOUD_OWNERS` (emails, comma separated) |
 | `/opt/kurviq/.env`, optional (not secret) | `GOOGLE_API_BASE`: where the Drive import asks Google who owns a file (default `https://www.googleapis.com`, right for production; local tests: `http://localhost:8790/fake-google`). The import sends the user's Google access token per request (`X-Google-Token`); it is never stored or logged |
 | `/opt/kurviq/.env`, the Drive backup | `DRIVE_TOKEN_KEY` (base64 of 32 random bytes: `openssl rand -base64 32`; app and jobs seal / open the Google refresh tokens of users who turned the backup on), `GOOGLE_CLIENT_SECRET` (the Worker's OAuth client secret, jobs only: they refresh the access tokens). `GOOGLE_CLIENT_ID` defaults to the public id in `online/google.json`. Without `DRIVE_TOKEN_KEY` the backup can't be turned on; without the client secret the jobs don't run it |
-| `/opt/kurviq/.env`, server tabs | `TABS_SECRET` (`openssl rand -hex 32`; app and tabs share it: the bearer of the tabs' control API), `COMPOSE_PROFILES=tabs` (turns the services on), `SERVER_TAB` (`off` / `owner` / `on`), `SERVER_TAB_OWNERS` (emails for `owner`, comma separated), optional `SERVER_TAB_MAX` / `TABS_MAX` (default 2). See "Server tabs" |
+| `/opt/kurviq/.env`, server tabs | `TABS_SECRET` (`openssl rand -hex 32`; app and tabs share it: the bearer of the tabs' control API), `COMPOSE_PROFILES=tabs` (turns the services on), `SERVER_TAB` (`off` / `owner` / `on`), `SERVER_TAB_OWNERS` (emails for `owner`, comma separated), `SERVER_TAB_MAX=6` (default 2; `TABS_MAX` follows it). See "Server tabs" |
 | GitHub secret | `KURVIQ_BACKUP_AGE_IDENTITY` (restore drill) |
 | password manager | the age identity (`AGE-SECRET-KEY-…`): **without it no backup can be read** |
 | repo `.env` (local, never committed) | copies of all of the above as `KURVIQ_*` |
@@ -426,7 +426,7 @@ Noto / CJK / colour-emoji / Liberation fonts):
   Chromium's headless one plus ` KurviqServerTab` (not counted in the
   statistics). It logs counts and error kinds only, never cookies, URLs,
   emails or scene data. Only on the network `tabs` (`internal: true`: no
-  gateway, no internet, no host, no metadata service). Limits: 2 GB, 1.5 CPUs,
+  gateway, no internet, no host, no metadata service). Limits: 3 GB, 2 CPUs,
   `cpu_shares` 256 (app and db win under load), `/dev/shm` 512 MB, `/tmp` a
   512 MB tmpfs (inside the memory limit), read-only root fs, no capabilities,
   `no-new-privileges`, no core dumps, `init`. **Chromium's sandbox stays on**:
@@ -500,7 +500,7 @@ announcements (DSA); for an urgent fix, `rm /opt/kurviq/tabs-week` and run the
 deploy script.
 
 **Monitoring**: `docker stats --no-stream` (`tabs` should stay well below
-2 GB with 2 tabs; `app` and `db` must not lose CPU), the health call above
+3 GB with 6 tabs (measured 2026-12-12: 1.75 GB with 6 busy tabs, one on a 3,000-element scene; CPU is the limit: at the cap, 5 tabs starting at once took 21 s each); `app` and `db` must not lose CPU), the health call above
 (`tabs` = open server tabs), `docker compose logs tabs tabs-proxy` (tab
 start failures, browser restarts, proxy refusals by reason). A refused
 `address` or `not-allowed` count that grows means a page tried to leave the

@@ -144,9 +144,9 @@ services:
       core: 0
     pids_limit: 512
     stop_grace_period: 10s
-    mem_limit: 2g
-    memswap_limit: 2g
-    cpus: 1.5
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2.0
     # app and db win under load (default 1024)
     cpu_shares: 256
     healthcheck:
