@@ -144,7 +144,7 @@ ok((await peopleIn(O)).filter((p) => !p.username.includes(" · agent")).length =
 ok(await until(E, () => !!window.__agentCommand), "editor: the local agent path is there");
 const edit = await E.evaluate((run) => window.__agentCommand({ type: "edit", requestId: `presence-${run}`, add: [{ type: "rectangle", id: "agentrect", x: 300, y: 250, width: 200, height: 100 }] }), RUN);
 ok(edit?.ok === true, "the agent's edit through the editor's tab", edit?.error);
-const working = (page) => until(page, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && / · agent working here$/.test(c.username ?? "") && String(c.avatarUrl).startsWith("data:image/svg+xml,")), undefined, 100);
+const working = (page) => until(page, () => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && (c.username ?? "").endsWith(" · agent working here") && String(c.avatarUrl).startsWith("data:image/svg+xml,")), undefined, 100);
 ok(await working(O), "the owner sees the editor marked \"agent working here\" with the robot badge", await peopleIn(O));
 ok((await peopleIn(O)).some((p) => p.username.endsWith(` · ${editorDomain} · agent working here`)), "…with the account", await peopleIn(O));
 ok(await working(L), "the link viewer sees the marker too (name only)", await peopleIn(L));
@@ -179,7 +179,7 @@ ok(/Switch account/.test(text) && /Go to my scenes/.test(text), "it offers Switc
 await sleep(1_500);
 ok(new URL(S.url()).pathname === LINK, "the URL stays the link", S.url());
 ok(!seen.some((line) => line.startsWith("200") && (line === `200 /api/scenes/${sceneId}` || line.endsWith(`/${sceneId}/public`))), "nothing of the scene was read", seen.filter((l) => l.includes(sceneId)));
-ok(seen.some((line) => line === `404 /api/scenes/${sceneId}/members`), "the server answered 404 (no name)", seen.filter((l) => l.includes(sceneId)));
+ok(seen.includes(`404 /api/scenes/${sceneId}/members`), "the server answered 404 (no name)", seen.filter((l) => l.includes(sceneId)));
 await S.screenshot({ path: `${SHOTS}/no-access-dialog.png` });
 await S.reload({ waitUntil: "domcontentloaded" });
 ok(await dialog(), "a reload shows the same");

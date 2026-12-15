@@ -129,7 +129,7 @@ ok(!!shown?.pointer && Math.abs(shown.pointer.x - 500) < 2 && Math.abs(shown.poi
 ok(shown?.selected.includes("agent1"), "the element it changed is highlighted", shown?.selected);
 ok(await until(B, () => /Agent \(for /.test(document.querySelector(".kq-agent-glow__tag")?.textContent ?? ""), undefined, 30), "B shows the agent glow with its name");
 ok((await agentsIn(A)).length === 0, "A doesn't show its own agent as someone else");
-ok(/^data:image\/svg\+xml,/.test(shown?.avatarUrl ?? ""), "the agent has a picture of its own, an inline SVG (no request)", shown?.avatarUrl?.slice(0, 40));
+ok((shown?.avatarUrl ?? "").startsWith("data:image/svg+xml,"), "the agent has a picture of its own, an inline SVG (no request)", shown?.avatarUrl?.slice(0, 40));
 /** the person collaborators (not agents) of a tab, as it shows them */
 const peopleIn = (page) =>
   page.evaluate(() =>
@@ -139,7 +139,7 @@ const peopleIn = (page) =>
   );
 const DOMAIN = ACCOUNT.split("@")[1];
 ok(await until(B, (label) => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.username?.endsWith(label)), ` · ${DOMAIN} · agent working here`, 50), "B marks A's tab: \"<name> · <account> · agent working here\"", await peopleIn(B));
-ok((await peopleIn(B)).some((p) => p.username.endsWith("agent working here") && /^data:image\/svg\+xml,/.test(p.avatarUrl ?? "")), "A's avatar in B has the robot badge", await peopleIn(B));
+ok((await peopleIn(B)).some((p) => p.username.endsWith("agent working here") && (p.avatarUrl ?? "").startsWith("data:image/svg+xml,")), "A's avatar in B has the robot badge", await peopleIn(B));
 ok((await peopleIn(A)).every((p) => p.username.endsWith(` · ${DOMAIN}`)), "A shows B (no agent there) with the account only (both owner: may see accounts)", await peopleIn(A));
 await B.screenshot({ path: `${SHOTS}/agent-working-here.png` });
 const agentVersion = await A.evaluate(async (id) => (await (await fetch(`/api/scenes/${id}/agent-version`)).json()).version, sceneId);

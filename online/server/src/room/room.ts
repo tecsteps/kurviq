@@ -46,9 +46,9 @@ export const seesAccounts = (entry: Role | null | undefined) => atLeast(entry, "
 
 /** the domain of an email address (lowercased; null: not an address) */
 export const accountOf = (email: string | null | undefined): string | null => {
-  const text = email ?? "";
-  const at = text.lastIndexOf("@");
-  const domain = at > 0 ? text.slice(at + 1).trim().toLowerCase() : "";
+  if (!email) return null;
+  const at = email.lastIndexOf("@");
+  const domain = at > 0 ? email.slice(at + 1).trim().toLowerCase() : "";
   return /^[a-z0-9.-]{1,190}$/.test(domain) ? domain : null;
 };
 
