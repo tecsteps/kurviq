@@ -4,7 +4,9 @@
 //     "edit", as the MCP sends it): B sees the agent as a collaborator of its own
 //     ("Agent (for …)"), with a cursor and the changed element highlighted, and the glow's tag;
 //     A doesn't show its own agent as someone else; the server stored the edit as an agent's
-//     (agent-version); a few seconds later the agent is gone from B; a user's edit shows no agent;
+//     (agent-version); its picture is an inline robot; A's own avatar in B reads "<name> · <account>
+//     · agent working here" with the robot badge; about 30 s later the agent is gone from B (its
+//     highlight after a few seconds); a user's edit shows no agent;
 //   2b edit_scene by name ("scene-edit", as the remote MCP sends it) of the scene open and live in
 //     A: the live way too (B sees the agent of A's connection, the result's version is the room's
 //     seq the server stored as the agent's);
@@ -27,6 +29,10 @@ const STRANGER = `stranger${RUN}@example.test`;
 const NAME = `Agent board ${RUN}`;
 const SHORT = `agent-board-${RUN}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** polls (× 100 ms) until an agent is gone: it shows 30 s after its last change (livePresence.ts AGENT_PRESENCE_MS) */
+const AGONE = 400;
+/** screenshots of the new states go here (SHOTS; default: the scratch folder) */
+const SHOTS = process.env.SHOTS || "/tmp";
 let failed = 0;
 const ok = (cond, what, extra) => {
   const detail = extra === undefined ? "" : " " + JSON.stringify(extra).slice(0, 400);
@@ -85,7 +91,7 @@ const agentsIn = (page) =>
   page.evaluate(() =>
     [...window.__scenes.getApi().getAppState().collaborators.entries()]
       .filter(([key]) => key.endsWith(":agent"))
-      .map(([key, c]) => ({ key, username: c.username, pointer: c.pointer ?? null, selected: Object.keys(c.selectedElementIds ?? {}) })),
+      .map(([key, c]) => ({ key, username: c.username, avatarUrl: c.avatarUrl ?? null, pointer: c.pointer ?? null, selected: Object.keys(c.selectedElementIds ?? {}) })),
   );
 
 // 1. two devices of one account, both live in one scene
@@ -123,10 +129,25 @@ ok(!!shown?.pointer && Math.abs(shown.pointer.x - 500) < 2 && Math.abs(shown.poi
 ok(shown?.selected.includes("agent1"), "the element it changed is highlighted", shown?.selected);
 ok(await until(B, () => /Agent \(for /.test(document.querySelector(".kq-agent-glow__tag")?.textContent ?? ""), undefined, 30), "B shows the agent glow with its name");
 ok((await agentsIn(A)).length === 0, "A doesn't show its own agent as someone else");
+ok(/^data:image\/svg\+xml,/.test(shown?.avatarUrl ?? ""), "the agent has a picture of its own, an inline SVG (no request)", shown?.avatarUrl?.slice(0, 40));
+/** the person collaborators (not agents) of a tab, as it shows them */
+const peopleIn = (page) =>
+  page.evaluate(() =>
+    [...window.__scenes.getApi().getAppState().collaborators.entries()]
+      .filter(([key, c]) => !key.endsWith(":agent") && !c.isCurrentUser)
+      .map(([key, c]) => ({ key, username: c.username, avatarUrl: c.avatarUrl ?? null })),
+  );
+const DOMAIN = ACCOUNT.split("@")[1];
+ok(await until(B, (label) => [...window.__scenes.getApi().getAppState().collaborators.values()].some((c) => !c.isCurrentUser && c.username?.endsWith(label)), ` · ${DOMAIN} · agent working here`, 50), "B marks A's tab: \"<name> · <account> · agent working here\"", await peopleIn(B));
+ok((await peopleIn(B)).some((p) => p.username.endsWith("agent working here") && /^data:image\/svg\+xml,/.test(p.avatarUrl ?? "")), "A's avatar in B has the robot badge", await peopleIn(B));
+ok((await peopleIn(A)).every((p) => p.username.endsWith(` · ${DOMAIN}`)), "A shows B (no agent there) with the account only (both owner: may see accounts)", await peopleIn(A));
+await B.screenshot({ path: `${SHOTS}/agent-working-here.png` });
 const agentVersion = await A.evaluate(async (id) => (await (await fetch(`/api/scenes/${id}/agent-version`)).json()).version, sceneId);
 ok(!!agentVersion?.version && Date.parse(agentVersion.at) >= editedAt - 5_000, "the server stored the edit as an agent's", agentVersion);
-ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "the agent is gone from B a few seconds after its last change");
-ok(Date.now() - editedAt < 9_000 + 3_000, "within a few seconds", Date.now() - editedAt);
+ok(await until(B, () => [...window.__scenes.getApi().getAppState().collaborators.entries()].some(([key, c]) => key.endsWith(":agent") && !Object.keys(c.selectedElementIds ?? {}).length), undefined, 90), "its highlight goes after a few seconds, the agent stays");
+ok(Date.now() - editedAt < 25_000, "the agent is still there", Date.now() - editedAt);
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, AGONE), "the agent is gone from B about 30 s after its last change");
+ok(Date.now() - editedAt < 30_000 + 6_000, "within about 30 s", Date.now() - editedAt);
 await draw(A, [rect("user1", 800)]);
 ok(await until(B, () => window.__scenes.getApi().getSceneElements().some((el) => el.id === "user1")), "B shows A's own next edit");
 await sleep(300);
@@ -139,7 +160,7 @@ const agentShown = (page, element, rest) =>
       ([key, c]) => key.endsWith(":agent") && key.startsWith("api-") === rest && !!c.selectedElementIds?.[element],
     ), [element, rest], 50);
 const agentVersionOf = (page) => page.evaluate(async (id) => (await (await fetch(`/api/scenes/${id}/agent-version`)).json()).version, sceneId);
-ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "no agent shown before the next edit");
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, AGONE), "no agent shown before the next edit");
 
 // 2b. edit_scene by name, the scene open and live in A: through the room as well
 const named = await agent(A, { type: "scene-edit", name: NAME, requestId: `named-${RUN}`, add: [{ type: "rectangle", id: "agent2", x: 700, y: 300, width: 100, height: 100 }] });
@@ -153,7 +174,7 @@ const namedVersion = await agentVersionOf(A);
 ok(!!named?.result?.md5 && namedVersion?.version === named.result.md5, "its version is the room's seq, stored as the agent's", { md5: named?.result?.md5, namedVersion });
 const again = await agent(A, { type: "scene-edit", name: NAME, requestId: `named-${RUN}`, add: [{ type: "rectangle", id: "agent2", x: 700, y: 300, width: 100, height: 100 }] });
 ok(again?.ok === true && !!again.result?.alreadyApplied, "sent again with its requestId: not applied twice", again?.result?.alreadyApplied ?? again?.error);
-ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "the agent is gone from B again");
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, AGONE), "the agent is gone from B again");
 
 // 2c. edit_scene by name of a scene not open in A: saved through the REST API, the room still shows the agent
 const ELSEWHERE = `Elsewhere ${RUN}`;
@@ -166,7 +187,7 @@ ok(await agentShown(B, "agent3", true), "B shows the agent of the REST save, its
 const restShown = (await agentsIn(B)).find((shown) => shown.key.startsWith("api-"));
 ok(/^Agent \(for .+\)$/.test(restShown?.username ?? "") && !!restShown?.pointer, "named after the account, with a cursor", restShown);
 ok((await agentVersionOf(B))?.version === rest?.result?.md5, "the REST save is the agent's version", rest?.result?.md5);
-ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, 90), "and gone a few seconds later");
+ok(await until(B, () => ![...window.__scenes.getApi().getAppState().collaborators.keys()].some((key) => key.endsWith(":agent")), undefined, AGONE), "and gone a few seconds later");
 await A.goto(`${BASE}/${encodeURIComponent(NAME)}`, { waitUntil: "domcontentloaded" });
 ok(await ready(A), "A back in the scene");
 

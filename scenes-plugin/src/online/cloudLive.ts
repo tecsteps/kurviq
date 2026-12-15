@@ -56,9 +56,10 @@ import { currentSpace } from "../storage";
 
 import { showAgentChange } from "../agentGlow";
 
+import { agentActivity } from "./agentActivity";
 import { checkConnection, connection } from "./drive";
 import { LANDED_KNOWN_MS, LiveDoc, applyHeld, flatDoc, foreignCopyFix, heldDraws, heldEdits, heldLeft, previewElements, savedToRestore, sceneWithHeld, startLive, updateMessages } from "./liveDoc";
-import { FINAL_CLOSE, LatestEvery, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, followView, gestureIds, liveUrl, missingFiles, viewportChange, viewportOf } from "./livePresence";
+import { FINAL_CLOSE, LatestEvery, RateBudget, agentPresenceOf, backoff, byIndex, collaboratorsOf, expiredAgents, fadeHighlights, followView, gestureIds, liveUrl, missingFiles, stateMessage, viewportChange, viewportOf } from "./livePresence";
 
 import type { LiveFlush } from "../controller";
 import type { HomeLive } from "../homes/types";
@@ -449,7 +450,8 @@ class Session {
   readonly fetching = new Set<string>();
   lastSelection = "";
   lastViewport: RoomViewport | null = null;
-  lastState: IdleState | null = null;
+  /** the state last sent (idle state and whether an agent works here: stateMessage's key) */
+  lastState: string | null = null;
   /** the socket closed because the tab was hidden long: it opens again when shown */
   paused = false;
   status: LiveStatus = "connecting";
@@ -532,6 +534,8 @@ class CloudLive implements HomeLive {
     add: (name: string) => writeRecord(COPYING_KEY(name), { tab: tabId ?? UNKNOWN_WRITER, seq: null, at: Date.now() }),
     delete: (name: string) => localStorage.removeItem(COPYING_KEY(name)),
   };
+  /** whether the collaborators last shown had this tab's own agent marker */
+  private shownWorking = false;
   /** the open tabs as last looked up (null: no Web Locks) */
   private openCache: Set<string> | null = null;
   private heldSavedAt = 0;
@@ -573,6 +577,7 @@ class CloudLive implements HomeLive {
       scenesController.subscribe(() => this.follow());
       connection.subscribe(() => this.follow());
       commentStore.subscribe(this.onCommentsChange);
+      agentActivity.subscribe(this.onAgentWork);
       window.addEventListener("pointermove", this.onPointerMove, { passive: true });
       document.addEventListener("pointerleave", this.onPointerLeave);
       document.addEventListener("visibilitychange", this.onVisibility);
@@ -1494,13 +1499,14 @@ class CloudLive implements HomeLive {
     }
   }
 
-  /** agents whose time is up (or whose tab left) go */
+  /** agents whose time is up (or whose tab left) go, their highlights before them; this tab's own agent marker when its time is up */
   private dropAgents(s: Session, gone: string | null = null) {
     const expired = expiredAgents(s.agents, Date.now(), gone);
     for (const id of expired) {
       s.agents.delete(id);
     }
-    if (expired.length) {
+    const faded = fadeHighlights(s.agents.values(), Date.now());
+    if (expired.length || faded || this.shownWorking !== agentActivity.working()) {
       this.showCollaborators(s);
     }
   }
@@ -2105,6 +2111,9 @@ class CloudLive implements HomeLive {
     if (typeof update.state === "string") {
       state.state = update.state as IdleState;
     }
+    if (typeof update.agent === "boolean") {
+      state.agent = update.agent;
+    }
     if (update.viewport) {
       state.viewport = update.viewport as RoomViewport;
       if (this.followStore.get()?.socketId === from) {
@@ -2168,7 +2177,8 @@ class CloudLive implements HomeLive {
       return;
     }
     const others = [...s.people.values()].filter((state) => state.person.id !== s.me?.id);
-    const collaborators = others.length || s.agents.size ? collaboratorsOf(s.me, others, this.idleState(), s.agents.values()) : new Map();
+    this.shownWorking = agentActivity.working();
+    const collaborators = others.length || s.agents.size ? collaboratorsOf(s.me, others, this.idleState(), s.agents.values(), this.shownWorking) : new Map();
     api.updateScene({ collaborators: collaborators as any, captureUpdate: CaptureUpdateAction.NEVER });
     this.publish();
   }
@@ -2238,9 +2248,9 @@ class CloudLive implements HomeLive {
     if (!s.joined || !s.hasOthers()) {
       return;
     }
-    const state = this.idleState();
-    if (state !== s.lastState && s.sendPresence({ t: "state", s: state })) {
-      s.lastState = state;
+    const { message, key } = stateMessage(this.idleState(), agentActivity.working());
+    if (key !== s.lastState && s.sendPresence(message)) {
+      s.lastState = key;
     }
   }
 
@@ -2273,10 +2283,21 @@ class CloudLive implements HomeLive {
     }
   };
 
+  /** an agent's command ran in this tab: the others learn it (once, the state's key changes), this tab's own avatar shows it */
+  private readonly onAgentWork = () => {
+    const s = this.session;
+    if (s) {
+      this.sendState(s);
+      if (this.shownWorking !== agentActivity.working()) {
+        this.showCollaborators(s);
+      }
+    }
+  };
+
   private readonly onInput = () => {
     this.lastInputAt = Date.now();
     const s = this.session;
-    if (s && s.lastState !== "active") {
+    if (s && !s.lastState?.startsWith("active")) {
       this.sendState(s);
     }
   };

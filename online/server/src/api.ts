@@ -46,7 +46,6 @@ import {
   historyOf,
   opsSince,
   ownSceneByName,
-  roleOf,
   sceneById,
   scenesOf,
   loadState,
@@ -285,7 +284,8 @@ const refreshRolesNow = async (ctx: Ctx, sceneId: string) => {
   const scene = await sceneById(ctx.sql, sceneId);
   // tabs in the room and tabs joining it; a socket that hasn't said hello yet reads its access when it does (./room/room.ts join)
   for (const userId of room.userIds()) {
-    room.setRole(userId, scene && !scene.trashed_at ? await roleOf(ctx.sql, scene, userId) : null); // NOSONAR S9382: few people per scene
+    const { role, entry } = scene && !scene.trashed_at ? await accessOf(ctx.sql, scene, userId) : { role: null, entry: null }; // NOSONAR S9382: few people per scene
+    room.setRole(userId, role, entry);
   }
 };
 

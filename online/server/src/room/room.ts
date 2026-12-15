@@ -22,10 +22,41 @@ export const PROTOCOL = 1;
 /** the oldest protocol a tab may still speak (an old PWA bundle older than this is asked to reload) */
 export const OLDEST_PROTOCOL = 1;
 
-/** what a tab tells the others without storing it */
-export type PresenceKind = "pointer" | "selection" | "state" | "preview" | "viewport";
+/**
+ * What a tab tells the others without storing it. "agent": whether an agent
+ * worked through this tab in the last minutes (a boolean that comes with the
+ * tab's "state" message, ../live.ts presenceOf; checked as msg.state).
+ */
+export type PresenceKind = "pointer" | "selection" | "state" | "preview" | "viewport" | "agent";
 
 export type Person = { id: string; userId: string; name: string; avatar: string | null; color: string; role: Role };
+
+/** a person as one tab gets them: `account` (the domain of their email) only for those who may see members' emails (`seesAccounts`) */
+export type PersonView = Person & { account?: string };
+
+/**
+ * Who sees the others' accounts (the domain of their email, e.g. "Fabian
+ * Wesner · enstoke.com", so two accounts of one person can be told apart):
+ * those who see the people added with their email addresses in the share
+ * dialog anyway (../sharing.ts sharingOf: the owner, and people added with
+ * Can edit by their own entry). Through the link alone (any role), or added
+ * with view / comment, a person sees names and pictures only.
+ */
+export const seesAccounts = (entry: Role | null | undefined) => atLeast(entry, "write");
+
+/** the domain of an email address (lowercased; null: not an address) */
+export const accountOf = (email: string | null | undefined): string | null => {
+  const text = email ?? "";
+  const at = text.lastIndexOf("@");
+  const domain = at > 0 ? text.slice(at + 1).trim().toLowerCase() : "";
+  return /^[a-z0-9.-]{1,190}$/.test(domain) ? domain : null;
+};
+
+/** `other` as the tab `viewer` gets them (its account only when the viewer may see it) */
+export const personFor = (viewer: Pick<Conn, "seesAccounts">, other: Pick<Conn, "person" | "email">): PersonView => {
+  const account = viewer.seesAccounts ? accountOf(other.email) : null;
+  return account ? { ...other.person, account } : other.person;
+};
 
 export interface Conn {
   readonly id: string;
@@ -36,6 +67,8 @@ export interface Conn {
   readonly signedInAt?: number;
   /** the session the socket was opened with (SERVER_STATE on): signed out on that device, the tab is refused like after "sign out everywhere" */
   readonly sid?: string;
+  /** this tab gets the others' accounts (`seesAccounts` of its own entry; set by the room when it joins and when its access changes) */
+  seesAccounts?: boolean;
   /**
    * A message to the tab. `frame`: the same message as JSON, serialized once
    * for several tabs (a broadcast, a presence tick): sent as it is.
@@ -135,7 +168,7 @@ export interface RoomStore {
    * tab's sign-in, `sid` its session; `signedOut` when it has ended since
    * (sign out everywhere, or that session signed out).
    */
-  access?(userId: string, signedInAt?: number, sid?: string): Promise<{ role: Role | null; trashed: boolean; signedOut?: boolean }>;
+  access?(userId: string, signedInAt?: number, sid?: string): Promise<{ role: Role | null; trashed: boolean; signedOut?: boolean; entry?: Role | null }>;
 }
 
 /**
@@ -406,17 +439,19 @@ export class Room {
    * Read again if it changed while it was read (`setRole`), so nothing
    * changes between the last read and the tab being in.
    */
-  private async joinRole(conn: Conn): Promise<JoinRole> {
+  private async joinRole(conn: Conn): Promise<{ role: JoinRole; entry: Role | null }> {
     if (!this.store.access) {
-      return conn.person.role;
+      return { role: conn.person.role, entry: null }; // no entry known: no accounts shown
     }
     let role: JoinRole;
+    let entry: Role | null;
     do {
       this.recheck.delete(conn.id);
       const now = await this.store.access(conn.person.userId, conn.signedInAt, conn.sid); // NOSONAR S9382: read again only when it changed meanwhile
       role = now.signedOut ? "signedOut" : now.role;
+      entry = now.entry ?? null;
     } while (this.recheck.has(conn.id));
-    return role;
+    return { role, entry };
   }
 
   /**
@@ -443,17 +478,37 @@ export class Room {
       const { elements, full } = await this.startOf(state, since);
       const landed = await this.landedOf(pending);
       // the role as it is now (removed, changed or trashed since the socket opened); then nothing awaits until the tab is in
-      const role = await this.joinRole(conn);
+      const { role, entry } = await this.joinRole(conn);
       if (this.admit(conn, role)) {
+        conn.seesAccounts = seesAccounts(entry);
         const seen = atLeast(role, "write") ? elements : withTombstones(elements);
-        conn.send({ t: "init", seq: state.seq, full, elements: seen, doc: state.doc, landed, you: conn.person, people: [...this.conns.values()].map((other) => other.person) });
+        const people = [...this.conns.values()].map((other) => personFor(conn, other));
+        conn.send({ t: "init", seq: state.seq, full, elements: seen, doc: state.doc, landed, you: personFor(conn, conn), people });
         this.conns.set(conn.id, conn);
-        this.broadcast({ t: "join", person: conn.person }, conn.id);
+        this.announce(conn);
       }
     }).finally(() => {
       this.joining.delete(conn.id);
       this.recheck.delete(conn.id);
     });
+  }
+
+  /** a tab that joined, to the others: with its account to those who see accounts (each version serialized once) */
+  private announce(joined: Conn) {
+    const frames = new Map<boolean, { message: unknown; frame: Frame }>();
+    for (const conn of this.conns.values()) {
+      if (conn.id === joined.id) {
+        continue;
+      }
+      const sees = !!conn.seesAccounts;
+      let shared = frames.get(sees);
+      if (!shared) {
+        const message = { t: "join", person: personFor(conn, joined) };
+        shared = { message, frame: frameOf(message) };
+        frames.set(sees, shared);
+      }
+      conn.send(shared.message, shared.frame);
+    }
   }
 
   /** the room has the most sockets it takes (the tab is closed and told why) */
@@ -537,7 +592,7 @@ export class Room {
     if (!conn) {
       return;
     }
-    if (!allowed({ role: conn.person.role, signedIn: true }, `msg.${kind}`)) {
+    if (!allowed({ role: conn.person.role, signedIn: true }, kind === "agent" ? "msg.state" : `msg.${kind}`)) {
       return;
     }
     if (this.conns.size < 2) {
@@ -582,8 +637,16 @@ export class Room {
     }
   }
 
-  /** someone's access changed: tell their sockets (null: removed, closed) */
-  setRole(userId: string, role: Role | null) {
+  /**
+   * someone's access changed: tell their sockets (null: removed, closed).
+   * `entry`: their role through their own entry now (undefined: not known,
+   * whether they see the others' accounts stays as it is); when that changes,
+   * they get everyone in the room again, with or without their accounts.
+   */
+  setRole(userId: string, role: Role | null, entry?: Role | null) {
+    if (role && entry !== undefined) {
+      this.setSeesAccounts(userId, seesAccounts(entry));
+    }
     for (const conn of this.joining.values()) {
       if (conn.person.userId === userId) {
         this.recheck.add(conn.id); // its join reads its access again before it is in
@@ -601,6 +664,21 @@ export class Room {
           conn.send({ t: "access", role: null });
           conn.close(4403, "You no longer have access to this scene");
           this.leave(conn.id);
+        }
+      }
+    }
+  }
+
+  /** an account's tabs now (don't) see the others' accounts: they get the others again (a join per person, as the room has them) */
+  private setSeesAccounts(userId: string, sees: boolean) {
+    for (const conn of this.conns.values()) {
+      if (conn.person.userId !== userId || !!conn.seesAccounts === sees) {
+        continue;
+      }
+      conn.seesAccounts = sees;
+      for (const other of this.conns.values()) {
+        if (other.id !== conn.id) {
+          conn.send({ t: "join", person: personFor(conn, other) });
         }
       }
     }

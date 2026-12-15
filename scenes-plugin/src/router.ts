@@ -72,6 +72,18 @@ const presentFromSearch = () => {
 const isThisSpace = (fileId: string) => !presentFromSearch().present && (sharedFileId === fileId || sharedCloudId === fileId);
 
 /**
+ * A cloud scene's link this account may not open: the dialog that says so,
+ * at the link's URL (the editor may have put its own scene's path there
+ * meanwhile). Only the name in the link is shown, never the scene's own.
+ */
+const showNoAccess = (link: string, shared: { fileId: string; name: string }, email: string) => {
+  if (`${window.location.pathname}${window.location.search}` !== link) {
+    window.history.replaceState(window.history.state, "", link);
+  }
+  publicScene.show(shared.name, { fileId: shared.fileId, noAccess: { email } });
+};
+
+/**
  * show a shared link's scene in the viewer (true), or leave it to the editor.
  * A Kurviq cloud scene's link (its id is a UUID) opens in the editor for
  * people signed in with Kurviq cloud (the page reloads into the scene's space,
@@ -88,8 +100,16 @@ const showShared = () => {
   if (shared && !isThisSpace(shared.fileId)) {
     if (isCloudSceneId(shared.fileId) && !presentFromSearch().present) {
       const viewer = () => publicScene.show(shared.name, { fileId: shared.fileId, ...presentFromSearch() });
+      // the link as it came: it stays the URL when this account may not open the scene (reload shows the same)
+      const link = `${window.location.pathname}${window.location.search}`;
       enterCloudScene(shared.fileId, shared.name, () => scenesController.leaveForReload())
-        .then((entered) => entered || viewer())
+        .then((entered) => {
+          if (entered === "viewer") {
+            viewer();
+          } else if (entered !== "entered") {
+            showNoAccess(link, shared, entered.noAccess);
+          }
+        })
         .catch(viewer);
       return true;
     }

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as externalStore from "../src/externalStore";
+import * as agentActivity from "../src/online/agentActivity";
 import * as liveDoc from "../src/online/liveDoc";
 import * as livePresence from "../src/online/livePresence";
 import * as liveRole from "../src/online/liveRole";
@@ -219,6 +220,7 @@ const setup = async ({
       },
       "./liveDoc": liveDoc,
       "./livePresence": livePresence,
+      "./agentActivity": agentActivity,
       "./liveRole": liveRole,
     },
     {
@@ -1341,7 +1343,7 @@ describe("an agent in the live session", () => {
     expect(t.socket().sent.filter((message: any) => message.t === "update")).toEqual([]);
   });
 
-  it("shows someone else's agent for a few seconds: its cursor, highlight and glow", async () => {
+  it("shows someone else's agent for half a minute (its highlight for a few seconds): its cursor, highlight and glow", async () => {
     const t = await setup();
     t.join({ people: [other], elements: [rect("a")] });
     t.socket().receive({ t: "applied", seq: 4, by: "o1", batch: "b1", agent: AGENT, elements: [{ ...rect("a"), x: 100, width: 20, height: 10, version: 2, versionNonce: 9 }], doc: {} });
@@ -1349,10 +1351,35 @@ describe("an agent in the live session", () => {
     expect(shown).toMatchObject({ username: "Agent (for Other)", pointer: { x: 110, y: 5 }, selectedElementIds: { a: true } });
     expect(t.glows).toEqual([{ ids: ["a"], label: "Agent (for Other)" }]);
     await vi.advanceTimersByTimeAsync(4_000);
-    expect(t.collaborators().has("o1:agent")).toBe(true);
+    expect(t.collaborators().get("o1:agent")).toMatchObject({ selectedElementIds: { a: true } });
     await vi.advanceTimersByTimeAsync(2_000);
+    expect(t.collaborators().get("o1:agent")).toMatchObject({ selectedElementIds: {}, pointer: { x: 110, y: 5 } });
+    await vi.advanceTimersByTimeAsync(22_000);
+    expect(t.collaborators().has("o1:agent")).toBe(true);
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(t.collaborators().has("o1:agent")).toBe(false);
     expect(t.collaborators().has("o1")).toBe(true);
+  });
+
+  it("a tab an agent works through says so in its state; the others mark that person (found on production 2026-12-15)", async () => {
+    const t = await setup();
+    t.join({ people: [{ ...other, account: "enstoke.com" }], elements: [rect("a")] });
+    const states = () => t.socket().sent.filter((message: any) => message.t === "state");
+    expect(states().at(-1)).toMatchObject({ s: "active", agent: false });
+    agentActivity.agentActivity.note("edit");
+    expect(states().at(-1)).toMatchObject({ s: "active", agent: true });
+    const sent = states().length;
+    agentActivity.agentActivity.note("read");
+    expect(states()).toHaveLength(sent); // said once, not per command
+    expect(t.collaborators().get("me")?.username).toMatch(/ · agent working here$/);
+    t.socket().receive({ t: "presence", updates: [{ from: "o1", state: "active", agent: true }] });
+    expect(t.collaborators().get("o1")).toMatchObject({ username: "Other · enstoke.com · agent working here" });
+    expect(String(t.collaborators().get("o1")?.avatarUrl)).toMatch(/^data:image\/svg\+xml,/);
+    t.socket().receive({ t: "presence", updates: [{ from: "o1", agent: false }] });
+    expect(t.collaborators().get("o1")).toMatchObject({ username: "Other · enstoke.com" });
+    await vi.advanceTimersByTimeAsync(agentActivity.AGENT_WORKING_MS + 1_000);
+    expect(states().at(-1)).toMatchObject({ agent: false });
+    expect(t.collaborators().get("me")?.username).not.toMatch(/agent working here/);
   });
 
   it("its tab leaving takes it along; this tab's own agent is not shown as someone else", async () => {

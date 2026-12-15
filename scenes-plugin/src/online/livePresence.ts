@@ -2,8 +2,12 @@
 // Excalidraw's collaborators (cursor, selection, idle state, avatar), the
 // viewport a follower takes over, gestures in progress, z-order.
 
-/** a person in the room, as the room names them (online/server/src/live.ts personOf) */
-export type RoomPerson = { id: string; userId: string | null; name: string; avatar: string | null; color: string; role: "owner" | "write" | "comment" | "read" };
+/**
+ * a person in the room, as the room names them (online/server/src/live.ts
+ * personOf). `account`: the domain of their email, sent only to those who may
+ * see members' emails (online/server/src/room/room.ts seesAccounts)
+ */
+export type RoomPerson = { id: string; userId: string | null; name: string; avatar: string | null; color: string; role: "owner" | "write" | "comment" | "read"; account?: string };
 
 export type RoomPointer = { x: number; y: number; tool: "pointer" | "laser"; button: "up" | "down"; gone?: boolean };
 
@@ -19,6 +23,8 @@ export type PersonState = {
   selection?: string[];
   state?: IdleState;
   viewport?: RoomViewport;
+  /** an agent worked through their tab lately (their "state" said so) */
+  agent?: boolean;
 };
 
 /** an agent working through someone's tab, as the room names it (online/server/src/live.ts agentOf) */
@@ -30,13 +36,16 @@ export type AgentState = {
   /** the connection of the tab it works through */
   from: string;
   pointer: { x: number; y: number } | null;
-  /** the elements it changed (still there) */
+  /** the elements it changed (still there), highlighted until `highlightUntil` */
   selection: string[];
+  highlightUntil: number;
   until: number;
 };
 
-/** an agent shows this long after its last change */
-export const AGENT_PRESENCE_MS = 5_000;
+/** an agent (avatar, cursor) shows this long after its last change */
+export const AGENT_PRESENCE_MS = 30_000;
+/** what it changed stays highlighted this long */
+export const AGENT_HIGHLIGHT_MS = 5_000;
 /** the longest agent label taken, in UTF-16 units (the room's is at most 52: online/server/src/live.ts AGENT_FIRST_NAME_MAX) */
 export const AGENT_NAME_MAX = 80;
 /** the most elements an agent's highlight names */
@@ -93,34 +102,110 @@ export const agentPresenceOf = (message: { agent?: unknown; by?: unknown; elemen
     from,
     pointer: middleOf(kept.length ? kept : elements),
     selection: kept.flatMap((el) => (typeof el.id === "string" ? [el.id] : [])).slice(0, AGENT_SELECTION_MAX),
+    highlightUntil: now + AGENT_HIGHLIGHT_MS,
     until: now + AGENT_PRESENCE_MS,
   };
+};
+
+/** agents whose highlight is over lose it (they stay until `until`); true: one changed */
+export const fadeHighlights = (agents: Iterable<AgentState>, now: number) => {
+  let faded = false;
+  for (const state of agents) {
+    if (state.selection.length && state.highlightUntil <= now) {
+      state.selection = [];
+      faded = true;
+    }
+  }
+  return faded;
 };
 
 /** the agents whose time is up (or whose tab left: `gone`), to be removed */
 export const expiredAgents = (agents: ReadonlyMap<string, AgentState>, now: number, gone: string | null = null) =>
   [...agents.entries()].filter(([, state]) => state.until <= now || state.from === gone).map(([id]) => id);
 
-/** an agent as Excalidraw's collaborator: its own avatar, name, cursor and highlight */
+/** the colour the agents' pictures are drawn in (the room's agent colour, online/server/src/live.ts AGENT_COLOR) */
+export const AGENT_COLOR = "#7048e8";
+
+/** a colour as it may go into a picture (#rgb … #rrggbbaa), else the agent colour */
+const safeColor = (color: string) => (/^#[0-9a-f]{3,8}$/i.test(color) ? color : AGENT_COLOR);
+
+const svgUrl = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+/** a small robot head (antenna, eyes, mouth) in `fg` on `bg`, in a 32 × 32 box */
+const robot = (fg: string, bg: string) =>
+  `<path d="M16 5.5v4" stroke="${fg}" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="5" r="1.7" fill="${fg}"/>` +
+  `<rect x="8" y="9.5" width="16" height="13" rx="4" fill="${fg}"/><rect x="5.5" y="13.5" width="2.5" height="5" rx="1.2" fill="${fg}"/>` +
+  `<rect x="24" y="13.5" width="2.5" height="5" rx="1.2" fill="${fg}"/><circle cx="12.5" cy="15.5" r="1.8" fill="${bg}"/>` +
+  `<circle cx="19.5" cy="15.5" r="1.8" fill="${bg}"/><rect x="12.5" y="19" width="7" height="1.4" rx=".7" fill="${bg}"/>`;
+
+/** an agent's picture: a robot in its colour (an inline SVG: no request leaves the page) */
+export const agentAvatarUrl = (color: string) => {
+  const bg = safeColor(color);
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${bg}"/>${robot("#fff", bg)}</svg>`);
+};
+
+const XML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
+
+/** the first letter of a name, as Excalidraw's avatar shows it (clients.ts getNameInitial) */
+const initialOf = (name: string) => {
+  const first = name.trim().codePointAt(0);
+  return first === undefined ? "?" : String.fromCodePoint(first).toUpperCase();
+};
+
+/**
+ * The picture of a person an agent is working through: their initial in their
+ * colour with a robot badge (an inline SVG; their photo can't be drawn into
+ * it without fetching it, so the marked avatar has the initial instead).
+ */
+export const agentWorkingAvatarUrl = (name: string, color: string) => {
+  const bg = safeColor(color);
+  const initial = initialOf(name).replaceAll(/[&<>"']/g, (char) => XML_ESCAPES[char]);
+  const badge = `<g transform="translate(17 17) scale(.47)"><circle cx="16" cy="16" r="16" fill="${AGENT_COLOR}" stroke="#fff" stroke-width="3"/>${robot("#fff", AGENT_COLOR)}</g>`;
+  return svgUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${bg}"/>` +
+      `<text x="13.5" y="19.5" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#fff">${initial}</text>${badge}</svg>`,
+  );
+};
+
+/** what is added to the name of someone an agent is working through */
+export const AGENT_WORKING_LABEL = "agent working here";
+
+/**
+ * A person's name as the others see it: with their account when the room sent
+ * it (only to those who may see members' emails: online/server/src/room/room.ts
+ * seesAccounts), and "agent working here" while an agent works through their tab.
+ */
+export const personLabel = (person: Pick<RoomPerson, "name" | "account">, agentWorking = false) =>
+  [person.name, person.account, agentWorking ? AGENT_WORKING_LABEL : null].filter((part) => !!part).join(" · ");
+
+/** a person's picture: theirs; while an agent works through their tab, their initial with the robot badge */
+const personAvatar = (person: RoomPerson, agentWorking: boolean) => (agentWorking ? agentWorkingAvatarUrl(person.name, person.color) : (person.avatar ?? undefined));
+
+/** an agent as Excalidraw's collaborator: its own avatar (a robot), name, cursor and highlight */
 const agentCollaborator = (state: AgentState) => ({
   id: state.agent.id,
   socketId: state.agent.id,
   username: state.agent.name,
+  avatarUrl: agentAvatarUrl(state.agent.color),
   color: { background: state.agent.color, stroke: state.agent.color },
   userState: "active",
   selectedElementIds: Object.fromEntries(state.selection.map((id) => [id, true])),
   ...(state.pointer ? { pointer: { x: state.pointer.x, y: state.pointer.y, tool: "pointer" }, button: "up" } : {}),
 });
 
-/** Excalidraw's collaborators (types.ts Collaborator), keyed by connection: this tab's own first, agents last */
-export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonState>, myState: IdleState, agents: Iterable<AgentState> = []) => {
+/**
+ * Excalidraw's collaborators (types.ts Collaborator), keyed by connection:
+ * this tab's own first, agents last. `meWorking`: an agent works through this
+ * tab (its own avatar gets the marker too).
+ */
+export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonState>, myState: IdleState, agents: Iterable<AgentState> = [], meWorking = false) => {
   const map = new Map<string, Record<string, unknown>>();
   if (me) {
     map.set(me.id, {
       id: me.userId ?? me.id,
       socketId: me.id,
-      username: me.name,
-      avatarUrl: me.avatar ?? undefined,
+      username: personLabel(me, meWorking),
+      avatarUrl: personAvatar(me, meWorking),
       color: { background: me.color, stroke: me.color },
       isCurrentUser: true,
       userState: myState,
@@ -128,11 +213,12 @@ export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonSt
   }
   for (const other of others) {
     const { person, pointer } = other;
+    const working = other.agent === true;
     map.set(person.id, {
       id: person.userId ?? person.id,
       socketId: person.id,
-      username: person.name,
-      avatarUrl: person.avatar ?? undefined,
+      username: personLabel(person, working),
+      avatarUrl: personAvatar(person, working),
       color: { background: person.color, stroke: person.color },
       userState: other.state ?? "active",
       selectedElementIds: Object.fromEntries((other.selection ?? []).map((id) => [id, true])),
@@ -144,6 +230,13 @@ export const collaboratorsOf = (me: RoomPerson | null, others: Iterable<PersonSt
   }
   return map;
 };
+
+/**
+ * This tab's "state" for the room: its idle state and whether an agent works
+ * through it (the room passes `agent` on, online/server/src/live.ts
+ * presenceOf); `key`: what it says, to send it only when that changes.
+ */
+export const stateMessage = (state: IdleState, agentWorking: boolean) => ({ message: { t: "state", s: state, agent: agentWorking }, key: `${state}${agentWorking ? ":agent" : ""}` });
 
 type View = { scrollX: number; scrollY: number; zoom: { value: number }; width: number; height: number };
 

@@ -238,11 +238,11 @@ describe.skipIf(!BASE)("session boundaries in Postgres", () => {
     const scene = await createScene(sql, row.id, "Mine");
     const store = roomStoreOf(sql, scene.id);
     const signedIn = Date.now() - 1_000;
-    expect(await store.access!(row.id, signedIn)).toEqual({ role: "owner", trashed: false });
+    expect(await store.access!(row.id, signedIn)).toEqual({ role: "owner", entry: "owner", trashed: false });
     await endAllSessions(sql, row.id);
     expect(await store.access!(row.id, signedIn)).toMatchObject({ role: null, signedOut: true });
-    expect(await store.access!(row.id, Date.now() + 1)).toEqual({ role: "owner", trashed: false });
-    expect(await store.access!(row.id)).toEqual({ role: "owner", trashed: false }); // no sign-in to check (a whole save)
+    expect(await store.access!(row.id, Date.now() + 1)).toEqual({ role: "owner", entry: "owner", trashed: false });
+    expect(await store.access!(row.id)).toEqual({ role: "owner", entry: "owner", trashed: false }); // no sign-in to check (a whole save)
     expect(await endedSince(sql, randomUUID(), Date.now())).toBe(true);
   });
 

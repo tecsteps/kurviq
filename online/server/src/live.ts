@@ -3,7 +3,7 @@
 // room for every change.
 //
 // tab → room   hello {v, seq?, pending?}   update {batch, agent?, part?}   preview {elements}
-//              pointer {…}   selection {ids}   state {s}   viewport {…}   ping
+//              pointer {…}   selection {ids}   state {s, agent?}   viewport {…}   ping
 // room → tab   init {…, landed}   applied   ack {batch}   staged {batch}   refused {batch, reason, retry, busy?}
 //              presence {updates}   join {person}   leave {id}   access {role}   pong   reload
 //
@@ -26,6 +26,12 @@
 // "applied" names the agent (`agentOf`: labelled with the sender's name as the
 // server knows it), so the others show it as a collaborator of its own with a
 // highlight on what it changed. The tab can only mark its own changes.
+//
+// `agent` on a state: an agent worked through this tab in the last minutes
+// (a boolean, passed on to the others as `agent`): they mark this person
+// "agent working here". `account` on a person (init, join): the domain of
+// their email, only to those who may see members' emails (./room/room.ts
+// seesAccounts).
 
 import { randomUUID } from "node:crypto";
 
@@ -361,8 +367,7 @@ export const attachSocket = (
     } else if (message?.t === "update") {
       update(room, message, text.length).catch(failed);
     } else {
-      const presence = presenceOf(message);
-      if (presence) {
+      for (const presence of presenceOf(message)) {
         room.presence(connId, presence.kind, presence.value);
       }
     }
@@ -428,21 +433,29 @@ export const MAX_PENDING = 2_000;
 export const pendingOf = (pending: unknown): string[] =>
   Array.isArray(pending) ? pending.filter((id): id is string => typeof id === "string" && /^[\w.:-]{1,80}$/.test(id)).slice(0, MAX_PENDING) : [];
 
-/** a presence message (cursor, selection, idle state, preview), cleaned; null: not one */
-const presenceOf = (message: any): { kind: PresenceKind; value: unknown } | null => {
+/**
+ * A presence message (cursor, selection, idle state, preview), cleaned: what
+ * the room passes on (none: not one). A "state" may say whether an agent
+ * worked through the tab lately (`agent`, a boolean, nothing else: passed on
+ * as its own field, ./room/room.ts PresenceKind).
+ */
+export const presenceOf = (message: any): Array<{ kind: PresenceKind; value: unknown }> => {
   switch (message?.t) {
     case "preview":
-      return { kind: "preview", value: message.elements };
+      return [{ kind: "preview", value: message.elements }];
     case "pointer":
-      return { kind: "pointer", value: cleanPointer(message) };
+      return [{ kind: "pointer", value: cleanPointer(message) }];
     case "selection":
-      return { kind: "selection", value: Array.isArray(message.ids) ? message.ids.filter((id: unknown) => typeof id === "string").slice(0, 500) : [] };
+      return [{ kind: "selection", value: Array.isArray(message.ids) ? message.ids.filter((id: unknown) => typeof id === "string").slice(0, 500) : [] }];
     case "viewport":
-      return { kind: "viewport", value: cleanViewport(message) };
+      return [{ kind: "viewport", value: cleanViewport(message) }];
     case "state":
-      return { kind: "state", value: ["active", "idle", "away"].includes(message.s) ? message.s : "active" };
+      return [
+        { kind: "state", value: ["active", "idle", "away"].includes(message.s) ? message.s : "active" },
+        ...(typeof message.agent === "boolean" ? [{ kind: "agent" as const, value: message.agent }] : []),
+      ];
     default:
-      return null;
+      return [];
   }
 };
 

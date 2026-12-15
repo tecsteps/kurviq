@@ -12,7 +12,7 @@ import { cloudHome } from "../homes/cloud";
 
 import { checkCloud } from "./cloud";
 import { cloudSharing } from "./cloudSharing";
-import { sharedCloudEntries, shareSuffix, splitShare as splitShareIn } from "./cloudShareRules";
+import { cloudLinkTarget, sharedCloudEntries, shareSuffix, splitShare as splitShareIn } from "./cloudShareRules";
 import { enterSpace, sharedCloudId } from "./drive";
 
 export { shareSuffix } from "./cloudShareRules";
@@ -51,28 +51,38 @@ type Listed = { id: string; name: string; shared: boolean };
 /**
  * A cloud scene's link opened by someone signed in with Kurviq cloud: their
  * own scene opens among their scenes, someone else's in its own space (the
- * page reloads into it). False: not signed in with Kurviq cloud (the viewer
- * shows its public snapshot instead).
+ * page reloads into it), one they may not open nowhere: `{ noAccess: email }`
+ * (the app shows why, at the same URL). "viewer": not signed in with Kurviq
+ * cloud (the viewer shows its public snapshot instead, or offers to sign in).
  */
-export const enterCloudScene = async (sceneId: string, name: string, leave: () => Promise<void>, fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<boolean> => {
+export const enterCloudScene = async (
+  sceneId: string,
+  name: string,
+  leave: () => Promise<void>,
+  fetchImpl: typeof fetch = (...args) => fetch(...args),
+): Promise<"viewer" | "entered" | { noAccess: string }> => {
   if (!isCloudSceneId(sceneId) || sceneId === sharedCloudId) {
-    return false;
+    return "viewer";
   }
   const me = await checkCloud(fetchImpl);
   if (!me?.enabled) {
-    return false;
+    return "viewer";
   }
   const res = await fetchImpl("/api/scenes", { credentials: "same-origin" });
   const scenes = res.ok ? ((await res.json()) as { scenes?: Listed[] }).scenes ?? [] : [];
-  const mine = scenes.find((scene) => scene.id === sceneId && !scene.shared);
+  const probe = async () => (await fetchImpl(`/api/scenes/${sceneId}/members`, { credentials: "same-origin" })).status;
+  const target = await cloudLinkTarget(sceneId, scenes, probe);
+  if (target.kind === "noAccess") {
+    return { noAccess: me.email };
+  }
   await leave();
   const share = splitShare(window.location.pathname, true).share ? shareSuffix : "";
-  if (mine) {
-    enterSpace(null, `/${encodeURIComponent(mine.name)}${share}`);
+  if (target.kind === "own") {
+    enterSpace(null, `/${encodeURIComponent(target.name)}${share}`);
   } else {
     enterSpace(sceneId, `/s/${sceneId}/${encodeURIComponent(name)}${share}`);
   }
-  return true;
+  return "entered";
 };
 
 /** "Shared with me" in the scene list: the cloud scenes others shared with this account (none when they can't be read now) */

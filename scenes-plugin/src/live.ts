@@ -72,6 +72,7 @@ import { OUTDATED_MESSAGE, checkServerBuild } from "./online/version";
 import { IS_SERVER_TAB, SERVER_TAB_INFO, serverTabRefusal } from "./serverTabMode";
 import { serverTabOf } from "./online/serverTab";
 
+import { agentActivity } from "./online/agentActivity";
 import { pairing } from "./online/pairing";
 import { serveRequest } from "./online/tabServer";
 
@@ -1143,6 +1144,7 @@ const handleCommand = async (event: { id: string; command: Command }, reply: (pa
     }
     await scenesController.ready;
     const type = event.command.type;
+    agentActivity.note(type); // the others in a cloud scene see that an agent works through this tab
     const run = () => (EXCLUSIVE.has(type) ? exclusive(() => runCommand(event.command)) : runCommand(event.command));
     const result = await (type === "status" ? run() : tracked(type, run));
     reply({ ok: true, result });

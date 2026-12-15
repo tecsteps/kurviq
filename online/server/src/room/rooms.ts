@@ -48,7 +48,8 @@ export const roomStoreOf = (sql: Sql, sceneId: string): RoomStore => ({
     if (!scene) {
       return { role: null, trashed: true }; // deleted
     }
-    return { role: (await accessOf(sql, scene, userId)).role, trashed: !!scene.trashed_at };
+    const { role, entry } = await accessOf(sql, scene, userId);
+    return { role, entry, trashed: !!scene.trashed_at };
   },
   changedSince: async (since) => {
     const ops = await opsSince(sql, sceneId, since, 2_000);

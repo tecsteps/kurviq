@@ -102,3 +102,35 @@ export const sharedCloudEntries = (
     canEdit: scene.role === "write",
     unread: unread[scene.id] ?? 0,
   }));
+
+/**
+ * Where a cloud scene's link (/s/<id>/<name>) leads someone signed in with
+ * Kurviq cloud: their own scene among their scenes ("own"), a scene shared
+ * with them in its own space ("space"), or, when they may not open it,
+ * the no-access dialog ("noAccess"; the URL stays). `listed`: the account's
+ * scene list; `probe`: asked only for a scene not in it (open through its
+ * link, or none at all), the status of GET /api/scenes/<id>/members (404:
+ * no access; the server never names a scene to someone without access).
+ * Anything else (the server unreachable) enters the space as before: it says
+ * read only and why, if so.
+ */
+export type CloudLinkTarget = { kind: "own"; name: string } | { kind: "space" } | { kind: "noAccess" };
+
+export const cloudLinkTarget = async (
+  sceneId: string,
+  listed: ReadonlyArray<{ id: string; name: string; shared: boolean }>,
+  probe: () => Promise<number | null>,
+): Promise<CloudLinkTarget> => {
+  const entry = listed.find((scene) => scene.id === sceneId);
+  if (entry) {
+    return entry.shared ? { kind: "space" } : { kind: "own", name: entry.name };
+  }
+  const status = await probe().catch(() => null);
+  return status === 404 ? { kind: "noAccess" } : { kind: "space" };
+};
+
+/** the no-access dialog's title: the name from the link (it is in the URL already), else "this scene" */
+export const noAccessTitle = (linkName: string) => {
+  const name = linkName.trim();
+  return name ? `You don't have access to “${name}”` : "You don't have access to this scene";
+};

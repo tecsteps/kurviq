@@ -12,7 +12,7 @@ import { saveWhole } from "../../online/server/src/api";
 import { parseSceneJson } from "../../online/server/src/scenesJson";
 import { AGENT_COLOR, agentOf, attachSocket, personOf, restAgentOf } from "../../online/server/src/live";
 import { Room } from "../../online/server/src/room/room";
-import { AGENT_PRESENCE_MS, agentPresenceOf, collaboratorsOf, expiredAgents, middleOf } from "../src/online/livePresence";
+import { AGENT_HIGHLIGHT_MS, AGENT_PRESENCE_MS, agentAvatarUrl, agentPresenceOf, collaboratorsOf, expiredAgents, middleOf } from "../src/online/livePresence";
 
 import type { RoomStore } from "../../online/server/src/room/room";
 import type { El, SceneState } from "../../online/server/src/room/core";
@@ -176,7 +176,7 @@ describe("the others' tab: the agent's presence", () => {
       "c2",
       1_000,
     );
-    expect(presence).toEqual({ agent: AGENT, from: "c1", pointer: { x: 150, y: 75 }, selection: ["a", "b"], until: 1_000 + AGENT_PRESENCE_MS });
+    expect(presence).toEqual({ agent: AGENT, from: "c1", pointer: { x: 150, y: 75 }, selection: ["a", "b"], highlightUntil: 1_000 + AGENT_HIGHLIGHT_MS, until: 1_000 + AGENT_PRESENCE_MS });
   });
 
   it("points at deleted elements when that is all it changed", () => {
@@ -200,8 +200,8 @@ describe("the others' tab: the agent's presence", () => {
     expect(middleOf([])).toBeNull();
   });
 
-  it("goes after a few seconds, or when its tab leaves", () => {
-    const state = (from: string, until: number): AgentState => ({ agent: { ...AGENT, id: `${from}:agent` }, from, pointer: null, selection: [], until });
+  it("goes half a minute after its last change, or when its tab leaves", () => {
+    const state = (from: string, until: number): AgentState => ({ agent: { ...AGENT, id: `${from}:agent` }, from, pointer: null, selection: [], highlightUntil: 0, until });
     const agents = new Map([
       ["c1:agent", state("c1", 5_000)],
       ["c3:agent", state("c3", 9_000)],
@@ -218,6 +218,7 @@ describe("the others' tab: the agent's presence", () => {
       id: "c1:agent",
       socketId: "c1:agent",
       username: "Agent (for Fabian)",
+      avatarUrl: agentAvatarUrl(AGENT_COLOR),
       color: { background: AGENT_COLOR, stroke: AGENT_COLOR },
       userState: "active",
       selectedElementIds: { a: true },

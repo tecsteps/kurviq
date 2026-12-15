@@ -32,6 +32,7 @@ import { fitView, viewTarget } from "./viewTarget";
 import { presenter, usePresenter } from "./present";
 import { KurviqLegalLinks, KurviqSocials } from "./online/ui";
 import { viewerKind } from "./online/pubName";
+import { NoAccessDialog } from "./online/noAccessUI";
 
 export const PUBLIC_SCENES: Record<string, { title: string; copyName: string }> = IS_ONLINE
   ? { features: { title: "What Kurviq adds to Excalidraw", copyName: "Kurviq features" } }
@@ -48,9 +49,10 @@ export const isPublicScene = (name: string | null): name is string => !!name && 
  * link, until it is loaded).
  * present / slide: a presentation link (?present&slide=3) starts presenting
  * at that slide. privateLink: a short link of a cloud scene this person may
- * not open (signed out: they are asked to sign in).
+ * not open (signed out: they are asked to sign in). noAccess: a cloud scene's
+ * link this account may not open (./online/noAccessUI.tsx, nothing is loaded).
  */
-export type Shown = { name: string; fileId?: string; present?: boolean; slide?: number; privateLink?: boolean };
+export type Shown = { name: string; fileId?: string; present?: boolean; slide?: number; privateLink?: boolean; noAccess?: { email: string | null } };
 
 const shown = createStore<Shown | null>(null);
 
@@ -570,6 +572,9 @@ export const PublicSceneOverlay = () => {
   const current = useSyncExternalStore(publicScene.subscribe, publicScene.shown);
   if (!current || (!current.fileId && !current.privateLink && !isPublicScene(current.name))) {
     return null;
+  }
+  if (current.noAccess) {
+    return <NoAccessDialog name={current.name} email={current.noAccess.email} onClose={publicScene.close} />;
   }
   return <Viewer key={current.fileId ?? current.name} {...current} />;
 };
